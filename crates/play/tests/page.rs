@@ -1,11 +1,13 @@
 //! The table page in a real browser. The browser tests are ignored by a plain `cargo test`;
 //! `gate.sh` runs them with `PLAY_CHROMIUM` naming its pinned Chrome.
 
+mod games;
 mod scryfall;
 mod support;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -77,27 +79,32 @@ impl Live {
 
     /// A browser with a folder of its own, so it remembers nothing of another's.
     async fn browser_keeping(&self, folder: &str) -> Browser {
-        let chromium = std::env::var("PLAY_CHROMIUM")
-            .expect("PLAY_CHROMIUM must name a Chrome binary; gate.sh fetches one");
-        let config = BrowserConfig::builder()
-            .chrome_executable(chromium)
-            .no_sandbox()
-            // Every test starts its own at once, which takes longer than the usual wait.
-            .launch_timeout(Duration::from_secs(120))
-            .user_data_dir(self.dir.path().join(folder))
-            .args([
-                "--disable-gpu",
-                "--disable-dev-shm-usage",
-                "--hide-scrollbars",
-                // Card symbols are fetched from Scryfall, and tests never use the network.
-                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-            ])
-            .build()
-            .unwrap();
-        let (browser, mut handler) = Browser::launch(config).await.unwrap();
-        tokio::spawn(async move { while handler.next().await.is_some() {} });
-        browser
+        browser_in(self.dir.path().join(folder)).await
     }
+}
+
+/// A browser that keeps what it remembers in `folder`.
+async fn browser_in(folder: PathBuf) -> Browser {
+    let chromium = std::env::var("PLAY_CHROMIUM")
+        .expect("PLAY_CHROMIUM must name a Chrome binary; gate.sh fetches one");
+    let config = BrowserConfig::builder()
+        .chrome_executable(chromium)
+        .no_sandbox()
+        // Every test starts its own at once, which takes longer than the usual wait.
+        .launch_timeout(Duration::from_secs(120))
+        .user_data_dir(folder)
+        .args([
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--hide-scrollbars",
+            // Card symbols are fetched from Scryfall, and tests never use the network.
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        ])
+        .build()
+        .unwrap();
+    let (browser, mut handler) = Browser::launch(config).await.unwrap();
+    tokio::spawn(async move { while handler.next().await.is_some() {} });
+    browser
 }
 
 /// Where a page goes, and as whom.
@@ -3609,8 +3616,13 @@ enum Wire {
 }
 
 /// A wire a test can break, between a browser and the server.
+/// What the server wrote on each connection through a wire.
+type Tapes = Arc<Mutex<Vec<Arc<Mutex<Vec<u8>>>>>>;
+
 struct Proxy {
     addr: SocketAddr,
+    /// All the server has sent, whether or not it was carried on.
+    tapes: Tapes,
     wire: watch::Sender<Wire>,
     /// The server behind it.
     to: Arc<Mutex<SocketAddr>>,
@@ -3623,6 +3635,8 @@ impl Proxy {
         let (wire, watched) = watch::channel(Wire::Carries);
         let to = Arc::new(Mutex::new(server));
         let upstream = to.clone();
+        let tapes = Tapes::default();
+        let kept = tapes.clone();
         tokio::spawn(async move {
             loop {
                 let (near, _) = listener.accept().await.unwrap();
@@ -3630,6 +3644,8 @@ impl Proxy {
                     continue;
                 }
                 let (server, watched) = (*upstream.lock().unwrap(), watched.clone());
+                let tape = Arc::new(Mutex::new(Vec::new()));
+                kept.lock().unwrap().push(tape.clone());
                 tokio::spawn(async move {
                     let Ok(far) = TcpStream::connect(server).await else {
                         return;
@@ -3638,14 +3654,19 @@ impl Proxy {
                         (near.into_split(), far.into_split());
                     let mut cut = watched.clone();
                     tokio::select! {
-                        () = pump(from_near, to_far, watched.clone(), Some((addr, server))) => {}
-                        () = pump(from_far, to_near, watched, None) => {}
+                        () = pump(from_near, to_far, watched.clone(), Some((addr, server)), None) => {}
+                        () = pump(from_far, to_near, watched, None, Some(tape)) => {}
                         () = async { drop(cut.wait_for(|w| *w == Wire::Cut).await) } => {}
                     }
                 });
             }
         });
-        Self { addr, wire, to }
+        Self {
+            addr,
+            tapes,
+            wire,
+            to,
+        }
     }
 
     fn set(&self, wire: Wire) {
@@ -3668,10 +3689,14 @@ async fn pump(
     mut to: OwnedWriteHalf,
     mut wire: watch::Receiver<Wire>,
     origin: Option<(SocketAddr, SocketAddr)>,
+    tape: Option<Arc<Mutex<Vec<u8>>>>,
 ) {
     let mut bytes = [0; 4096];
     while let Ok(n @ 1..) = from.read(&mut bytes).await {
         let mut sent = bytes[..n].to_vec();
+        if let Some(tape) = &tape {
+            tape.lock().unwrap().extend_from_slice(&sent);
+        }
         if let Some((wire, server)) = origin {
             let line = |addr| format!("Origin: http://{addr}\r\n").into_bytes();
             let (was, is) = (line(wire), line(server));
