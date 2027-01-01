@@ -1700,7 +1700,7 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     let theirs = watching(&other, &live.url(&table, 1), false).await;
     let there = ".seat[data-seat=\"0\"] .tile[aria-label=\"Sol Ring\"]";
     let marked = |css: &str| {
-        format!("document.querySelector(`{css}.ping`)?.style.getPropertyValue('--p') ?? ''")
+        format!("(document.querySelector(`{css}.ping`)?.style.getPropertyValue('--p') ?? '')")
     };
     let heard = "window.__heard";
 
