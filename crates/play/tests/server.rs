@@ -921,6 +921,33 @@ async fn clashes_quick_actions_play_then_tap_bad_message_and_undo_info() {
 }
 
 #[tokio::test]
+async fn the_table_and_secret_are_judged_before_the_handshake() {
+    let dir = tempfile::tempdir().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().into(),
+        seed: Some(1),
+        ..Config::default()
+    })
+    .await;
+    let started = live.server.create_started(make_game(2)).unwrap();
+    let base = format!("http://{}", live.addr);
+    let table = format!("/api/tables/{}/ws", started.join_id);
+    // A plain GET, with no upgrade headers.
+    for (path, expected) in [
+        ("/api/tables/none/ws".to_string(), 404),
+        (table.clone(), 401),
+        (format!("{table}?secret=wrong-secret"), 401),
+    ] {
+        let base = base.clone();
+        let (status, _) = tokio::task::spawn_blocking(move || get_via_http(&base, &path))
+            .await
+            .unwrap();
+        assert_eq!(status, expected);
+    }
+    live.stop();
+}
+
+#[tokio::test]
 async fn reconnect_receives_whole_view_and_whole_log_with_undoes() {
     let dir = TempDir::new().unwrap();
     let (live, _) = LiveServer::start(Config {
