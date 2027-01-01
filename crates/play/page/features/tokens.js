@@ -13,6 +13,7 @@ let many = null;
 const counts = () => MANY.map((n) => `<button data-n="${n}" class="${n === many ? "on" : ""}">${n}</button>`).join(" ");
 
 function openTokens() {
+  if (ui.over) return;
   const own = ui.view.players[ui.view.you].facts?.tokens?.value ?? [];
   many = 1;
   $("#pop").hidden = true;
@@ -63,6 +64,7 @@ keys.push({
 drawn.push(() => {
   const side = $("#me section");
   if (!side.querySelector("#make")) side.insertAdjacentHTML("beforeend", `<button id="make" class="stand" data-tip="Tokens and emblems" data-tip2="Key K">Tokens</button>`);
+  side.querySelector("#make").hidden = ui.over;
 });
 addEventListener("click", (event) => {
   if (ui.view && event.target.closest("#make")) openTokens();

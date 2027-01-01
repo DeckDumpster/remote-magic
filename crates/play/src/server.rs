@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -29,7 +30,7 @@ use crate::protocol::{
     BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq, JoinTableReq,
     JoinTableResp, MeResp, TableInfoResp, WrongLine, WrongLines,
 };
-use crate::room::{Room, record_header, recover_game};
+use crate::room::{Connected, Room, record_header, recover_game};
 use crate::seed::SeedSource;
 use crate::store::{
     DiskHooks, Journal, NoopHooks, SeatRecord, SeatsFile, clean_tmp_files, commander_life,
@@ -38,6 +39,26 @@ use crate::store::{
 
 // `FILES`: every file in `page/`, by name.
 include!(concat!(env!("OUT_DIR"), "/page.rs"));
+
+/// Time since some fixed moment, which tells how long a connection has been silent.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Duration;
+}
+
+/// The machine's own clock.
+pub struct SystemClock(Instant);
+
+impl Default for SystemClock {
+    fn default() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Clock for SystemClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
 
 /// Server configuration.
 pub struct Config {
@@ -49,6 +70,7 @@ pub struct Config {
     pub hooks: Arc<dyn DiskHooks>,
     /// Looks cards up; `None` asks Scryfall and keeps its answers in `dir`.
     pub scryfall: Option<Arc<Scryfall>>,
+    pub clock: Arc<dyn Clock>,
     /// Who may play. `None` is no sign-in: this machine only, and each browser is one person.
     pub sign_in: Option<SignIn>,
 }
@@ -60,6 +82,7 @@ impl Default for Config {
             seed: None,
             hooks: Arc::new(NoopHooks),
             scryfall: None,
+            clock: Arc::new(SystemClock::default()),
             sign_in: None,
         }
     }
@@ -119,6 +142,7 @@ struct ServerInner {
     rng: Mutex<SeedSource>,
     hooks: Arc<dyn DiskHooks>,
     scryfall: Arc<Scryfall>,
+    clock: Arc<dyn Clock>,
     sign_in: Option<SignIn>,
 }
 
@@ -160,6 +184,7 @@ impl Server {
                 rng: Mutex::new(rng),
                 hooks: config.hooks,
                 scryfall,
+                clock: config.clock,
                 sign_in: config.sign_in,
             }),
         };
@@ -258,15 +283,39 @@ impl Server {
 
     /// Serves HTTP and WebSocket connections on `listener` until shutdown.
     pub async fn serve(self, listener: TcpListener) -> Result<(), String> {
+        let server = self.clone();
+        let ticking = tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                every.tick().await;
+                server.tick().await;
+            }
+        });
         let own = match &self.inner.sign_in {
             Some(sign_in) => Own::Site(sign_in.origin.clone()),
             None => Own::Machine {
                 port: listener.local_addr().map_err(|e| e.to_string())?.port(),
             },
         };
-        axum::serve(listener, self.router(own))
-            .await
-            .map_err(|e| e.to_string())
+        let served = axum::serve(listener, self.router(own)).await;
+        ticking.abort();
+        served.map_err(|e| e.to_string())
+    }
+
+    /// Pings each connection that is due and lets go of those silent too long, by the clock.
+    async fn tick(&self) {
+        let rooms: Vec<_> = self
+            .inner
+            .tables
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        for room in rooms {
+            let mut room = room.lock().await;
+            room.tick(self.inner.clock.now());
+        }
     }
 
     fn next_seed(&self) -> u64 {
@@ -369,7 +418,8 @@ async fn get_table(
     };
     let room = room.lock().await;
     if room.is_ended() {
-        return (StatusCode::NOT_FOUND, "no such table").into_response();
+        // Told apart from a table that is only missing, so that a page may say it has ended.
+        return (StatusCode::GONE, "the game has ended").into_response();
     }
     Json(TableInfoResp {
         table: room.join_id.clone(),
@@ -552,9 +602,13 @@ async fn ws_table(
 }
 
 async fn run_socket(server: Server, room: Arc<AsyncMutex<Room>>, seat: Seat, socket: WebSocket) {
-    let (client_id, mut rx) = {
+    let Connected {
+        id: client_id,
+        messages: mut rx,
+        mut dropped,
+    } = {
         let mut guard = room.lock().await;
-        guard.connect(seat)
+        guard.connect(seat, server.inner.clock.now())
     };
 
     let (mut ws_tx, mut ws_rx) = socket.split();
@@ -566,7 +620,17 @@ async fn run_socket(server: Server, room: Arc<AsyncMutex<Room>>, seat: Seat, soc
         }
     });
 
-    while let Some(frame) = ws_rx.next().await {
+    loop {
+        // A silent connection may never end by itself, so the room's word ends it.
+        let frame = tokio::select! {
+            frame = ws_rx.next() => frame,
+            _ = &mut dropped => None,
+        };
+        let Some(frame) = frame else { break };
+        if frame.is_ok() {
+            let now = server.inner.clock.now();
+            room.lock().await.heard(client_id, now);
+        }
         match frame {
             Ok(Message::Text(text)) => {
                 handle_text_frame(&server, &room, client_id, seat, text.as_str()).await;
@@ -617,6 +681,8 @@ async fn handle_text_frame(
             let mut guard = room.lock().await;
             guard.handle_end(client_id, seat, id, how);
         }
+        // Hearing it was the point.
+        Ok(ClientMsg::Pong) => {}
         Err(_) => {
             // If it was valid JSON with a numeric `id`, preserve `id` in the refusal.
             let id = serde_json::from_str::<serde_json::Value>(text)

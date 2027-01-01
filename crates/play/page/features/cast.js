@@ -66,6 +66,6 @@ drawn.push(() => {
   stack.style.top = `${$("#me section").offsetTop}px`;
   paint(stack, cards.map(([id]) => {
     const c = play.card(id), [x, y] = ui.aside.get(c.id) ?? [0, 0];
-    return `<div class="it" style="translate:${x}px ${y}px"><div class="sc" data-ids="${c.id}" role="img" aria-label="${esc(c.name)}">${face(c)}</div><div class="row"><button data-pointer="${c.id}">Point at…</button><button class="go" data-resolve="${c.id}">Done</button><button data-otherwise="${c.id}" aria-label="Done, and put it elsewhere">▾</button></div></div>`;
+    return `<div class="it" style="translate:${x}px ${y}px"><div class="sc" data-ids="${c.id}" role="img" aria-label="${esc(c.name)}">${face(c)}</div>${ui.over ? "" : `<div class="row"><button data-pointer="${c.id}">Point at…</button><button class="go" data-resolve="${c.id}">Done</button><button data-otherwise="${c.id}" aria-label="Done, and put it elsewhere">▾</button></div>`}</div>`;
   }).join(""));
 });

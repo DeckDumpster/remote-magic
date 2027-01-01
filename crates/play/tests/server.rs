@@ -60,7 +60,15 @@ struct LiveServer {
 }
 
 impl LiveServer {
+    /// Serves with a clock that stands still, so that however slow the machine, no ping comes
+    /// between the messages a test compares and no client it leaves idle is let go.
     async fn start(config: Config) -> (Self, play::StartupReport) {
+        let clock = Arc::new(Hands::default());
+        Self::start_by(Config { clock, ..config }).await
+    }
+
+    /// Serves with the clock `config` has.
+    async fn start_by(config: Config) -> (Self, play::StartupReport) {
         let (server, report) = Server::open(config).expect("open server");
         let listener = server
             .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
@@ -89,6 +97,8 @@ struct Client {
     view: Option<View>,
     last_seq: Seq,
     next_id: u64,
+    /// The seats last said to have no connection.
+    away: Vec<Seat>,
 }
 
 impl Client {
@@ -100,10 +110,22 @@ impl Client {
             view: None,
             last_seq: 0,
             next_id: 1,
+            away: Vec::new(),
         }
     }
 
+    /// The next message of the game itself: pings are answered and news of who is away kept.
     async fn recv(&mut self) -> ServerMsg {
+        loop {
+            match self.recv_any().await {
+                ServerMsg::Ping => self.send_msg(&ClientMsg::Pong).await,
+                ServerMsg::Away { seats } => self.away = seats,
+                msg => return msg,
+            }
+        }
+    }
+
+    async fn recv_any(&mut self) -> ServerMsg {
         let frame = tokio::time::timeout(Duration::from_secs(5), self.ws.next())
             .await
             .expect("ws recv timeout")
@@ -141,8 +163,27 @@ impl Client {
     }
 
     async fn try_recv_none(&mut self) {
-        let res = tokio::time::timeout(Duration::from_millis(80), self.ws.next()).await;
+        let res = tokio::time::timeout(Duration::from_millis(80), self.recv()).await;
         assert!(res.is_err(), "expected no message, got {res:?}");
+    }
+
+    /// Reads until told that exactly `seats` are away.
+    async fn told_away(&mut self, seats: &[Seat]) {
+        loop {
+            if let ServerMsg::Away { seats: told } = self.recv_any().await
+                && told == seats
+            {
+                return;
+            }
+        }
+    }
+
+    /// Answers a ping, and waits until the server has read the answer.
+    async fn pong(&mut self) {
+        while !matches!(self.recv_any().await, ServerMsg::Ping) {}
+        self.send_msg(&ClientMsg::Pong).await;
+        self.send_raw("not a message").await;
+        while !matches!(self.recv().await, ServerMsg::Reply { .. }) {}
     }
 
     async fn send_msg(&mut self, msg: &ClientMsg) {
@@ -1062,7 +1103,7 @@ async fn reconnect_receives_whole_view_and_whole_log_with_undoes() {
 
     let mut c1_re = Client::connect(live.ws_url(&started.join_id, &started.seats[1].1)).await;
     match c1_re.recv().await {
-        ServerMsg::Snapshot { seq, view, log } => {
+        ServerMsg::Snapshot { seq, view, log, .. } => {
             assert_eq!(seq, c0.last_seq);
             assert!(!view.objects[&bear].tapped);
             assert_eq!(view.objects[&bear].counters["+1/+1"], 2);
@@ -1531,6 +1572,16 @@ async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
             ..
         } if r == "game_ended"
     ));
+
+    // Asking after the table says it has ended, and not only that there is none.
+    let (base, path) = (
+        format!("http://{}", live.addr),
+        format!("/api/tables/{}", started.join_id),
+    );
+    let (status, _) = tokio::task::spawn_blocking(move || get_via_http(&base, &path))
+        .await
+        .unwrap();
+    assert_eq!(status, 410);
 
     // Verify `.game.gz` opens with `record::load`, has our Header, ends with `end` event,
     // passes `record::check` with >= 1 state compared, and running/seats files are gone!
@@ -2137,6 +2188,116 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
     );
 
     live.stop();
+}
+
+/// A clock that stands still until a test moves it.
+#[derive(Default)]
+struct Hands(Mutex<Duration>);
+
+impl play::Clock for Hands {
+    fn now(&self) -> Duration {
+        *self.0.lock().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_connection_that_goes_silent_is_lost_and_so_is_a_seat_with_none() {
+    let dir = TempDir::new().unwrap();
+    let hands = Arc::new(Hands::default());
+    let (live, _) = LiveServer::start_by(Config {
+        dir: dir.path().to_path_buf(),
+        clock: hands.clone(),
+        ..Config::default()
+    })
+    .await;
+    let table = live.server.create_started(make_game(2)).unwrap();
+    let url = |seat: usize| live.ws_url(&table.join_id, &table.seats[seat].1);
+    let mut c0 = Client::connect(url(0)).await;
+    c0.recv().await;
+    c0.told_away(&[1]).await;
+    let mut c1 = Client::connect(url(1)).await;
+    c1.recv().await;
+    c0.told_away(&[]).await;
+
+    // A seat is there while any of its connections is.
+    let mut tab = Client::connect(url(1)).await;
+    tab.recv().await;
+    tab.close().await;
+    c0.try_recv_none().await;
+
+    // The server looks at its clock by itself: moving it is all a test does.
+    for seconds in [5, 10] {
+        *hands.0.lock().unwrap() = Duration::from_secs(seconds);
+        c0.pong().await;
+    }
+    *hands.0.lock().unwrap() = Duration::from_secs(15);
+    c0.told_away(&[1]).await;
+    // The silent one is closed, not merely forgotten.
+    let closed = async {
+        while let Some(Ok(frame)) = c1.ws.next().await {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("the silent connection stays open");
+}
+
+#[tokio::test]
+async fn two_passing_an_absent_players_turn_pass_it_once() {
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        ..Config::default()
+    })
+    .await;
+    let mut state = make_game(3);
+    state.moment.active = Some(2);
+    let table = live.server.create_started(state).unwrap();
+    let url = |seat: usize| live.ws_url(&table.join_id, &table.seats[seat].1);
+    let mut c0 = Client::connect(url(0)).await;
+    let mut c1 = Client::connect(url(1)).await;
+    c0.recv().await;
+    c1.recv().await;
+
+    let heard = c1.last_seq;
+    c0.act_ok(Action::NextTurn).await;
+    let id = c1.send_act(heard, Action::NextTurn).await;
+    let reply = c1.wait_reply(id).await;
+    assert!(
+        matches!(&reply, ServerMsg::Reply { ok: false, reason: Some(r), .. } if r == "clash"),
+        "{reply:?}"
+    );
+    assert_eq!(c1.view.as_ref().unwrap().moment.active, Some(0));
+}
+
+#[tokio::test]
+async fn a_snapshot_names_a_logged_card_by_the_id_it_has_now() {
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        ..Config::default()
+    })
+    .await;
+    let mut state = make_game(2);
+    let bear = add_card(&mut state, 0, Battlefield, "Bear", "Creature", 1);
+    let table = live.server.create_started(state).unwrap();
+    let url = || live.ws_url(&table.join_id, &table.seats[0].1);
+    let mut c0 = Client::connect(url()).await;
+    c0.recv().await;
+    c0.act_ok(tap(&[bear], true)).await;
+    c0.act_ok(move_cards(&[bear], 0, Graveyard, Place::Top))
+        .await;
+    let now = *c0.view.as_ref().unwrap().objects.keys().max().unwrap();
+    assert_ne!(now, bear);
+
+    let mut again = Client::connect(url()).await;
+    let ServerMsg::Snapshot { log, .. } = again.recv().await else {
+        panic!("no snapshot");
+    };
+    assert_eq!(log[0].cards, [now]);
 }
 
 const COMMANDER: &str = include_str!("../../deck/tests/lists/commander.txt");
