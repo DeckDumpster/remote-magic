@@ -207,6 +207,11 @@ export function mulligan() {
   act("mulligan");
 }
 
+// Keeps your opening hand.
+export function keep() {
+  act("keep");
+}
+
 // `target` is a player or a planeswalker, as the action has it.
 export function attack(ids, target) {
   if (ids.length) act({ combat: { attack: { cards: ids, target } } }, guess.attack(ids, target));
@@ -241,6 +246,7 @@ export const passable = () => {
 export function nextTurn() {
   const { view } = ui, { active, turn } = view.moment;
   if (view.facts.opening) return hint("Who goes first has not been chosen yet.");
+  if (view.facts.first_hands) return hint("Not everyone has kept a hand yet.");
   if (active !== view.you && !passable()) return hint(`It is ${who(view, active)}'s turn.`);
   const seats = Object.keys(view.players).map(Number).sort((a, b) => a - b), from = seats.indexOf(active);
   const next = [...seats.slice(from + 1), ...seats.slice(0, from + 1)].find((s) => !view.players[s].out);

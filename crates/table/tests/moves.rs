@@ -732,6 +732,14 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
     if state.facts.contains_key("opening") && dice.chance(3) {
         return (seat, Action::First(dice.under(seats as usize) as Seat));
     }
+    if state.facts.contains_key("first_hands") && dice.chance(2) {
+        let kept = if dice.chance(3) {
+            Action::Mulligan
+        } else {
+            Action::Keep
+        };
+        return (seat, kept);
+    }
     let seen = |zone: Option<ZoneKind>| {
         let all = state.objects.iter();
         all.filter(|(_, o)| sees(&o.seen, seat) && zone.is_none_or(|zone| o.zone == zone))
@@ -787,7 +795,6 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
             };
             Action::Point(table::Point { card, at })
         }
-        21 if dice.chance(3) => Action::Mulligan,
         // Blocks are few and soon gone, so one is often taken out while it lasts.
         22..=27 if blocker.is_some() => Action::Combat(Combat::Unblock {
             cards: blocker.map(|(id, _)| *id).into_iter().collect(),
@@ -1396,8 +1403,7 @@ fn random_line(dice: &mut Dice, table: &mut Table, seats: Seat) -> (u64, Seat) {
         };
         let lines_first = lines.first().map_or(0, |line| line.seq);
         let moves = lines.iter().any(|line| match &line.what {
-            // A mulligan moves cards and, like a shuffle, stays.
-            What::Event(event) => event.facts.contains_key("moved") && event.name != "mulligan",
+            What::Event(event) => event.facts.contains_key("moved"),
             _ => false,
         });
         if moves {
@@ -2024,6 +2030,7 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         "tidy",
         "opening_roll",
         "first_player",
+        "keep",
     ];
     let every: Vec<&str> = every
         .into_iter()
@@ -2441,8 +2448,12 @@ fn a_shuffle_is_forgotten_by_all_and_repeats_with_its_seed() {
 
 /// Two libraries of twenty, and nothing else.
 fn libraries() -> State {
-    let mut start = game(2);
-    for seat in 0..2 {
+    libraries_of(2)
+}
+
+fn libraries_of(seats: u8) -> State {
+    let mut start = game(seats);
+    for seat in 0..Seat::from(seats) {
         for n in 0..20 {
             add(
                 &mut start,
@@ -2557,8 +2568,9 @@ fn nothing_else_is_done_until_someone_goes_first_and_then_seven_are_dealt() {
         record::check(table.lines()).unwrap();
         assert_eq!(table.chooser(), None);
         assert!(!table.state().facts.contains_key("opening"));
-        assert_eq!(table.state().moment.turn, 1);
-        assert_eq!(table.state().moment.active, Some(first));
+        // The hands are looked at before anyone's turn.
+        assert_eq!(table.state().moment.turn, 0);
+        assert_eq!(table.state().moment.active, None);
         for seat in 0..2 {
             assert_eq!(pile(&table, Hand, seat).len(), 7);
             assert_eq!(pile(&table, Library, seat).len(), 13);
@@ -2628,22 +2640,50 @@ fn the_log_says_what_was_chosen_and_who_chose_for_whom() {
     );
 }
 
+/// A table of `seats` whose winner has chosen `first`: the hands are dealt and none is kept.
+fn dealt(seats: u8, first: Seat) -> Table {
+    let mut table = Table::open(header(), libraries_of(seats), 5).unwrap();
+    let winner = table.chooser().unwrap();
+    table.act(winner, Action::First(first)).unwrap();
+    table
+}
+
+fn hand(table: &Table, seat: Seat) -> Vec<String> {
+    let mut held = pile(table, Hand, seat);
+    held.sort();
+    held
+}
+
+fn begun(table: &Table) -> Option<Seat> {
+    let moment = &table.state().moment;
+    assert_eq!(moment.turn == 1, moment.active.is_some());
+    assert_eq!(
+        moment.turn == 0,
+        table.state().facts.contains_key("first_hands")
+    );
+    moment.active
+}
+
+fn kept(table: &Table) -> serde_json::Value {
+    table.state().facts["first_hands"].value.clone()
+}
+
+fn out(seat: Seat) -> Action {
+    Action::Player(PlayerChange::Out { seat })
+}
+
+fn put_back(line: u64) -> Action {
+    Action::Undo(table::Undo { line, only: None })
+}
+
 #[test]
 fn a_mulligan_deals_seven_anew_and_stays() {
-    let mut table = Table::new(libraries(), 5).unwrap();
-    act(&mut table, 0, top(0, 7, to(0, Hand)));
-    act(&mut table, 0, show(Shown::Hand, Some(1)));
-    let shown: Vec<_> = table
-        .state()
-        .zone(0, Hand)
-        .map(|o| o.name().to_string())
-        .collect();
-    assert_eq!(shown.len(), 7);
+    let mut table = dealt(2, 0);
     let held: Vec<_> = table
         .state()
         .objects
         .iter()
-        .filter(|(_, o)| o.zone == Hand)
+        .filter(|(_, o)| o.zone == Hand && o.owner == 0)
         .map(|(id, _)| *id)
         .collect();
 
@@ -2656,10 +2696,129 @@ fn a_mulligan_deals_seven_anew_and_stays() {
         held.iter()
             .all(|id| !table.state().objects.contains_key(id))
     );
-    assert!(table.state().seen_by(1).objects.is_empty());
+    assert_eq!(table.state().seen_by(1).objects.len(), 7);
     assert_eq!(table.text_for(1, line).unwrap(), "p0 took a mulligan");
     assert!(table.moves_for(1, line).is_empty());
+    assert!(table.marks().stays().contains(&line));
+    // Not while the hands are kept, nor once the game has begun.
+    assert_eq!(table.act(0, put_back(line)), Err(Refusal::ShuffleStays));
+    table.act(0, Action::Keep).unwrap();
+    table.act(1, Action::Keep).unwrap();
     assert_eq!(table.can_undo(0, line, None), Err(Refusal::ShuffleStays));
-    // The draw before it went through that library.
-    assert!(table.can_undo(0, 1, None).is_err());
+}
+
+#[test]
+fn turn_1_begins_when_the_last_player_keeps() {
+    let mut table = dealt(2, 1);
+    for action in [
+        top(0, 1, to(0, Hand)),
+        Action::Shuffle(0),
+        Action::NextTurn,
+        Action::Look(Look { count: Some(1) }),
+        Action::Player(PlayerChange::Life { seat: 0, delta: -1 }),
+        put_back(1),
+    ] {
+        assert_eq!(table.act(0, action), Err(Refusal::KeepFirst));
+    }
+    assert_eq!(table.act(0, Action::First(0)), Err(Refusal::AlreadyChosen));
+
+    table.act(0, Action::Mulligan).unwrap();
+    table.act(0, Action::Mulligan).unwrap();
+    let first = table.act(0, Action::Keep).unwrap()[0].seq;
+    assert_eq!(table.text_for(1, first).unwrap(), "p0 kept the hand");
+    assert_eq!(table.text_for(0, first).unwrap(), "You kept the hand");
+    assert!(table.marks().stays().contains(&first));
+    assert_eq!(table.act(0, put_back(first)), Err(Refusal::NothingMoved));
+    let lines = table.lines().len();
+    assert_eq!(table.act(0, Action::Keep), Ok(Vec::new()));
+    assert_eq!(table.lines().len(), lines);
+    // A mulligan after keeping: the new hand is to be kept again.
+    table.act(1, Action::Rename("Bo".into())).unwrap();
+    table.act(0, Action::Mulligan).unwrap();
+    table.act(1, Action::Keep).unwrap();
+    assert_eq!(
+        kept(&table),
+        serde_json::json!({ "first": 1, "kept": [1], "mulligans": { "0": 3 } })
+    );
+    assert_eq!(begun(&table), None);
+    for seat in 0..2 {
+        assert!(
+            table
+                .state()
+                .seen_by(seat)
+                .facts
+                .contains_key("first_hands")
+        );
+    }
+
+    let added = table.act(0, Action::Keep).unwrap();
+    // The whole state is written as turn 1 begins.
+    assert!(matches!(added.last().unwrap().what, What::State(_)));
+    assert_eq!(begun(&table), Some(1));
+    assert_eq!(table.act(0, Action::Mulligan), Err(Refusal::GameBegun));
+    assert_eq!(table.act(0, Action::Keep), Err(Refusal::GameBegun));
+    assert!(table.can_undo(0, first, None).is_err());
+    rebuilds(&table);
+    record::check(table.lines()).unwrap();
+}
+
+#[test]
+fn a_player_put_back_when_all_are_out_begins_the_game_if_they_had_kept() {
+    let mut table = dealt(2, 0);
+    table.act(1, Action::Keep).unwrap();
+    table.act(1, out(0)).unwrap();
+    assert_eq!(begun(&table), Some(1));
+
+    let mut table = dealt(3, 0);
+    table.act(1, Action::Keep).unwrap();
+    let kept_one = table.act(0, out(1)).unwrap()[0].seq;
+    table.act(0, out(0)).unwrap();
+    table.act(0, out(2)).unwrap();
+    assert_eq!(begun(&table), None);
+    table.act(0, put_back(kept_one)).unwrap();
+    assert_eq!(begun(&table), Some(1));
+    rebuilds(&table);
+}
+
+#[test]
+fn a_player_taken_out_holds_nobody_up_and_comes_back_to_the_same_hand() {
+    let mut table = dealt(4, 2);
+    table.act(0, Action::Keep).unwrap();
+    table.act(2, Action::Mulligan).unwrap();
+    table.act(2, Action::Keep).unwrap();
+    let held = hand(&table, 2);
+    let choice = kept(&table);
+
+    // The one to go first is taken out, and the next still in goes first instead.
+    let taken = table.act(0, out(2)).unwrap()[0].seq;
+    assert_eq!(
+        table.text_for(0, taken).unwrap(),
+        "p2 is out of the game; p3 now goes first"
+    );
+    assert_eq!(
+        table.text_for(3, taken).unwrap(),
+        "p2 is out of the game; you now go first"
+    );
+    assert_eq!(table.act(2, Action::Keep), Err(Refusal::OutOfGame));
+    assert_eq!(table.act(2, Action::Mulligan), Err(Refusal::OutOfGame));
+    table.act(0, put_back(taken)).unwrap();
+    assert_eq!(hand(&table, 2), held);
+    assert_eq!(kept(&table), choice);
+
+    table.act(0, out(2)).unwrap();
+    table.act(1, Action::Keep).unwrap();
+    assert_eq!(begun(&table), None);
+    // The last one still choosing is taken out, so the game begins.
+    let last = table.act(1, out(3)).unwrap();
+    assert!(matches!(last.last().unwrap().what, What::State(_)));
+    assert_eq!(begun(&table), Some(0));
+
+    // Putting that back does not open the hands again.
+    table.act(1, put_back(last[0].seq)).unwrap();
+    assert_eq!(begun(&table), Some(0));
+    assert!(!table.state().players[&3].out);
+    assert_eq!(hand(&table, 3).len(), 7);
+    rebuilds(&table);
+    record::leaks(table.state()).unwrap();
+    record::check(table.lines()).unwrap();
 }

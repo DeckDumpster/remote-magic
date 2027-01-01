@@ -1,12 +1,15 @@
 //! The start of a game: each seat rolls a d20, those tied for highest roll again, and the winner says
-//! who goes first. Only then is any card dealt.
+//! who goes first. Only then is any card dealt, and turn 1 begins once every player still in has kept
+//! an opening hand.
 
-use record::{Event, Facts, Known, Line, Moment, Seat, Seq, State, Target, What};
+use std::collections::{BTreeMap, BTreeSet};
+
+use record::{Event, Facts, Known, Line, Moment, ObjectId, Seat, Seq, State, Target, What};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::chance::Rng;
-use crate::{Refusal, Table, cards, fact, shuffle};
+use crate::{Refusal, Table, cards, fact, shuffle, turn};
 
 /// The state's fact while who goes first is still to be chosen.
 const OPENING: &str = "opening";
@@ -20,12 +23,98 @@ struct Opening {
     winner: Option<Seat>,
 }
 
+/// The state's fact while the opening hands are being kept, known to all.
+const HANDS: &str = "first_hands";
+
+/// What that fact holds.
+#[derive(Serialize, Deserialize)]
+struct Hands {
+    /// Who was chosen to go first.
+    first: Seat,
+    kept: BTreeSet<Seat>,
+    mulligans: BTreeMap<Seat, u32>,
+}
+
+fn hands(state: &State) -> Option<Hands> {
+    let fact = state.facts.get(HANDS)?;
+    serde_json::from_value(fact.value.clone()).ok()
+}
+
+fn write_hands(state: &mut State, hands: &Hands) {
+    let value = json!(hands);
+    state.facts.insert(HANDS.into(), fact(value, Known::All));
+}
+
+/// Whether the opening hands are still being kept.
+pub(crate) fn keeping(state: &State) -> bool {
+    state.facts.contains_key(HANDS)
+}
+
+fn is_in(state: &State, seat: Seat) -> bool {
+    state.players.get(&seat).is_some_and(|p| !p.out)
+}
+
+/// Who turn 1 is to be for, while the hands are being kept: the seat chosen, or if that one is out,
+/// the next still in.
+pub(crate) fn starts(state: &State) -> Option<Seat> {
+    turn::still_in(state, hands(state)?.first)
+}
+
+/// The hands being kept, for a seat that still has one to choose about.
+fn choosing(seat: Seat, state: &State) -> Result<Hands, Refusal> {
+    let hands = hands(state).ok_or(Refusal::GameBegun)?;
+    if !is_in(state, seat) {
+        return Err(Refusal::OutOfGame);
+    }
+    Ok(hands)
+}
+
+/// Keeps `seat`'s hand. False if it was kept already.
+pub(crate) fn keep(seat: Seat, state: &mut State) -> Result<bool, Refusal> {
+    let mut hands = choosing(seat, state)?;
+    let new = hands.kept.insert(seat);
+    write_hands(state, &hands);
+    Ok(new)
+}
+
+/// Deals `seat` another opening hand, which it has yet to keep. Says the cards' new ids.
+pub(crate) fn mulligan(
+    seat: Seat,
+    state: &mut State,
+    next: &mut ObjectId,
+    rng: &mut Rng,
+) -> Result<Vec<ObjectId>, Refusal> {
+    let mut hands = choosing(seat, state)?;
+    hands.kept.remove(&seat);
+    *hands.mulligans.entry(seat).or_default() += 1;
+    write_hands(state, &hands);
+    Ok(shuffle::mulligan(seat, state, next, rng))
+}
+
+/// Begins turn 1 if every player still in has kept. Says whether it did.
+pub(crate) fn begin(state: &mut State) -> bool {
+    let Some(first) = starts(state) else {
+        return false;
+    };
+    let waits = hands(state).is_none_or(|hands| {
+        let mut seats = state.players.keys();
+        seats.any(|&seat| is_in(state, seat) && !hands.kept.contains(&seat))
+    });
+    if waits {
+        return false;
+    }
+    state.facts.remove(HANDS);
+    state.moment.turn = 1;
+    state.moment.active = Some(first);
+    true
+}
+
 fn opening(state: &State) -> Option<Opening> {
     let fact = state.facts.get(OPENING)?;
     serde_json::from_value(fact.value.clone()).ok()
 }
 
-/// Whether nothing but the choice can be done yet.
+/// Whether who goes first is still to be chosen.
 pub(crate) fn waiting(state: &State) -> bool {
     state.facts.contains_key(OPENING)
 }
@@ -39,8 +128,12 @@ pub(crate) fn choose(first: Seat, state: &mut State, rng: &mut Rng) -> Result<Se
         return Err(Refusal::NoSuchSeat);
     }
     state.facts.remove(OPENING);
-    state.moment.turn = 1;
-    state.moment.active = Some(first);
+    let hands = Hands {
+        first,
+        kept: BTreeSet::new(),
+        mulligans: BTreeMap::new(),
+    };
+    write_hands(state, &hands);
     for seat in 0..state.players.len() as Seat {
         shuffle::deal(seat, state, rng);
     }

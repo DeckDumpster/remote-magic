@@ -257,6 +257,11 @@ impl Game {
         let won = winner(&pages[0]).await;
         until(&pages[won], &there("#opening [data-first=\"0\"]")).await;
         tap_on(&pages[won], "#opening [data-first=\"0\"]").await;
+        // Everyone keeps the hand they were dealt, and turn 1 begins.
+        for page in &pages {
+            until(page, &there("#firsthand [data-keep]")).await;
+            tap_on(page, "#firsthand [data-keep]").await;
+        }
 
         let game = Self {
             server,
