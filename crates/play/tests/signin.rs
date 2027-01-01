@@ -19,6 +19,8 @@ use tungstenite::client::IntoClientRequest;
 
 struct Site {
     addr: SocketAddr,
+    /// Kept open across a restart, so that nothing else can take the port meanwhile.
+    listener: std::net::TcpListener,
     server: Server,
     task: JoinHandle<()>,
     provider: FakeProvider,
@@ -26,7 +28,8 @@ struct Site {
 
 impl Site {
     async fn start(dir: &Path) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let callback = format!("http://{addr}/auth/callback");
         let provider = FakeProvider::start_with_redirect(&callback).await;
@@ -36,7 +39,7 @@ impl Site {
 
     async fn serve(
         dir: &Path,
-        listener: tokio::net::TcpListener,
+        listener: std::net::TcpListener,
         provider: FakeProvider,
         config: OidcConfig,
     ) -> Self {
@@ -50,12 +53,14 @@ impl Site {
         })
         .unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let serving = tokio::net::TcpListener::from_std(listener.try_clone().unwrap()).unwrap();
         let task = tokio::spawn({
             let server = server.clone();
-            async move { server.serve(listener).await.unwrap() }
+            async move { server.serve(serving).await.unwrap() }
         });
         Self {
             addr,
+            listener,
             server,
             task,
             provider,
@@ -68,8 +73,7 @@ impl Site {
         change(&mut config);
         self.task.abort();
         let _ = self.task.await;
-        let listener = tokio::net::TcpListener::bind(self.addr).await.unwrap();
-        Self::serve(dir, listener, self.provider, config).await
+        Self::serve(dir, self.listener, self.provider, config).await
     }
 
     fn origin(&self) -> String {
