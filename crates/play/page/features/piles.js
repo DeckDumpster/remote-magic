@@ -51,6 +51,7 @@ let mode = null;
 
 function openDlg(html) {
   pop.hidden = true;
+  $("#peek").hidden = true;
   dlg.innerHTML = html;
   if (!dlg.open) dlg.showModal();
 }
@@ -186,6 +187,7 @@ dlg.addEventListener("click", (event) => {
     if (b.dataset.take) {
       const dest = b.dataset.take, id = Number(b.dataset.i);
       if (mode.zone === "library") play.send([[id, dest]]);
+      else if (dest === "battlefield") play.play(id);
       else if (dest === "top" || dest === "bottom") play.move([id], "library", { place: dest });
       else play.move([id], dest);
       return;
@@ -347,7 +349,7 @@ function openLibraryMenu(spot) {
 }
 
 addEventListener("click", (event) => {
-  if (!ui.view) return;
+  if (!ui.view || ui.aiming) return;
   const hand = event.target.closest("[data-hand]");
   if (hand) {
     pop.hidden = true;

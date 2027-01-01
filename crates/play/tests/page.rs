@@ -2021,11 +2021,21 @@ async fn cards_are_cast_from_the_command_zone_a_graveyard_and_exile() {
     }
 
     pick(&mine, "[data-pile=\"graveyard:0\"]").await;
-    choose(&mine, "Mortify").await;
+    tap_on(
+        &mine,
+        "#dlg .it:has([aria-label=\"Mortify\"]) [data-take=\"battlefield\"]",
+    )
+    .await;
+    tap_on(&mine, "#dlg [data-finish]").await;
     until(&theirs, &there("#stack .sc[aria-label=\"Mortify\"]")).await;
     settled(&mine).await;
     pick(&mine, "[data-pile=\"exile:0\"]").await;
-    choose(&mine, "Lotho, Corrupt Shirriff").await;
+    tap_on(
+        &mine,
+        "#dlg .it:has([aria-label=\"Lotho, Corrupt Shirriff\"]) [data-take=\"battlefield\"]",
+    )
+    .await;
+    tap_on(&mine, "#dlg [data-finish]").await;
     until(&theirs, &there(&on(0, "Lotho, Corrupt Shirriff"))).await;
 }
 
@@ -2836,7 +2846,8 @@ async fn digging_through_graveyard_exile_and_other_command_zones_covers_every_de
     assert!(!frames.contains("Deadly Dispute"), "{frames}");
     assert!(!dom.contains("Deadly Dispute"), "{dom}");
 
-    // 4. Clicking another player's command zone opens it; clicking your own does nothing.
+    // 4. Clicking another player's command zone opens it; clicking your own casts rather than
+    // opening the browser.
     tap_on(&me, "[data-pile='command:0'] .img").await;
     assert_eq!(
         eval(&me, "document.querySelector('#dlg').open").await,

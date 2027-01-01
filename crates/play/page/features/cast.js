@@ -1,6 +1,6 @@
 // Casting: the large cast card with Point at and Done, casting from the command zone, a graveyard or
 // exile, and casting face down.
-import { face, pile, who } from "../card.js";
+import { face, pile } from "../card.js";
 import { drawn, menu } from "../lists.js";
 import { paint } from "../paint.js";
 import * as play from "../play.js";
@@ -31,19 +31,18 @@ function cast(id) {
   );
 }
 
-// A click on a command zone of yours, or on anyone's graveyard or exile, casts from it.
+// A click on your command zone casts from it.
 let at = [0, 0];
 addEventListener("click", (event) => {
   const stack = event.target.closest(".pile");
   if (!stack || ui.aiming) return;
   const [zone, seat] = stack.dataset.pile.split(":"), owner = Number(seat);
-  if (!["command", "graveyard", "exile"].includes(zone) || (zone === "command" && owner !== ui.view.you)) return;
+  if (zone !== "command" || owner !== ui.view.you) return;
   const cards = pile(ui.view, zone, owner).filter((c) => c && !c.emblem).reverse();
   if (!cards.length) return;
   at = [event.clientX, event.clientY];
-  if (zone === "command" && cards.length === 1) return cast(cards[0].id);
-  const whose = owner === ui.view.you ? "your" : `${who(ui.view, owner)}'s`;
-  choose(`Cast from ${whose} ${zone === "command" ? "command zone" : zone}`, cards.map((c) => [c.name, () => cast(c.id)]), at);
+  if (cards.length === 1) return cast(cards[0].id);
+  choose("Cast from your command zone", cards.map((c) => [c.name, () => cast(c.id)]), at);
 });
 
 const DONE = [
