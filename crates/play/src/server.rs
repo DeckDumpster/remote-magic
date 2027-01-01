@@ -14,7 +14,7 @@ use axum::extract::{Path as AxumPath, Request, State as AxumState};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router};
 use deck::{Deck, Scryfall};
 use dumpster_kit_oidc::Oidc;
@@ -254,21 +254,15 @@ impl Server {
         })
     }
 
+    /// The path of every route the server has but the sign-in kit's own.
+    pub fn route_paths() -> impl Iterator<Item = &'static str> {
+        let all = account_routes().into_iter().chain(open_routes());
+        all.map(|(path, _)| path)
+    }
+
     /// The routes, refusing any site but `own`.
     fn router(&self, own: Own) -> Router {
-        let routes = Router::new()
-            .route("/", get(serve_page))
-            .route("/table/{join_id}", get(serve_page))
-            .route("/page/{*file}", get(serve_file))
-            .route("/api/me", get(me))
-            .route("/api/tables", post(create_table))
-            .route("/api/tables/{join_id}", get(get_table))
-            .route("/api/tables/{join_id}/join", post(join_table))
-            .route("/api/tables/{join_id}/name", post(offer_name))
-            .route("/api/tables/{join_id}/deck", post(set_deck))
-            .route("/api/tables/{join_id}/begin", post(begin_table))
-            .route("/api/tables/{join_id}/ws", get(ws_table))
-            .with_state(self.clone());
+        let routes = mounted(account_routes()).with_state(self.clone());
         let sign_in = self.inner.sign_in.is_some();
         let server = self.clone();
         let routes = routes.layer(middleware::from_fn(move |req: Request, next: Next| {
@@ -285,11 +279,7 @@ impl Server {
         let own = Arc::new(own);
         // Added after the layers, so that neither needs an account: a check, and receiving a deck,
         // where being sent to sign in would lose what follows the `#`.
-        let open = Router::new()
-            .route("/healthz", get(healthz))
-            .route("/deck", get(serve_deck))
-            .route("/page/open/{*file}", get(serve_open_file))
-            .with_state(self.clone());
+        let open = mounted(open_routes()).with_state(self.clone());
         routes
             .layer(middleware::from_fn_with_state(own, identity::own_site))
             .merge(open)
@@ -378,6 +368,39 @@ impl Server {
     fn get_room(&self, join_id: &str) -> Option<Arc<AsyncMutex<Room>>> {
         self.inner.tables.lock().unwrap().get(join_id).cloned()
     }
+}
+
+type Route = (&'static str, MethodRouter<Server>);
+
+/// The routes that need an account where there is sign-in.
+fn account_routes() -> Vec<Route> {
+    vec![
+        ("/", get(serve_page)),
+        ("/table/{join_id}", get(serve_page)),
+        ("/page/{*file}", get(serve_file)),
+        ("/api/me", get(me)),
+        ("/api/tables", post(create_table)),
+        ("/api/tables/{join_id}", get(get_table)),
+        ("/api/tables/{join_id}/join", post(join_table)),
+        ("/api/tables/{join_id}/name", post(offer_name)),
+        ("/api/tables/{join_id}/deck", post(set_deck)),
+        ("/api/tables/{join_id}/begin", post(begin_table)),
+        ("/api/tables/{join_id}/ws", get(ws_table)),
+    ]
+}
+
+/// The routes that never need one.
+fn open_routes() -> Vec<Route> {
+    vec![
+        ("/healthz", get(healthz)),
+        ("/deck", get(serve_deck)),
+        ("/page/open/{*file}", get(serve_open_file)),
+    ]
+}
+
+fn mounted(routes: Vec<Route>) -> Router<Server> {
+    let routes = routes.into_iter();
+    routes.fold(Router::new(), |router, (path, to)| router.route(path, to))
 }
 
 /// Answers 200 only when the service can play: sign-in is set up and games can be saved. It does
