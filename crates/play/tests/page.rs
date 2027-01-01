@@ -1053,20 +1053,7 @@ async fn each_card_of_a_spread_pile_is_handled_by_itself() {
     click_with(&page, fanned(&page, 1).await, META).await;
     let two = sorted("#me .tile.sel").await;
     let from = fanned(&page, 1).await;
-    let dbg = format!(
-        "(() => {{ const e = document.elementFromPoint({}, {}); return [e?.outerHTML.slice(0, 200), document.elementFromPoint({}, {})?.outerHTML.slice(0, 200), [...document.querySelectorAll('#me .tile[aria-label=Plains]')].map((t) => t.className + ' ' + t.dataset.ids + ' ' + t.style.left + ' ' + t.style.top)]; }})()",
-        from.x,
-        from.y,
-        from.x + 52.0,
-        from.y - 70.0
-    );
-    eprintln!("DBG {two:?} {}", eval(&page, &dbg).await);
     drag(&page, from, by(from, 52.0, -70.0), 0).await;
-    eprintln!(
-        "DBG after {} {}",
-        eval(&page, &dbg).await,
-        eval(&page, &shown("#toast")).await
-    );
     settled(&page).await;
     let plains = ids(&page, &card("Plains")).await;
     assert_eq!(plains.len(), 2, "two dragged off land as their own pile");
