@@ -4,21 +4,24 @@
 use std::collections::BTreeSet;
 
 use record::{ObjectId, Seat, State, ZoneKind};
+use serde::{Deserialize, Serialize};
 
 use crate::moves::stack_of;
 use crate::{Refusal, board, reveal_to, sees, visible};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Shown {
     Hand,
     Library,
     Cards(Vec<ObjectId>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Show {
     pub what: Shown,
     /// None is everyone.
+    #[serde(default)]
     pub to: Option<Seat>,
 }
 

@@ -1,0 +1,298 @@
+# Protocol
+
+`crates/play` serves the page, manages tables over HTTP, and exchanges live game state over a
+WebSocket. Raw record lines (`record::Line`), server seeds and other seats' secrets never leave the
+server.
+
+## HTTP
+
+All JSON bodies use UTF-8 `application/json`.
+
+### Page
+
+- `GET /` and `GET /table/{join_id}` return the compiled-in HTML page.
+
+### Create a table
+
+`POST /api/tables`
+
+Request:
+```json
+{ "name": "Alice" }
+```
+
+Response (`201 Created`):
+```json
+{
+  "table": "<join_id>",
+  "join_link": "/table/<join_id>",
+  "seat": 0,
+  "secret": "<seat-0-secret>",
+  "seats": [{ "seat": 0, "name": "Alice" }],
+  "started": false
+}
+```
+
+Creates a lobby table seated with the creator at seat `0`. `join_link` holds only `join_id`, never
+any seat's secret.
+
+### Read lobby info
+
+`GET /api/tables/{join_id}`
+
+Response (`200 OK`):
+```json
+{
+  "table": "<join_id>",
+  "seats": [{ "seat": 0, "name": "Alice" }, { "seat": 1, "name": "Bob" }],
+  "started": false
+}
+```
+
+Returns `404 Not Found` if the table does not exist or has ended. Never includes any secret.
+
+### Join a table
+
+`POST /api/tables/{join_id}/join`
+
+Request:
+```json
+{ "name": "Bob" }
+```
+
+Response (`200 OK`):
+```json
+{
+  "table": "<join_id>",
+  "join_link": "/table/<join_id>",
+  "seat": 1,
+  "secret": "<seat-1-secret>",
+  "seats": [{ "seat": 0, "name": "Alice" }, { "seat": 1, "name": "Bob" }],
+  "started": false
+}
+```
+
+Seats the caller in seat order (`1`, `2`, `3`) up to four seats. Refused with `409 Conflict` if the
+table already has four seats or has already begun, `400 Bad Request` for an empty name, and
+`404 Not Found` if no such table exists. Connected lobby sockets receive an updated `lobby` message.
+
+### Begin a game
+
+`POST /api/tables/{join_id}/begin`
+
+Authenticates with `Authorization: Bearer <secret>` or JSON `{ "secret": "<secret>" }`. Any seated
+player may begin once at least two players are seated. Until issue 10 adds decks, the game begins
+with 40 life each, no cards, and seat 0 on turn 1.
+
+Response (`200 OK`):
+```json
+{ "started": true }
+```
+
+Returns `401 Unauthorized` for an unknown secret and `409 Conflict` if fewer than two players are
+seated or the game has already begun. Connected sockets receive a `snapshot` message.
+
+## WebSocket
+
+`GET /api/tables/{join_id}/ws?secret=<secret>` (or `Authorization: Bearer <secret>` header).
+
+Rejected before upgrade with `401 Unauthorized` for a missing or unknown secret, and `404 Not Found`
+if the table does not exist or has ended. One seat may hold several open connections at once; every
+connection for that seat receives its updates.
+
+All WebSocket frames are UTF-8 JSON text objects tagged by `"type"`.
+
+### Client -> Server
+
+Every client message carries a numeric `"id"` echoed back in its answer.
+
+#### `begin`
+```json
+{ "type": "begin", "id": 1 }
+```
+Begins the game from the lobby once at least two seats are filled.
+
+#### `act`
+```json
+{
+  "type": "act",
+  "id": 2,
+  "last_seq": 1,
+  "action": { "card": { "cards": [10], "change": { "tap": true } } }
+}
+```
+- `last_seq`: the latest line number (`seq`) this page has heard.
+- `action`: a serialized `table::Action` (`snake_case` variants):
+  - `{ "move": { "from": { "cards": [...] } | { "top": { "seat": 0, "count": 1 } }, "to": { "seat": 0, "zone": "battlefield", "place": "top" | "bottom" | { "nth": 0 } | { "spot": { "at": [0.5, 0.5], "others": [] } }, "tapped": false, "face_down": false } } }`
+  - `{ "card": { "cards": [...], "change": { "tap": true } | { "counter": { "name": "+1/+1", "delta": 1 } } | { "mark": { "name": "Flying", "until_end_of_turn": false } } | { "unmark": { "name": "Flying" } } | { "note": "text" } | { "set_pt": ["3", "3"] } | { "boost": { "power": 2, "toughness": 2 } } | { "damage": 2 } | "turn_over" | { "face_down": true } | { "control": 1 } | { "attach": { "object": 5 } | { "player": 1 } | null } } }`
+  - `{ "combat": { "attack": { "cards": [...], "target": { "player": 1 } | { "object": 5 } } } | { "block": { "cards": [...], "attacker": 5 } } | "end" }`
+  - `{ "make": { "token": { "seat": 0, "looks": { ... }, "count": 1 } } | { "copy": { "seat": 0, "of": 5, "count": 1 } } | { "emblem": { "seat": 0, "name": "...", "text": "...", "count": 1 } } }`
+  - `{ "player": { "life": { "seat": 0, "delta": -3 } } | { "counter": { "seat": 0, "name": "poison", "delta": 1 } } | { "commander_damage": { "seat": 1, "commander": 5, "delta": 3 } } | { "commander_tax": { "commander": 5, "delta": 2 } } | { "out": { "seat": 1 } } }`
+  - `"next_turn"`
+  - `{ "chance": { "die": { "sides": 20 } } | "coin" | { "random_card": { "seat": 0, "zone": "hand" } } }`
+  - `{ "undo": { "line": 3, "only": [5] } }` (`only` optional / `null` for the whole line)
+  - `{ "look": { "count": 3 } }` (`count` optional / `null` for the whole library)
+  - `{ "send": { "cards": [[5, "top"], [6, "bottom"]] } }` (`dest`: `"top"`, `"bottom"`, `"hand"`, `"graveyard"`, `"exile"`, `"battlefield"`)
+  - `"reveal"`
+  - `{ "stop": "battlefield" | "hand" | "rest" }`
+  - `{ "show": { "what": "hand" | "library" | { "cards": [...] }, "to": 1 } }` (`to` optional / `null` for everyone)
+  - `{ "shuffle": 0 }`
+
+**Clashes and own quick actions:**
+- If the acting seat's own earlier actions after `last_seq` gave a card a new object id, and the
+  seat may know both ids and no other seat changed that card, the server remaps the old id to the
+  current id so quick actions from one player never clash with each other.
+- Any card not visible to the seat now is refused as `no_such_card` (whether it changed, left, was
+  forgotten in a pick, or never existed).
+- If another seat changed a card that this action changes or aims at (such as an attachment's host,
+  attack target, blocked attacker or copy source) after `last_seq`—excluding pure pile-place
+  shifts—the action is refused with reason `clash`.
+- Card counters clash between seats; player changes (`life`, player counters, commander damage,
+  commander tax, `out`) never clash.
+
+#### `undo_info`
+```json
+{ "type": "undo_info", "id": 3, "card": 10 }
+```
+Asks what Undo would put back on `card`: the line number and its text for this seat, or why it
+cannot be undone.
+
+#### `end`
+```json
+{ "type": "end", "id": 4, "how": "conceded" }
+```
+(`how` is optional and defaults to `"finished"`.) Allowed only when at most one player is still in
+the game (and when one player remains, only that player may end it). Appends a final state snapshot
+and an `end` event line, compresses the record to `{id:05}.game.gz` via a temporary file and
+rename, removes the running and seat files, and notifies every connected seat.
+
+### Server -> Client
+
+#### `lobby`
+Sent on connect before the game starts and broadcast whenever a new player joins.
+```json
+{
+  "type": "lobby",
+  "table": "<join_id>",
+  "you": 0,
+  "seats": [{ "seat": 0, "name": "Alice" }, { "seat": 1, "name": "Bob" }],
+  "started": false
+}
+```
+
+#### `snapshot`
+Sent on connect to a running game (including reconnects and extra tabs) and when a lobby game
+begins. Holds the seat's entire `record::View` and complete per-seat log so far.
+```json
+{
+  "type": "snapshot",
+  "seq": 3,
+  "view": {
+    "you": 0,
+    "moment": { "turn": 1, "active": 0, "step": "", "priority": null },
+    "players": { "0": { "...": "..." }, "1": { "...": "..." } },
+    "objects": { "10": { "...": "..." } },
+    "unseen": [{ "zone": "library", "owner": 0, "count": 99 }],
+    "facts": {}
+  },
+  "log": [
+    { "seq": 2, "text": "You tapped Bear" },
+    { "seq": 3, "text": "You put back ...", "undoes": 2 }
+  ]
+}
+```
+`undoes` is included on undo log entries and omitted otherwise.
+
+#### `update`
+Broadcast to every connection of each seat after an action is written and synced to disk. Holds
+only what changed in that seat's view, that seat's log line, and moved cards.
+```json
+{
+  "type": "update",
+  "seq": 4,
+  "delta": {
+    "moment": { "...": "..." },
+    "players": { "0": { "...": "..." } },
+    "objects": { "12": { "...": "..." } },
+    "gone": [10],
+    "unseen": [{ "zone": "hand", "owner": 0, "count": 1 }],
+    "facts": {}
+  },
+  "log": { "seq": 4, "text": "You moved Bear onto the battlefield" },
+  "moves": [
+    {
+      "from_id": 10,
+      "to_id": 12,
+      "from": { "zone": "hand", "seat": 0 },
+      "to": { "zone": "battlefield", "seat": 0 }
+    }
+  ]
+}
+```
+- Empty fields in `delta` and empty `moves` are omitted.
+- Applying `delta` to the seat's previous `View` reproduces `state.seen_by(seat)` exactly.
+- In each `moves` entry:
+  - `from_id` is included only if this seat saw the card before and did not lose track of it in a
+    pick.
+  - `to_id` is included only if this seat sees the card after.
+  - Both `from_id` and `to_id` appear together only when this seat may know both.
+  - `from` / `to` hold `{ "zone": "<zone_kind>", "seat": <seat>, "edge"?: "top" | "bottom" }`. For
+    a library, `edge` is at most `"top"` or `"bottom"` (never a numeric index) and is omitted when
+    the seat cannot know which end it left or reached.
+
+#### `reply`
+Sent only to the connection that sent `begin`, `act`, `end`, or an unreadable message.
+
+Accepted:
+```json
+{ "type": "reply", "id": 2, "ok": true, "seq": 4 }
+```
+
+Refused (always includes the seat's current `seq` and `view` once the game has started):
+```json
+{
+  "type": "reply",
+  "id": 2,
+  "ok": false,
+  "reason": "clash",
+  "message": "another player changed that card",
+  "seq": 4,
+  "view": { "...": "..." }
+}
+```
+Fixed server refusal reasons (in addition to `table::Refusal` snake_case codes):
+- `clash`: `"another player changed that card"`
+- `save_failed`: `"could not save the action"`
+- `bad_message`: `"could not read that message"` (sent with `id` omitted if none could be parsed)
+- `not_started`: `"the game has not begun yet"`
+- `already_started`: `"the game has already begun"`
+- `not_enough_players`: `"at least two players are needed to begin"`
+- `game_not_over`: `"at least two players are still in the game"`
+- `not_in_game`: `"only the last player still in may end the game"`
+- `game_ended`: `"the game has ended"`
+
+#### `undo_info`
+Sent only to the connection that sent `undo_info`.
+
+Undoable:
+```json
+{ "type": "undo_info", "id": 3, "ok": true, "line": 2, "text": "You tapped Bear" }
+```
+
+Not undoable:
+```json
+{
+  "type": "undo_info",
+  "id": 3,
+  "ok": false,
+  "reason": "no_such_card",
+  "message": "there is no such card"
+}
+```
+
+#### `ended`
+Broadcast to every connected seat once the game has ended and been compressed to `.game.gz`.
+```json
+{ "type": "ended", "seq": 10, "how": "finished" }
+```
+Any subsequent action on an open connection is refused with `game_ended`.

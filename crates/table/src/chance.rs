@@ -1,11 +1,13 @@
 //! Seeded chance: rolling a die, flipping a coin, and picking a random card in a zone.
 
 use record::{Facts, Known, Seat, State, Target, ZoneKind};
+use serde::{Deserialize, Serialize};
 
 use crate::moves::stack_of;
 use crate::{Refusal, fact};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Chance {
     Die { sides: u32 },
     Coin,

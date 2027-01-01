@@ -1,11 +1,13 @@
 //! Combat marks: attacking a player or planeswalker, blocking an attacker, and ending combat.
 
 use record::{Link, Object, ObjectId, Seat, State, Target, ZoneKind};
+use serde::{Deserialize, Serialize};
 
 use crate::cards::check_cards;
 use crate::{Refusal, visible};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Combat {
     Attack {
         cards: Vec<ObjectId>,

@@ -3,18 +3,20 @@
 use std::collections::BTreeSet;
 
 use record::{Known, Link, Object, ObjectId, Seat, State, Target, ZoneKind};
+use serde::{Deserialize, Serialize};
 
 use crate::reveal::REVEALED;
 use crate::{Refusal, board, cards, combat, fact, visible};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Move {
     pub from: Source,
     pub to: To,
 }
 
 /// Which cards. They are placed one after another in this order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Source {
     Cards(Vec<ObjectId>),
     /// The top cards of a seat's library, from the top down, which no page can name.
@@ -24,20 +26,23 @@ pub enum Source {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct To {
     /// Whose battlefield, or who controls it on the stack. Every other zone is the owner's.
     pub seat: Seat,
     pub zone: ZoneKind,
     pub place: Place,
     /// Turns it tapped; false leaves it as it is. Nothing in a hand or library is tapped.
+    #[serde(default)]
     pub tapped: bool,
     /// Turns it face down; false leaves it as it is. Nothing in a hand or library is face down.
+    #[serde(default)]
     pub face_down: bool,
 }
 
 /// Where in the zone.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Place {
     Top,
     Bottom,
@@ -47,6 +52,7 @@ pub enum Place {
     Spot {
         at: [f64; 2],
         /// Where that board's other cards are drawn now, kept if the board is not yet arranged.
+        #[serde(default)]
         others: Vec<(ObjectId, [f64; 2])>,
     },
 }

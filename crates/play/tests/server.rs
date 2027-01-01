@@ -1,0 +1,2000 @@
+//! End-to-end tests for `crates/play` over real TCP and WebSocket sockets:
+//! multi-seat play, lobby & secrets, loopback-only reach, clashes & quick actions,
+//! reconnects, failed writes, damaged files, kills between any two writes (including
+//! inside a two-line `next_turn`, at every step of ending, and real `SIGKILL`),
+//! and exhaustive byte-level leak checks on every frame sent to every seat.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, BufRead, BufReader};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_tungstenite::tokio::{ConnectStream, connect_async};
+use futures_util::{SinkExt, StreamExt};
+use play::protocol::{ClientMsg, CreateTableResp, JoinTableResp, ServerMsg, TableInfoResp};
+use play::store::{self, DiskHooks, EndStep, WritePlan};
+use play::{Config, Server, StartedTable, parse_listen_addr};
+use record::{
+    Card, Known, Looks, Moment, Object, ObjectId, Player, Seat, Seq, State, Target, View, What,
+    ZoneKind,
+};
+use table::{
+    Action, CardChange, Chance, Change, Combat, Dest, Last, Look, Make, Move, Place, PlayerChange,
+    Send as SendAction, Show, Shown, Source, To, Undo,
+};
+use tempfile::TempDir;
+use tokio::task::JoinHandle;
+use tungstenite::Message;
+
+use ZoneKind::{Battlefield, Exile, Graveyard, Hand, Library, Stack};
+
+type WsStream = async_tungstenite::WebSocketStream<ConnectStream>;
+
+struct LiveServer {
+    addr: SocketAddr,
+    server: Server,
+    task: JoinHandle<()>,
+}
+
+impl LiveServer {
+    async fn start(config: Config) -> (Self, play::StartupReport) {
+        let (server, report) = Server::open(config).expect("open server");
+        let listener = Server::bind(parse_listen_addr("127.0.0.1", 0).unwrap())
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let srv = server.clone();
+        let task = tokio::spawn(async move {
+            let _ = srv.serve(listener).await;
+        });
+        (Self { addr, server, task }, report)
+    }
+
+    fn ws_url(&self, join_id: &str, secret: &str) -> String {
+        format!(
+            "ws://{}/api/tables/{}/ws?secret={}",
+            self.addr, join_id, secret
+        )
+    }
+
+    fn stop(self) {
+        self.task.abort();
+    }
+}
+
+struct Client {
+    ws: WsStream,
+    raw_frames: Vec<String>,
+    view: Option<View>,
+    last_seq: Seq,
+    next_id: u64,
+}
+
+impl Client {
+    async fn connect(url: &str) -> Self {
+        let (ws, _resp) = connect_async(url).await.expect("ws connect");
+        Self {
+            ws,
+            raw_frames: Vec::new(),
+            view: None,
+            last_seq: 0,
+            next_id: 1,
+        }
+    }
+
+    async fn recv(&mut self) -> ServerMsg {
+        let frame = tokio::time::timeout(Duration::from_secs(5), self.ws.next())
+            .await
+            .expect("ws recv timeout")
+            .expect("ws stream ended")
+            .expect("ws frame err");
+        let Message::Text(text) = frame else {
+            panic!("expected text frame, got {frame:?}");
+        };
+        let s = text.to_string();
+        self.raw_frames.push(s.clone());
+        let msg: ServerMsg = serde_json::from_str(&s).expect("parse ServerMsg");
+        match &msg {
+            ServerMsg::Snapshot { seq, view, .. } => {
+                self.last_seq = *seq;
+                self.view = Some((**view).clone());
+            }
+            ServerMsg::Update { seq, delta, .. } => {
+                self.last_seq = *seq;
+                if let Some(view) = self.view.as_mut() {
+                    delta.apply(view);
+                }
+            }
+            ServerMsg::Reply {
+                ok: false,
+                seq: Some(seq),
+                view: Some(view),
+                ..
+            } => {
+                self.last_seq = *seq;
+                self.view = Some((**view).clone());
+            }
+            _ => {}
+        }
+        msg
+    }
+
+    async fn try_recv_none(&mut self) {
+        let res = tokio::time::timeout(Duration::from_millis(80), self.ws.next()).await;
+        assert!(res.is_err(), "expected no message, got {res:?}");
+    }
+
+    async fn send_msg(&mut self, msg: &ClientMsg) {
+        let text = serde_json::to_string(msg).unwrap();
+        self.ws.send(Message::Text(text.into())).await.unwrap();
+    }
+
+    async fn send_raw(&mut self, text: &str) {
+        self.ws
+            .send(Message::Text(text.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn send_act(&mut self, last_seq: Seq, action: Action) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send_msg(&ClientMsg::Act {
+            id,
+            last_seq,
+            action,
+        })
+        .await;
+        id
+    }
+
+    async fn act_ok(&mut self, action: Action) -> (ServerMsg, ServerMsg) {
+        let id = self.send_act(self.last_seq, action).await;
+        let mut update = None;
+        loop {
+            let msg = self.recv().await;
+            match &msg {
+                ServerMsg::Update { .. } => update = Some(msg),
+                ServerMsg::Reply {
+                    id: Some(rid), ok, ..
+                } if *rid == id => {
+                    assert!(*ok, "expected ok reply, got {msg:?}");
+                    return (update.unwrap_or_else(|| msg.clone()), msg);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn wait_reply(&mut self, want_id: u64) -> ServerMsg {
+        loop {
+            let msg = self.recv().await;
+            if let ServerMsg::Reply { id: Some(rid), .. } = &msg
+                && *rid == want_id
+            {
+                return msg;
+            }
+        }
+    }
+
+    async fn close(mut self) {
+        let _ = self.ws.close(None).await;
+    }
+}
+
+fn known_in(zone: ZoneKind, owner: Seat) -> Known {
+    match zone {
+        Library => Known::Only(BTreeSet::new()),
+        Hand => Known::Only([owner].into()),
+        _ => Known::All,
+    }
+}
+
+fn make_game(seats: Seat) -> State {
+    let mut state = State::default();
+    let names = ["Ann", "Bo", "Cy", "Dee"];
+    for seat in 0..seats {
+        state.players.insert(
+            seat,
+            Player {
+                name: names[seat as usize].into(),
+                life: 40,
+                out: false,
+                counters: BTreeMap::new(),
+                mana: BTreeMap::new(),
+                facts: BTreeMap::new(),
+            },
+        );
+    }
+    state.moment = Moment {
+        turn: 1,
+        active: Some(0),
+        step: String::new(),
+        priority: None,
+    };
+    state
+}
+
+fn add_card(
+    state: &mut State,
+    owner: Seat,
+    zone: ZoneKind,
+    name: &str,
+    kind: &str,
+    id_base: ObjectId,
+) -> ObjectId {
+    let id = state
+        .objects
+        .keys()
+        .next_back()
+        .map_or(id_base, |id| id + 1);
+    let place = state
+        .objects
+        .values()
+        .filter(|o| o.zone == zone && (zone == Stack || o.controller == owner))
+        .count() as u32;
+    let object = Object {
+        kind: "card".into(),
+        owner,
+        controller: owner,
+        zone,
+        place,
+        seen: known_in(zone, owner),
+        looks: Looks {
+            name: name.into(),
+            types: vec![kind.into()],
+            power: (kind == "Creature").then(|| "2".into()),
+            toughness: (kind == "Creature").then(|| "2".into()),
+            ..Looks::default()
+        },
+        card: Some(Card {
+            id: name.into(),
+            name: name.into(),
+        }),
+        card_known: known_in(zone, owner),
+        tapped: false,
+        damage: 0,
+        counters: BTreeMap::new(),
+        links: Vec::new(),
+        facts: BTreeMap::new(),
+    };
+    state.objects.insert(id, object);
+    id
+}
+
+fn move_cards(ids: &[ObjectId], seat: Seat, zone: ZoneKind, place: Place) -> Action {
+    Action::Move(Move {
+        from: Source::Cards(ids.to_vec()),
+        to: To {
+            seat,
+            zone,
+            place,
+            tapped: false,
+            face_down: false,
+        },
+    })
+}
+
+fn tap(ids: &[ObjectId], tapped: bool) -> Action {
+    Action::Card(CardChange {
+        cards: ids.to_vec(),
+        change: Change::Tap(tapped),
+    })
+}
+
+fn counter(ids: &[ObjectId], name: &str, delta: i32) -> Action {
+    Action::Card(CardChange {
+        cards: ids.to_vec(),
+        change: Change::Counter {
+            name: name.into(),
+            delta,
+        },
+    })
+}
+
+fn http_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
+
+fn create_via_http(base: &str, name: &str) -> (u16, String) {
+    let mut resp = http_agent()
+        .post(&format!("{base}/api/tables"))
+        .send_json(serde_json::json!({ "name": name }))
+        .unwrap();
+    let status = resp.status().as_u16();
+    let body = resp.body_mut().read_to_string().unwrap();
+    (status, body)
+}
+
+fn join_via_http(base: &str, join_id: &str, name: &str) -> (u16, String) {
+    let mut resp = http_agent()
+        .post(&format!("{base}/api/tables/{join_id}/join"))
+        .send_json(serde_json::json!({ "name": name }))
+        .unwrap();
+    let status = resp.status().as_u16();
+    let body = resp.body_mut().read_to_string().unwrap();
+    (status, body)
+}
+
+fn get_via_http(base: &str, path: &str) -> (u16, String) {
+    let mut resp = http_agent().get(&format!("{base}{path}")).call().unwrap();
+    let status = resp.status().as_u16();
+    let body = resp.body_mut().read_to_string().unwrap();
+    (status, body)
+}
+
+fn begin_via_http(base: &str, join_id: &str, secret: &str) -> (u16, String) {
+    let mut resp = http_agent()
+        .post(&format!("{base}/api/tables/{join_id}/begin"))
+        .header("Authorization", &format!("Bearer {secret}"))
+        .send_json(serde_json::json!({}))
+        .unwrap();
+    let status = resp.status().as_u16();
+    let body = resp.body_mut().read_to_string().unwrap();
+    (status, body)
+}
+
+/// Searches raw bytes sent to `seat` for any hidden card name (`<...>`) not known to `seat`,
+/// any hidden object id (`>= 100_000`) not known to `seat`, any forbidden secret, and any raw
+/// record line fields.
+fn search_frame_for_leaks(
+    known_names: &BTreeSet<String>,
+    known_ids: &BTreeSet<ObjectId>,
+    all_names: &BTreeSet<String>,
+    all_ids: &BTreeSet<ObjectId>,
+    forbidden_secrets: &[String],
+    seat: Seat,
+    frame: &str,
+) -> Result<(), String> {
+    for secret in forbidden_secrets {
+        if frame.contains(secret) {
+            return Err(format!("seat {seat} received forbidden secret in {frame}"));
+        }
+    }
+    for raw_field in ["\"card_known\":", "\"what\":", "\"sets\":"] {
+        // `card_known` exists inside `record::Object` (always normalized to `"all"` in View),
+        // whereas `"what":` and `"sets":` belong only to raw `record::Line`s.
+        if raw_field != "\"card_known\":" && frame.contains(raw_field) {
+            return Err(format!(
+                "seat {seat} received raw record field {raw_field} in {frame}"
+            ));
+        }
+    }
+    for name in all_names {
+        if frame.contains(name) && !known_names.contains(name) {
+            return Err(format!(
+                "seat {seat} leaked hidden card name {name}: {frame}"
+            ));
+        }
+    }
+    for &id in all_ids {
+        if known_ids.contains(&id) {
+            continue;
+        }
+        let needle = id.to_string();
+        if contains_number_token(frame, &needle) {
+            return Err(format!("seat {seat} leaked hidden object id {id}: {frame}"));
+        }
+    }
+    Ok(())
+}
+
+fn contains_number_token(haystack: &str, digits: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(digits) {
+        let abs = start + pos;
+        let end = abs + digits.len();
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_digit();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_digit();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+#[test]
+fn loopback_only_reach_refuses_non_loopback_and_binary_exits() {
+    assert!(parse_listen_addr("127.0.0.1", 0).is_ok());
+    assert!(parse_listen_addr("::1", 0).is_ok());
+    assert!(parse_listen_addr("0.0.0.0", 0).is_err());
+    assert!(parse_listen_addr("::", 0).is_err());
+    assert!(parse_listen_addr("192.168.1.5", 8080).is_err());
+
+    let dir = TempDir::new().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_play"))
+        .args(["--addr", "0.0.0.0", "--port", "0", "--dir"])
+        .arg(dir.path())
+        .output()
+        .expect("run play binary");
+    assert!(
+        !out.status.success(),
+        "server must refuse to start on 0.0.0.0"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("0.0.0.0"), "stderr: {stderr}");
+}
+
+#[tokio::test]
+async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(10),
+        ..Config::default()
+    })
+    .await;
+    let base = format!("http://{}", live.addr);
+
+    // Placeholder page served at `/`.
+    let (status, html) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        move || get_via_http(&base, "/")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    assert!(html.contains("remote-magic"));
+
+    // Create table 1.
+    let (status, body) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        move || create_via_http(&base, "Alice")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 201);
+    let created: CreateTableResp = serde_json::from_str(&body).unwrap();
+    assert_eq!(created.seat, 0);
+    assert!(!created.started);
+    assert!(!created.join_link.contains(&created.secret));
+
+    // Join link serves the page.
+    let (status, page_html) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        let link = created.join_link.clone();
+        move || get_via_http(&base, &link)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    assert!(page_html.contains("remote-magic"));
+
+    // Wrong secret gets no seat on WS and cannot begin.
+    let bad_ws = connect_async(&live.ws_url(&created.table, "wrong-secret")).await;
+    assert!(bad_ws.is_err(), "wrong secret must be rejected on WS");
+    let (status, _) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        let tid = created.table.clone();
+        move || begin_via_http(&base, &tid, "wrong-secret")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 401);
+
+    // Cannot begin with only 1 player seated.
+    let (status, _) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        let tid = created.table.clone();
+        let sec = created.secret.clone();
+        move || begin_via_http(&base, &tid, &sec)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 409);
+
+    // Restart server while table 1 is still in lobby: join link and seat 0 secret survive!
+    live.stop();
+    let (live, report) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(20),
+        ..Config::default()
+    })
+    .await;
+    assert_eq!(report.loaded_tables, 1);
+    assert!(report.errors.is_empty());
+    let base = format!("http://{}", live.addr);
+
+    // Seat 0 opens TWO tabs in the lobby.
+    let mut tab0a = Client::connect(&live.ws_url(&created.table, &created.secret)).await;
+    let mut tab0b = Client::connect(&live.ws_url(&created.table, &created.secret)).await;
+    assert!(matches!(
+        tab0a.recv().await,
+        ServerMsg::Lobby { you: 0, .. }
+    ));
+    assert!(matches!(
+        tab0b.recv().await,
+        ServerMsg::Lobby { you: 0, .. }
+    ));
+
+    // Seats 1, 2, 3 join in order; 5th player is refused.
+    let mut secrets = vec![created.secret.clone()];
+    for (idx, name) in [(1, "Bob"), (2, "Cy"), (3, "Dee")] {
+        let (status, body) = tokio::task::spawn_blocking({
+            let base = base.clone();
+            let tid = created.table.clone();
+            move || join_via_http(&base, &tid, name)
+        })
+        .await
+        .unwrap();
+        assert_eq!(status, 200);
+        let joined: JoinTableResp = serde_json::from_str(&body).unwrap();
+        assert_eq!(joined.seat, idx);
+        assert!(!joined.join_link.contains(&joined.secret));
+        secrets.push(joined.secret);
+        assert!(
+            matches!(tab0a.recv().await, ServerMsg::Lobby { seats, .. } if seats.len() == idx as usize + 1)
+        );
+        assert!(
+            matches!(tab0b.recv().await, ServerMsg::Lobby { seats, .. } if seats.len() == idx as usize + 1)
+        );
+    }
+    let (status, _) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        let tid = created.table.clone();
+        move || join_via_http(&base, &tid, "Fifth")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 409, "fifth player must be refused");
+
+    // GET table info never exposes any secret.
+    let (status, info_body) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        let tid = created.table.clone();
+        move || get_via_http(&base, &format!("/api/tables/{tid}"))
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    for s in &secrets {
+        assert!(!info_body.contains(s));
+    }
+    let info: TableInfoResp = serde_json::from_str(&info_body).unwrap();
+    assert_eq!(info.seats.len(), 4);
+
+    // Connect seats 1, 2, 3.
+    let mut c1 = Client::connect(&live.ws_url(&created.table, &secrets[1])).await;
+    let mut c2 = Client::connect(&live.ws_url(&created.table, &secrets[2])).await;
+    let mut c3 = Client::connect(&live.ws_url(&created.table, &secrets[3])).await;
+    for (c, seat) in [(&mut c1, 1), (&mut c2, 2), (&mut c3, 3)] {
+        assert!(matches!(c.recv().await, ServerMsg::Lobby { you, .. } if you == seat));
+    }
+
+    // Seat 2 (not creator!) begins the game over WebSocket.
+    c2.send_msg(&ClientMsg::Begin { id: 99 }).await;
+    for c in [&mut tab0a, &mut tab0b, &mut c1, &mut c2, &mut c3] {
+        let msg = c.recv().await;
+        match msg {
+            ServerMsg::Snapshot { view, log, .. } => {
+                assert_eq!(view.players.len(), 4);
+                assert!(view.players.values().all(|p| p.life == 40));
+                assert!(view.objects.is_empty());
+                assert_eq!(view.moment.turn, 1);
+                assert_eq!(view.moment.active, Some(0));
+                assert!(log.is_empty());
+            }
+            other => panic!("expected snapshot on begin, got {other:?}"),
+        }
+    }
+    assert!(matches!(
+        c2.recv().await,
+        ServerMsg::Reply {
+            id: Some(99),
+            ok: true,
+            ..
+        }
+    ));
+
+    // Second table runs concurrently on the same server.
+    let (status, t2_body) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        move || create_via_http(&base, "Solo")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 201);
+    let t2: CreateTableResp = serde_json::from_str(&t2_body).unwrap();
+    assert_ne!(t2.table, created.table);
+    let (status, _) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        let tid = t2.table.clone();
+        move || join_via_http(&base, &tid, "Duo")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    let (status, _) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        let tid = t2.table.clone();
+        let sec = t2.secret.clone();
+        move || begin_via_http(&base, &tid, &sec)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    // Joining a started table (even with <4 seats) is refused.
+    let (status, _) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        let tid = t2.table.clone();
+        move || join_via_http(&base, &tid, "Latecomer")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 409, "cannot join after game has begun");
+
+    // Action on table 1 reaches BOTH of seat 0's tabs and all 3 other seats.
+    c1.act_ok(Action::Player(PlayerChange::Life { seat: 1, delta: -3 }))
+        .await;
+    for c in [&mut tab0a, &mut tab0b, &mut c2, &mut c3] {
+        let msg = c.recv().await;
+        assert!(matches!(msg, ServerMsg::Update { .. }), "{msg:?}");
+        assert_eq!(c.view.as_ref().unwrap().players[&1].life, 37);
+    }
+
+    // Secrets never appear in `.running` file or any frame sent to another seat.
+    let running_text = std::fs::read_to_string(store::running_path(dir.path(), 1)).unwrap();
+    for s in &secrets {
+        assert!(!running_text.contains(s), "secret leaked to .running file");
+    }
+    for (idx, frames) in [
+        (0, &tab0a.raw_frames),
+        (1, &c1.raw_frames),
+        (2, &c2.raw_frames),
+        (3, &c3.raw_frames),
+    ] {
+        let joined = frames.join("\n");
+        for (other, s) in secrets.iter().enumerate() {
+            assert!(
+                !joined.contains(s),
+                "seat {idx} frame contained seat {other}'s secret"
+            );
+        }
+    }
+
+    live.stop();
+}
+
+#[tokio::test]
+async fn clashes_quick_actions_play_then_tap_bad_message_and_undo_info() {
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(42),
+        ..Config::default()
+    })
+    .await;
+
+    let mut start = make_game(2);
+    let bear = add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
+    let aura = add_card(&mut start, 1, Battlefield, "Aura", "Enchantment", 1);
+    let hand_card = add_card(&mut start, 0, Hand, "Elf", "Creature", 1);
+    let hand_to_lib = add_card(&mut start, 0, Hand, "Spell", "Instant", 1);
+    let grave_a = add_card(&mut start, 0, Graveyard, "GraveA", "Creature", 1);
+    let grave_b = add_card(&mut start, 0, Graveyard, "GraveB", "Creature", 1);
+    let started: StartedTable = live.server.create_started(start).unwrap();
+
+    let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
+    let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+    assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
+    let base_seq = c0.last_seq;
+
+    // 1. Two players acting on one card at once (same last_seq): second clashes and gets view!
+    c0.act_ok(tap(&[bear], true)).await;
+    // c1 has NOT updated its last_seq yet: sends counter on Bear using stale `base_seq`.
+    let clash_id = c1.send_act(base_seq, counter(&[bear], "+1/+1", 1)).await;
+    let reply = c1.wait_reply(clash_id).await;
+    match reply {
+        ServerMsg::Reply {
+            id: Some(rid),
+            ok: false,
+            reason: Some(reason),
+            view: Some(view),
+            ..
+        } => {
+            assert_eq!(rid, clash_id);
+            assert_eq!(reason, "clash");
+            assert!(
+                view.objects[&bear].tapped,
+                "refused page gets refreshed view"
+            );
+        }
+        other => panic!("expected clash reply, got {other:?}"),
+    }
+
+    // 2. Counters on the same card DO clash between seats.
+    let seq_now = c0.last_seq;
+    c0.act_ok(counter(&[bear], "+1/+1", 2)).await;
+    let c_clash_id = c1.send_act(seq_now, counter(&[bear], "+1/+1", 3)).await;
+    let reply = c1.wait_reply(c_clash_id).await;
+    assert!(matches!(
+        reply,
+        ServerMsg::Reply {
+            ok: false,
+            reason: Some(ref r),
+            ..
+        } if r == "clash"
+    ));
+
+    // 3. Card an action aims at (attachment's host) clashes when another seat changed it.
+    let seq_now = c0.last_seq;
+    c0.act_ok(tap(&[bear], false)).await;
+    let host_clash = c1
+        .send_act(
+            seq_now,
+            Action::Card(CardChange {
+                cards: vec![aura],
+                change: Change::Attach(Some(Target::Object(bear))),
+            }),
+        )
+        .await;
+    let reply = c1.wait_reply(host_clash).await;
+    assert!(matches!(
+        reply,
+        ServerMsg::Reply {
+            ok: false,
+            reason: Some(ref r),
+            ..
+        } if r == "clash"
+    ));
+
+    // 4. Pure pile-place shift does NOT clash: c0 moves grave_a out of graveyard, c1 simultaneously
+    // puts a counter on grave_b with stale `seq_now` -> succeeds!
+    let seq_now = c0.last_seq;
+    c0.act_ok(move_cards(&[grave_a], 0, Exile, Place::Top))
+        .await;
+    let id_gb = c1.send_act(seq_now, counter(&[grave_b], "time", 1)).await;
+    let reply = c1.wait_reply(id_gb).await;
+    assert!(
+        matches!(reply, ServerMsg::Reply { ok: true, .. }),
+        "{reply:?}"
+    );
+    let _ = c0.recv().await; // update for grave_b counter
+
+    // 5. Life changes NEVER clash between seats: both count!
+    let seq_now = c0.last_seq;
+    c0.act_ok(Action::Player(PlayerChange::Life { seat: 0, delta: -4 }))
+        .await;
+    let life_id = c1
+        .send_act(
+            seq_now,
+            Action::Player(PlayerChange::Life { seat: 0, delta: -5 }),
+        )
+        .await;
+    let reply = c1.wait_reply(life_id).await;
+    assert!(matches!(reply, ServerMsg::Reply { ok: true, .. }));
+    let _ = c0.recv().await;
+    assert_eq!(c0.view.as_ref().unwrap().players[&0].life, 31);
+    assert_eq!(c1.view.as_ref().unwrap().players[&0].life, 31);
+
+    // 6. Five quick counters from one player before hearing back -> all 5 count!
+    let quick_seq = c0.last_seq;
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        ids.push(c0.send_act(quick_seq, counter(&[bear], "+1/+1", 1)).await);
+    }
+    for id in ids {
+        let r = c0.wait_reply(id).await;
+        assert!(matches!(r, ServerMsg::Reply { ok: true, .. }), "{r:?}");
+    }
+    for _ in 0..5 {
+        assert!(matches!(c1.recv().await, ServerMsg::Update { .. }));
+    }
+    assert_eq!(
+        c0.view.as_ref().unwrap().objects[&bear].counters["+1/+1"],
+        7
+    );
+    assert_eq!(
+        c1.view.as_ref().unwrap().objects[&bear].counters["+1/+1"],
+        7
+    );
+
+    // 7. A player plays a card and taps it before hearing back (using the OLD hand id!): both count!
+    let play_seq = c0.last_seq;
+    let play_id = c0
+        .send_act(
+            play_seq,
+            move_cards(&[hand_card], 0, Battlefield, Place::Top),
+        )
+        .await;
+    let tap_id = c0.send_act(play_seq, tap(&[hand_card], true)).await;
+    assert!(matches!(
+        c0.wait_reply(play_id).await,
+        ServerMsg::Reply { ok: true, .. }
+    ));
+    assert!(matches!(
+        c0.wait_reply(tap_id).await,
+        ServerMsg::Reply { ok: true, .. }
+    ));
+    let _ = c1.recv().await;
+    let _ = c1.recv().await;
+    let elf = c0
+        .view
+        .as_ref()
+        .unwrap()
+        .objects
+        .iter()
+        .find(|(_, o)| o.looks.name == "Elf")
+        .map(|(&id, o)| (id, o.clone()))
+        .expect("Elf on battlefield");
+    assert_eq!(elf.1.zone, Battlefield);
+    assert!(elf.1.tapped, "quick tap after play must count");
+    assert_ne!(elf.0, hand_card);
+
+    // Moving to a hidden zone (library) does NOT remap old id for a quick tap -> NoSuchCard!
+    let hid_seq = c0.last_seq;
+    let to_lib_id = c0
+        .send_act(hid_seq, move_cards(&[hand_to_lib], 0, Library, Place::Top))
+        .await;
+    let bad_tap = c0.send_act(hid_seq, tap(&[hand_to_lib], true)).await;
+    assert!(matches!(
+        c0.wait_reply(to_lib_id).await,
+        ServerMsg::Reply { ok: true, .. }
+    ));
+    let r = c0.wait_reply(bad_tap).await;
+    assert!(matches!(
+        r,
+        ServerMsg::Reply {
+            ok: false,
+            reason: Some(ref reason),
+            ..
+        } if reason == "no_such_card"
+    ));
+    let _ = c1.recv().await;
+
+    // 8. `undo_info` says which line and text Undo would put back on a card, or why not.
+    c0.send_msg(&ClientMsg::UndoInfo {
+        id: 500,
+        card: elf.0,
+    })
+    .await;
+    match c0.recv().await {
+        ServerMsg::UndoInfo {
+            id: 500,
+            ok: true,
+            line: Some(_),
+            text: Some(text),
+            ..
+        } => {
+            assert!(text.contains("tapped Elf"), "unexpected undo text: {text}");
+        }
+        other => panic!("expected undo_info ok, got {other:?}"),
+    }
+    c0.send_msg(&ClientMsg::UndoInfo {
+        id: 501,
+        card: 99999,
+    })
+    .await;
+    assert!(matches!(
+        c0.recv().await,
+        ServerMsg::UndoInfo {
+            id: 501,
+            ok: false,
+            reason: Some(ref r),
+            ..
+        } if r == "no_such_card"
+    ));
+
+    // 9. Unreadable message refused in fixed words and changes nothing.
+    c0.send_raw("{not valid json").await;
+    match c0.recv().await {
+        ServerMsg::Reply {
+            id: None,
+            ok: false,
+            reason: Some(reason),
+            message: Some(message),
+            view: Some(_),
+            ..
+        } => {
+            assert_eq!(reason, "bad_message");
+            assert_eq!(message, "could not read that message");
+        }
+        other => panic!("expected bad_message reply, got {other:?}"),
+    }
+
+    live.stop();
+}
+
+#[tokio::test]
+async fn reconnect_receives_whole_view_and_whole_log_with_undoes() {
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(7),
+        ..Config::default()
+    })
+    .await;
+
+    let mut start = make_game(2);
+    let bear = add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
+    let started = live.server.create_started(start).unwrap();
+
+    let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
+    let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+    assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
+
+    // Disconnect c1, do actions including an undo, then reconnect c1.
+    c1.close().await;
+    let (upd_tap, _) = c0.act_ok(tap(&[bear], true)).await;
+    let tap_seq = match upd_tap {
+        ServerMsg::Update { log, .. } => log.seq,
+        other => panic!("{other:?}"),
+    };
+    c0.act_ok(counter(&[bear], "+1/+1", 2)).await;
+    c0.act_ok(Action::Undo(Undo {
+        line: tap_seq,
+        only: None,
+    }))
+    .await;
+
+    let mut c1_re = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    match c1_re.recv().await {
+        ServerMsg::Snapshot { seq, view, log } => {
+            assert_eq!(seq, c0.last_seq);
+            assert!(!view.objects[&bear].tapped);
+            assert_eq!(view.objects[&bear].counters["+1/+1"], 2);
+            assert_eq!(log.len(), 3);
+            assert_eq!(log[0].seq, tap_seq);
+            assert_eq!(log[0].undoes, None);
+            assert_eq!(log[2].undoes, Some(tap_seq));
+        }
+        other => panic!("expected snapshot on reconnect, got {other:?}"),
+    }
+
+    live.stop();
+}
+
+struct FailNextWrite {
+    armed: AtomicBool,
+    plan: Mutex<WritePlan>,
+}
+
+impl FailNextWrite {
+    fn new(plan: WritePlan) -> Arc<Self> {
+        Arc::new(Self {
+            armed: AtomicBool::new(true),
+            plan: Mutex::new(plan),
+        })
+    }
+}
+
+impl DiskHooks for FailNextWrite {
+    fn plan_unit_write(&self, _game_id: u64, _unit_bytes: &[u8]) -> WritePlan {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            *self.plan.lock().unwrap()
+        } else {
+            WritePlan::Normal
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_write_leaves_table_unchanged_and_next_action_saves() {
+    let dir = TempDir::new().unwrap();
+    let hooks = FailNextWrite::new(WritePlan::FailAfterBytes(17));
+    // Start with NoopHooks? No, arm AFTER create_started!
+    hooks.armed.store(false, Ordering::SeqCst);
+
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(11),
+        hooks: hooks.clone(),
+    })
+    .await;
+
+    let mut start = make_game(2);
+    let bear = add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
+    let started = live.server.create_started(start).unwrap();
+    let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
+    let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+    assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
+
+    let run_path = store::running_path(dir.path(), started.id);
+    let len_before = std::fs::metadata(&run_path).unwrap().len();
+
+    // Arm write failure for next action.
+    hooks.armed.store(true, Ordering::SeqCst);
+    let fail_id = c0.send_act(c0.last_seq, tap(&[bear], true)).await;
+    match c0.wait_reply(fail_id).await {
+        ServerMsg::Reply {
+            id: Some(rid),
+            ok: false,
+            reason: Some(reason),
+            message: Some(message),
+            view: Some(view),
+            ..
+        } => {
+            assert_eq!(rid, fail_id);
+            assert_eq!(reason, "save_failed");
+            assert_eq!(message, "could not save the action");
+            assert!(!view.objects[&bear].tapped, "memory must not have changed");
+        }
+        other => panic!("expected save_failed reply, got {other:?}"),
+    }
+    // Other seat saw nothing!
+    c1.try_recv_none().await;
+    // File was cut back to the last whole action!
+    assert_eq!(std::fs::metadata(&run_path).unwrap().len(), len_before);
+
+    // Next action succeeds, saves, and reads back cleanly on restart!
+    c0.act_ok(counter(&[bear], "+1/+1", 3)).await;
+    assert!(matches!(c1.recv().await, ServerMsg::Update { .. }));
+    live.stop();
+
+    let (live2, report) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(12),
+        ..Config::default()
+    })
+    .await;
+    assert_eq!(report.loaded_tables, 1);
+    assert!(report.errors.is_empty());
+    let mut c0_re = Client::connect(&live2.ws_url(&started.join_id, &started.seats[0].1)).await;
+    match c0_re.recv().await {
+        ServerMsg::Snapshot { view, .. } => {
+            assert!(!view.objects[&bear].tapped);
+            assert_eq!(view.objects[&bear].counters["+1/+1"], 3);
+        }
+        other => panic!("{other:?}"),
+    }
+    live2.stop();
+}
+
+#[tokio::test]
+async fn damaged_running_file_is_left_untouched_and_other_games_start() {
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(50),
+        ..Config::default()
+    })
+    .await;
+
+    let mut s1 = make_game(2);
+    let b1 = add_card(&mut s1, 0, Battlefield, "One", "Creature", 1);
+    let t1 = live.server.create_started(s1).unwrap();
+
+    let mut s2 = make_game(2);
+    let b2 = add_card(&mut s2, 0, Battlefield, "Two", "Creature", 1);
+    let t2 = live.server.create_started(s2).unwrap();
+
+    let mut c1 = Client::connect(&live.ws_url(&t1.join_id, &t1.seats[0].1)).await;
+    assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
+    c1.act_ok(tap(&[b1], true)).await;
+    c1.act_ok(counter(&[b1], "+1/+1", 1)).await;
+
+    let mut c2 = Client::connect(&live.ws_url(&t2.join_id, &t2.seats[0].1)).await;
+    assert!(matches!(c2.recv().await, ServerMsg::Snapshot { .. }));
+    c2.act_ok(tap(&[b2], true)).await;
+    live.stop();
+
+    // Corrupt a byte inside the first event (not the last action!) of game 1.
+    let run1 = store::running_path(dir.path(), t1.id);
+    let mut text = std::fs::read_to_string(&run1).unwrap();
+    let idx = text.find("\"tap\"").unwrap();
+    text.replace_range(idx..idx + 5, "{BAD!");
+    std::fs::write(&run1, &text).unwrap();
+    let damaged_bytes = std::fs::read(&run1).unwrap();
+
+    let (live2, report) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(51),
+        ..Config::default()
+    })
+    .await;
+    assert_eq!(report.errors.len(), 1, "damaged file must be reported");
+    assert_eq!(report.loaded_tables, 1, "healthy game must still load");
+    assert_eq!(
+        std::fs::read(&run1).unwrap(),
+        damaged_bytes,
+        "damaged file must be left untouched"
+    );
+
+    // Healthy game 2 still works!
+    let mut c2_re = Client::connect(&live2.ws_url(&t2.join_id, &t2.seats[0].1)).await;
+    match c2_re.recv().await {
+        ServerMsg::Snapshot { view, .. } => assert!(view.objects[&b2].tapped),
+        other => panic!("{other:?}"),
+    }
+    // Next created game takes number 3 (never reuses 1 or 2).
+    let t3 = live2.server.create_started(make_game(2)).unwrap();
+    assert_eq!(t3.id, 3);
+    live2.stop();
+}
+
+struct KillAtWrite {
+    armed: AtomicBool,
+    cut_fn: Box<dyn Fn(&[u8]) -> usize + Send + Sync>,
+}
+
+impl DiskHooks for KillAtWrite {
+    fn plan_unit_write(&self, _game_id: u64, unit_bytes: &[u8]) -> WritePlan {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            WritePlan::KillAfterBytes((self.cut_fn)(unit_bytes))
+        } else {
+            WritePlan::Normal
+        }
+    }
+}
+
+#[tokio::test]
+async fn kill_inside_two_line_next_turn_recovers_no_id_reuse_and_new_seed() {
+    // Test every cut point inside a two-line `next_turn` unit:
+    // 0: mid-line 1, 1: right after line 1 `\n` (between the two lines!),
+    // 2: mid-line 2 (`What::State`), 3: right after line 2 `\n` before the blank line.
+    let cuts: Vec<(&str, Box<dyn Fn(&[u8]) -> usize + Send + Sync>)> = vec![
+        ("mid-line-1", Box::new(|b| 25.min(b.len()))),
+        (
+            "between-line-1-and-line-2",
+            Box::new(|b| b.iter().position(|&c| c == b'\n').unwrap() + 1),
+        ),
+        (
+            "mid-line-2",
+            Box::new(|b| {
+                let first_nl = b.iter().position(|&c| c == b'\n').unwrap() + 1;
+                (first_nl + 30).min(b.len() - 2)
+            }),
+        ),
+        ("before-unit-blank-line", Box::new(|b| b.len() - 1)),
+    ];
+
+    for (label, cut_fn) in cuts {
+        let dir = TempDir::new().unwrap();
+        let hooks = Arc::new(KillAtWrite {
+            armed: AtomicBool::new(false),
+            cut_fn,
+        });
+        let (live, _) = LiveServer::start(Config {
+            dir: dir.path().to_path_buf(),
+            seed: Some(100),
+            hooks: hooks.clone(),
+        })
+        .await;
+
+        let mut start = make_game(2);
+        let bear = add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
+        let started = live.server.create_started(start).unwrap();
+        let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
+        assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+
+        // Create a token and destroy it so its id is gone before the restart.
+        c0.act_ok(Action::Make(Make::Token {
+            seat: 0,
+            looks: Looks {
+                name: "Goblin".into(),
+                types: vec!["Creature".into()],
+                ..Looks::default()
+            },
+            count: 1,
+        }))
+        .await;
+        let gone_token_id = c0
+            .view
+            .as_ref()
+            .unwrap()
+            .objects
+            .iter()
+            .find(|(_, o)| o.looks.name == "Goblin")
+            .map(|(&id, _)| id)
+            .unwrap();
+        c0.act_ok(move_cards(&[gone_token_id], 0, Graveyard, Place::Top))
+            .await;
+        assert!(
+            !c0.view
+                .as_ref()
+                .unwrap()
+                .objects
+                .contains_key(&gone_token_id)
+        );
+        c0.act_ok(tap(&[bear], true)).await;
+
+        // Roll a die before restart.
+        let mut rolls_before = Vec::new();
+        for _ in 0..5 {
+            let (upd, _) = c0
+                .act_ok(Action::Chance(Chance::Die { sides: 10_000 }))
+                .await;
+            if let ServerMsg::Update { log, .. } = upd {
+                rolls_before.push(log.text);
+            }
+        }
+
+        // Now arm kill right inside `NextTurn` (which writes 2 lines)!
+        hooks.armed.store(true, Ordering::SeqCst);
+        let _ = c0.send_act(c0.last_seq, Action::NextTurn).await;
+        let _ = c0.recv().await;
+        // Immediately kill server without cleaning up!
+        live.stop();
+
+        // Restart with a NEW seed!
+        let (live2, report) = LiveServer::start(Config {
+            dir: dir.path().to_path_buf(),
+            seed: Some(999),
+            ..Config::default()
+        })
+        .await;
+        assert!(report.errors.is_empty(), "{label}: {:?}", report.errors);
+        assert_eq!(report.loaded_tables, 1, "{label}");
+
+        let mut c0_re = Client::connect(&live2.ws_url(&started.join_id, &started.seats[0].1)).await;
+        match c0_re.recv().await {
+            ServerMsg::Snapshot { view, .. } => {
+                assert_eq!(
+                    view.moment.turn, 1,
+                    "{label}: incomplete next_turn must be cut off"
+                );
+                assert!(
+                    view.objects[&bear].tapped,
+                    "{label}: earlier actions survived"
+                );
+            }
+            other => panic!("{label}: {other:?}"),
+        }
+
+        // Game continues: NextTurn now succeeds!
+        c0_re.act_ok(Action::NextTurn).await;
+        assert_eq!(c0_re.view.as_ref().unwrap().moment.turn, 2);
+        assert!(!c0_re.view.as_ref().unwrap().objects[&bear].tapped);
+
+        // Creating a new token must NEVER reuse `gone_token_id`!
+        c0_re
+            .act_ok(Action::Make(Make::Token {
+                seat: 0,
+                looks: Looks {
+                    name: "NewGoblin".into(),
+                    types: vec!["Creature".into()],
+                    ..Looks::default()
+                },
+                count: 1,
+            }))
+            .await;
+        let new_token_id = c0_re
+            .view
+            .as_ref()
+            .unwrap()
+            .objects
+            .iter()
+            .find(|(_, o)| o.looks.name == "NewGoblin")
+            .map(|(&id, _)| id)
+            .unwrap();
+        assert!(
+            new_token_id > gone_token_id,
+            "{label}: reused gone object id {gone_token_id} -> {new_token_id}"
+        );
+
+        // New seed gives different rolls (earlier rolls don't repeat)!
+        let mut rolls_after = Vec::new();
+        for _ in 0..5 {
+            let (upd, _) = c0_re
+                .act_ok(Action::Chance(Chance::Die { sides: 10_000 }))
+                .await;
+            if let ServerMsg::Update { log, .. } = upd {
+                rolls_after.push(log.text);
+            }
+        }
+        assert_ne!(
+            rolls_before, rolls_after,
+            "{label}: rolls repeated after restart"
+        );
+
+        // No seed in record!
+        let run_text =
+            std::fs::read_to_string(store::running_path(dir.path(), started.id)).unwrap();
+        assert!(!run_text.contains("seed"));
+
+        live2.stop();
+    }
+}
+
+struct KillAtEndStep {
+    target: EndStep,
+}
+
+impl DiskHooks for KillAtEndStep {
+    fn on_end_step(&self, _game_id: u64, step: EndStep) -> io::Result<()> {
+        if step == self.target {
+            Err(io::Error::other("simulated kill during ending"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
+    // Part A: normal ending rules and verification.
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(77),
+        ..Config::default()
+    })
+    .await;
+
+    let mut start = make_game(2);
+    let bear = add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
+    let started = live.server.create_started(start).unwrap();
+    let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
+    let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+    assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
+
+    // Ending refused while 2 players are still in.
+    c0.send_msg(&ClientMsg::End {
+        id: 1,
+        how: Some("early".into()),
+    })
+    .await;
+    assert!(matches!(
+        c0.wait_reply(1).await,
+        ServerMsg::Reply {
+            ok: false,
+            reason: Some(ref r),
+            ..
+        } if r == "game_not_over"
+    ));
+
+    // Seat 1 goes out.
+    c1.act_ok(Action::Player(PlayerChange::Out { seat: 1 }))
+        .await;
+    let _ = c0.recv().await;
+
+    // Seat 1 (who is out!) cannot end the game; only seat 0 (last player still in) may!
+    c1.send_msg(&ClientMsg::End {
+        id: 2,
+        how: Some("conceded".into()),
+    })
+    .await;
+    assert!(matches!(
+        c1.wait_reply(2).await,
+        ServerMsg::Reply {
+            ok: false,
+            reason: Some(ref r),
+            ..
+        } if r == "not_in_game"
+    ));
+
+    // Seat 0 ends the game!
+    c0.send_msg(&ClientMsg::End {
+        id: 3,
+        how: Some("conceded".into()),
+    })
+    .await;
+    assert!(matches!(
+        c0.recv().await,
+        ServerMsg::Ended { ref how, .. } if how == "conceded"
+    ));
+    assert!(matches!(
+        c0.recv().await,
+        ServerMsg::Reply {
+            id: Some(3),
+            ok: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        c1.recv().await,
+        ServerMsg::Ended { ref how, .. } if how == "conceded"
+    ));
+
+    // Later actions on open sockets are refused!
+    let late = c0.send_act(c0.last_seq, tap(&[bear], true)).await;
+    assert!(matches!(
+        c0.wait_reply(late).await,
+        ServerMsg::Reply {
+            ok: false,
+            reason: Some(ref r),
+            ..
+        } if r == "game_ended"
+    ));
+
+    // Verify `.game.gz` opens with `record::load`, has our Header, ends with `end` event,
+    // passes `record::check` with >= 1 state compared, and running/seats files are gone!
+    verify_ended_files(dir.path(), started.id, "conceded");
+    live.stop();
+
+    // Part B: Kill at EVERY step of ending, then restart and confirm recovery finishes ending!
+    for step in [
+        EndStep::WroteEndLine,
+        EndStep::DuringGzTmp,
+        EndStep::WroteGzTmp,
+        EndStep::RenamedGz,
+        EndStep::RemovedRunning,
+    ] {
+        let dir = TempDir::new().unwrap();
+        let (live, _) = LiveServer::start(Config {
+            dir: dir.path().to_path_buf(),
+            seed: Some(88),
+            hooks: Arc::new(KillAtEndStep { target: step }),
+        })
+        .await;
+
+        let mut start = make_game(2);
+        add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
+        let started = live.server.create_started(start).unwrap();
+        let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
+        assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+        c0.act_ok(Action::Player(PlayerChange::Out { seat: 1 }))
+            .await;
+        c0.send_msg(&ClientMsg::End {
+            id: 10,
+            how: Some("won".into()),
+        })
+        .await;
+        // Wait briefly for the hook to abort the end mid-way, then kill the server.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        live.stop();
+
+        // Restart cleanly without the kill hook: server finishes ending and does NOT reopen game!
+        let (live2, report) = LiveServer::start(Config {
+            dir: dir.path().to_path_buf(),
+            seed: Some(89),
+            ..Config::default()
+        })
+        .await;
+        assert!(report.errors.is_empty(), "{step:?}: {:?}", report.errors);
+        assert_eq!(
+            report.loaded_tables, 0,
+            "{step:?}: ended game must not reopen"
+        );
+        assert!(
+            connect_async(&live2.ws_url(&started.join_id, &started.seats[0].1))
+                .await
+                .is_err(),
+            "{step:?}: ended game must not accept connections"
+        );
+        verify_ended_files(dir.path(), started.id, "won");
+        live2.stop();
+    }
+}
+
+fn verify_ended_files(dir: &Path, id: u64, expected_how: &str) {
+    let gz = record::file(dir, id);
+    assert!(gz.exists(), "compressed record missing: {}", gz.display());
+    assert!(
+        !store::running_path(dir, id).exists(),
+        "running file must be gone"
+    );
+    assert!(
+        !store::seats_path(dir, id).exists(),
+        "seats file must be gone"
+    );
+    assert!(
+        !store::gz_tmp_path(dir, id).exists(),
+        "tmp gz file must be gone"
+    );
+    let lines = record::load(&gz).expect("record::load");
+    match &lines[0].what {
+        What::Header(h) => {
+            assert!(h.source.starts_with("remote-magic"), "header: {h:?}");
+            assert_eq!(
+                h.facts.get("printed_details").map(|f| &f.value),
+                Some(&serde_json::Value::Bool(true))
+            );
+        }
+        other => panic!("expected Header at line 0, got {other:?}"),
+    }
+    let end_facts = record::ending(&lines).expect("missing end event");
+    assert_eq!(
+        end_facts.get("how").and_then(|f| f.value.as_str()),
+        Some(expected_how)
+    );
+    assert!(matches!(
+        lines.last().map(|l| &l.what),
+        Some(What::Event(e)) if e.name == "end"
+    ));
+    let compared = record::check(&lines).expect("record::check");
+    assert!(compared >= 1, "at least one state must be compared");
+}
+
+#[tokio::test]
+async fn real_process_sigkill_and_restart_loses_nothing() {
+    let dir = TempDir::new().unwrap();
+
+    fn spawn_bin(dir: &Path) -> (std::process::Child, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_play"))
+            .args(["--addr", "127.0.0.1", "--port", "0", "--dir"])
+            .arg(dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn play");
+        let stdout = child.stdout.take().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read listen line");
+        let url = line
+            .split_whitespace()
+            .find(|w| w.starts_with("http://"))
+            .expect("listen url")
+            .to_string();
+        (child, url)
+    }
+
+    let (mut child1, base1) = spawn_bin(dir.path());
+    let (status, b0) = tokio::task::spawn_blocking({
+        let base = base1.clone();
+        move || create_via_http(&base, "Alice")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 201);
+    let created: CreateTableResp = serde_json::from_str(&b0).unwrap();
+
+    let (status, b1) = tokio::task::spawn_blocking({
+        let base = base1.clone();
+        let tid = created.table.clone();
+        move || join_via_http(&base, &tid, "Bob")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    let joined: JoinTableResp = serde_json::from_str(&b1).unwrap();
+
+    let (status, _) = tokio::task::spawn_blocking({
+        let base = base1.clone();
+        let tid = created.table.clone();
+        let sec = created.secret.clone();
+        move || begin_via_http(&base, &tid, &sec)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+
+    let ws_base1 = base1.replacen("http://", "ws://", 1);
+    let mut c0 = Client::connect(&format!(
+        "{ws_base1}/api/tables/{}/ws?secret={}",
+        created.table, created.secret
+    ))
+    .await;
+    assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+    c0.act_ok(Action::Player(PlayerChange::Life { seat: 0, delta: -7 }))
+        .await;
+    c0.act_ok(Action::NextTurn).await;
+
+    // Hard SIGKILL!
+    child1.kill().expect("kill child1");
+    let _ = child1.wait();
+
+    // Restart binary on the exact same directory!
+    let (mut child2, base2) = spawn_bin(dir.path());
+    let ws_base2 = base2.replacen("http://", "ws://", 1);
+    let mut c0_re = Client::connect(&format!(
+        "{ws_base2}/api/tables/{}/ws?secret={}",
+        created.table, created.secret
+    ))
+    .await;
+    let mut c1_re = Client::connect(&format!(
+        "{ws_base2}/api/tables/{}/ws?secret={}",
+        created.table, joined.secret
+    ))
+    .await;
+    match c0_re.recv().await {
+        ServerMsg::Snapshot { view, log, .. } => {
+            assert_eq!(view.players[&0].life, 33);
+            assert_eq!(view.moment.turn, 2);
+            assert_eq!(log.len(), 2);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(c1_re.recv().await, ServerMsg::Snapshot { .. }));
+
+    // Finish the game on the restarted process and check the compressed record!
+    c1_re
+        .act_ok(Action::Player(PlayerChange::Out { seat: 1 }))
+        .await;
+    let _ = c0_re.recv().await;
+    c0_re
+        .send_msg(&ClientMsg::End {
+            id: 50,
+            how: Some("win".into()),
+        })
+        .await;
+    assert!(matches!(c0_re.recv().await, ServerMsg::Ended { .. }));
+    assert!(matches!(
+        c0_re.recv().await,
+        ServerMsg::Reply {
+            id: Some(50),
+            ok: true,
+            ..
+        }
+    ));
+    verify_ended_files(dir.path(), 1, "win");
+
+    child2.kill().ok();
+    let _ = child2.wait();
+}
+
+#[tokio::test]
+async fn a_seat_shown_a_hand_cannot_tell_which_card_left_it_over_ws() {
+    let cases = [
+        (Library, Place::Top, false),
+        (Library, Place::Bottom, false),
+        (Hand, Place::Bottom, false),
+        (Battlefield, Place::Top, true),
+    ];
+
+    for (zone, place, face_down) in cases {
+        let mut transcripts = Vec::new();
+        for which in [0usize, 1usize] {
+            let dir = TempDir::new().unwrap();
+            let (live, _) = LiveServer::start(Config {
+                dir: dir.path().to_path_buf(),
+                seed: Some(300),
+                ..Config::default()
+            })
+            .await;
+
+            let mut start = make_game(3);
+            let h0 = add_card(&mut start, 0, Hand, "<100001>", "Land", 100_001);
+            let h1 = add_card(&mut start, 0, Hand, "<100002>", "Land", 100_001);
+            let hand = [h0, h1];
+            let started = live.server.create_started(start).unwrap();
+
+            let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
+            let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+            assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+            assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
+
+            // Seat 0 shows hand to seat 1.
+            c0.act_ok(Action::Show(Show {
+                what: Shown::Hand,
+                to: Some(1),
+            }))
+            .await;
+            let _ = c1.recv().await;
+            let stale_seq = c1.last_seq;
+            let before_count = c1.raw_frames.len();
+
+            // Seat 0 puts `hand[which]` into target zone.
+            c0.act_ok(Action::Move(Move {
+                from: Source::Cards(vec![hand[which]]),
+                to: To {
+                    seat: 0,
+                    zone,
+                    place: place.clone(),
+                    tapped: false,
+                    face_down,
+                },
+            }))
+            .await;
+            let _ = c1.recv().await;
+
+            // Seat 1 probes BOTH old ids with stale `last_seq`, current `last_seq`, and `undo_info`!
+            for &probe in &hand {
+                let id1 = c1.send_act(stale_seq, tap(&[probe], true)).await;
+                let _ = c1.wait_reply(id1).await;
+                let id2 = c1.send_act(c1.last_seq, tap(&[probe], true)).await;
+                let _ = c1.wait_reply(id2).await;
+                let ui = c1.next_id;
+                c1.next_id += 1;
+                c1.send_msg(&ClientMsg::UndoInfo {
+                    id: ui,
+                    card: probe,
+                })
+                .await;
+                let _ = c1.recv().await;
+            }
+
+            transcripts.push(c1.raw_frames[before_count..].to_vec());
+            live.stop();
+        }
+        assert_eq!(
+            transcripts[0], transcripts[1],
+            "seat 1 received different bytes for ({zone:?}, {place:?}, face_down={face_down})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(777),
+        ..Config::default()
+    })
+    .await;
+
+    // Build a 4-seat game with unique `<id>` names and ids >= 100_000.
+    let mut start = make_game(4);
+    let mut all_names = BTreeSet::new();
+    let mut all_ids = BTreeSet::new();
+    let mut next_num = 100_001u64;
+    let mut add = |st: &mut State, owner: Seat, zone: ZoneKind, kind: &str| {
+        let name = format!("<{next_num}>");
+        let id = add_card(st, owner, zone, &name, kind, next_num);
+        next_num = id + 1;
+        all_names.insert(name);
+        all_ids.insert(id);
+        id
+    };
+
+    let mut hands = Vec::new();
+    let mut boards = Vec::new();
+    for seat in 0..4u8 {
+        for _ in 0..4 {
+            add(&mut start, seat, Library, "Creature");
+        }
+        let h1 = add(&mut start, seat, Hand, "Creature");
+        let h2 = add(&mut start, seat, Hand, "Instant");
+        hands.push([h1, h2]);
+        let bf = add(&mut start, seat, Battlefield, "Creature");
+        boards.push(bf);
+    }
+
+    let started = live.server.create_started(start).unwrap();
+    let all_secrets: Vec<String> = started.seats.iter().map(|(_, s)| s.clone()).collect();
+
+    let mut clients = Vec::new();
+    for seat in 0..4usize {
+        let mut c = Client::connect(&live.ws_url(&started.join_id, &started.seats[seat].1)).await;
+        assert!(matches!(c.recv().await, ServerMsg::Snapshot { .. }));
+        clients.push(c);
+    }
+
+    // Track everything each seat has ever been allowed to know (cumulative known names & ids).
+    let mut ever_known_names: Vec<BTreeSet<String>> = vec![BTreeSet::new(); 4];
+    let mut ever_known_ids: Vec<BTreeSet<ObjectId>> = vec![BTreeSet::new(); 4];
+    let record_known = |clients: &[Client],
+                        names: &mut [BTreeSet<String>],
+                        ids: &mut [BTreeSet<ObjectId>],
+                        all_ids: &mut BTreeSet<ObjectId>| {
+        for (seat, c) in clients.iter().enumerate() {
+            if let Some(view) = &c.view {
+                for (&id, o) in &view.objects {
+                    ids[seat].insert(id);
+                    all_ids.insert(id);
+                    if !o.looks.name.is_empty() {
+                        names[seat].insert(o.looks.name.clone());
+                    }
+                    if let Some(card) = &o.card {
+                        names[seat].insert(card.name.clone());
+                    }
+                    if let Some(printed) = o.facts.get("printed")
+                        && let Some(n) = printed.value.get("name").and_then(|v| v.as_str())
+                    {
+                        names[seat].insert(n.to_string());
+                    }
+                }
+            }
+        }
+    };
+    record_known(
+        &clients,
+        &mut ever_known_names,
+        &mut ever_known_ids,
+        &mut all_ids,
+    );
+
+    // Helper: run an action from `actor`, drain all 4 clients, update known sets, and assert
+    // every single raw byte frame sent to every seat passes the leak search!
+    let mut checked_frames = [0usize; 4];
+    macro_rules! step {
+        ($actor:expr, $action:expr) => {{
+            let actor: usize = $actor;
+            let (upd, _) = clients[actor].act_ok($action).await;
+            let changed = matches!(upd, ServerMsg::Update { .. });
+            if changed {
+                for s in 0..4usize {
+                    if s != actor {
+                        let m = clients[s].recv().await;
+                        assert!(matches!(m, ServerMsg::Update { .. }), "seat {s}: {m:?}");
+                    }
+                }
+            }
+            record_known(
+        &clients,
+        &mut ever_known_names,
+        &mut ever_known_ids,
+        &mut all_ids,
+    );
+            // Also register any hidden ids created in `.running` so `all_ids` knows every hidden id!
+            let loaded = store::read_running(&store::running_path(dir.path(), started.id)).unwrap();
+            for line in &loaded.lines {
+                if let What::Event(ev) = &line.what {
+                    for s in &ev.sets {
+                        if let record::Set::Object { id, .. } = s {
+                            all_ids.insert(*id);
+                        }
+                    }
+                }
+            }
+            for s in 0..4usize {
+                while checked_frames[s] < clients[s].raw_frames.len() {
+                    let frame = &clients[s].raw_frames[checked_frames[s]];
+                    search_frame_for_leaks(
+                        &ever_known_names[s],
+                        &ever_known_ids[s],
+                        &all_names,
+                        &all_ids,
+                        &all_secrets,
+                        s as Seat,
+                        frame,
+                    )
+                    .unwrap_or_else(|e| panic!("LEAK DETECTED: {e}"));
+                    checked_frames[s] += 1;
+                }
+            }
+        }};
+    }
+
+    // Exercise hidden draws, face-down, look, send, reveal, stop, show, shuffle, combat, counters,
+    // copy, undo, next_turn, chance!
+    step!(
+        0,
+        Action::Move(Move {
+            from: Source::Top { seat: 0, count: 1 },
+            to: To {
+                seat: 0,
+                zone: Hand,
+                place: Place::Top,
+                tapped: false,
+                face_down: false,
+            },
+        })
+    );
+    step!(
+        1,
+        Action::Move(Move {
+            from: Source::Cards(vec![hands[1][0]]),
+            to: To {
+                seat: 1,
+                zone: Battlefield,
+                place: Place::Top,
+                tapped: false,
+                face_down: true,
+            },
+        })
+    );
+    step!(2, Action::Look(Look { count: Some(2) }));
+    let looked_ids: Vec<ObjectId> = clients[2]
+        .view
+        .as_ref()
+        .unwrap()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.zone == Library && o.owner == 2)
+        .map(|(&id, _)| id)
+        .collect();
+    assert_eq!(looked_ids.len(), 2);
+    step!(
+        2,
+        Action::Send(SendAction {
+            cards: vec![(looked_ids[0], Dest::Top), (looked_ids[1], Dest::Bottom)],
+        })
+    );
+    step!(3, Action::Reveal);
+    step!(3, Action::Reveal);
+    step!(3, Action::Stop(Last::Hand));
+    step!(
+        0,
+        Action::Show(Show {
+            what: Shown::Hand,
+            to: Some(2)
+        })
+    );
+    step!(0, move_cards(&[hands[0][0]], 0, Library, Place::Top));
+    step!(1, Action::Shuffle(1));
+    step!(
+        0,
+        Action::Combat(Combat::Attack {
+            cards: vec![boards[0]],
+            target: Target::Player(1),
+        })
+    );
+    step!(
+        1,
+        Action::Combat(Combat::Block {
+            cards: vec![boards[1]],
+            attacker: boards[0],
+        })
+    );
+    step!(0, Action::Combat(Combat::End));
+    step!(0, counter(&[boards[0]], "+1/+1", 2));
+    step!(
+        0,
+        Action::Make(Make::Copy {
+            seat: 0,
+            of: boards[0],
+            count: 1,
+        })
+    );
+    step!(
+        0,
+        Action::Chance(Chance::RandomCard {
+            seat: 0,
+            zone: Hand
+        })
+    );
+    step!(0, Action::NextTurn);
+
+    // Every client's delta-applied view MUST match a fresh reconnect snapshot!
+    for seat in 0..4usize {
+        let mut fresh =
+            Client::connect(&live.ws_url(&started.join_id, &started.seats[seat].1)).await;
+        match fresh.recv().await {
+            ServerMsg::Snapshot { view, .. } => {
+                assert_eq!(
+                    clients[seat].view.as_ref(),
+                    Some(&*view),
+                    "seat {seat} delta drift"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        fresh.close().await;
+    }
+
+    // Deliberate leak MUST fail the byte search!
+    let seat1_hidden_name = all_names
+        .iter()
+        .find(|n| !ever_known_names[1].contains(*n))
+        .expect("at least one name hidden from seat 1")
+        .clone();
+    let seat1_hidden_id = *all_ids
+        .iter()
+        .find(|id| !ever_known_ids[1].contains(*id))
+        .expect("at least one id hidden from seat 1");
+
+    let leaked_name_frame =
+        format!("{{\"type\":\"update\",\"log\":{{\"text\":\"saw {seat1_hidden_name}\"}}}}");
+    assert!(
+        search_frame_for_leaks(
+            &ever_known_names[1],
+            &ever_known_ids[1],
+            &all_names,
+            &all_ids,
+            &all_secrets,
+            1,
+            &leaked_name_frame,
+        )
+        .is_err(),
+        "search must fail on a card name leaked on purpose"
+    );
+
+    let leaked_id_frame =
+        format!("{{\"type\":\"update\",\"moves\":[{{\"to_id\":{seat1_hidden_id}}}]}}");
+    assert!(
+        search_frame_for_leaks(
+            &ever_known_names[1],
+            &ever_known_ids[1],
+            &all_names,
+            &all_ids,
+            &all_secrets,
+            1,
+            &leaked_id_frame,
+        )
+        .is_err(),
+        "search must fail on an object id leaked on purpose"
+    );
+
+    let leaked_secret_frame = format!("{{\"type\":\"update\",\"x\":\"{}\"}}", all_secrets[0]);
+    assert!(
+        search_frame_for_leaks(
+            &ever_known_names[1],
+            &ever_known_ids[1],
+            &all_names,
+            &all_ids,
+            &all_secrets,
+            1,
+            &leaked_secret_frame,
+        )
+        .is_err(),
+        "search must fail on a secret leaked on purpose"
+    );
+
+    live.stop();
+}

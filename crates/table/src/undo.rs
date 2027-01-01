@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use record::{
     Known, Line, Link, Object, ObjectId, Player, Seat, Seq, Set, State, Target, What, ZoneKind,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::cards::{self, BACK_FACE, FRESH, NOTE, OTHER_FACE, UNTIL_END_OF_TURN};
 use crate::forget::{Lost, without};
@@ -22,9 +23,10 @@ use crate::{LOST, Refusal, board, combat, fact, read, sees, union, visible};
 
 /// Which line to put back, and which of its cards: all of them, or those named by the ids they have
 /// now.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Undo {
     pub line: Seq,
+    #[serde(default)]
     pub only: Option<Vec<ObjectId>>,
 }
 
