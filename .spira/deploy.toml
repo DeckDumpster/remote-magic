@@ -1,2 +1,2 @@
 # What happens after a change lands on main.
-after_landing = "Nothing deploys when a change lands; the address, the host and sign-in come later, by the owner."
+after_landing = "CI on main builds the release, and the runner on ubuntu-mini-0 deploys it to play.dumpster.cards a few minutes later. A game in progress pauses briefly. A version that does not answer is rolled back and the run fails."

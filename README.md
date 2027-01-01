@@ -36,6 +36,47 @@ site's own followed by `/auth/callback`.
 With none of them set there is no sign-in. With only some, or a provider that can't be reached, the
 server does not start and says why, naming every setting still missing.
 
+## Hosting
+
+A commit that lands on `main` and passes CI is running at <https://play.dumpster.cards> a few minutes
+later: CI builds the release, starts it, and hands it to `play-deploy` (`crates/deploy`) on the
+runner on `ubuntu-mini-0`. It runs there as the rootless Quadlet unit `play` of user `ryangantt`,
+listening on `127.0.0.1:8795` only, with its games on the volume `play-data` and its tunnel in
+`cloudflared-play`. A deploy of the same program, units and settings changes nothing. A version
+whose `/healthz` does not answer is replaced by the one before, and the run fails. No backups yet.
+
+The runner refuses every job that is not a push to `main` of this repository
+(`deploy/job-started.sh`), so nothing from a pull request runs on the host.
+
+### The first time
+
+On `ubuntu-mini-0`, as `ryangantt`:
+
+1. Make `~/.config/play/play.env`, mode 0600, with the sign-in client's id and secret:
+
+   ```
+   PLAY_OIDC_ISSUER=https://id.gantt.pub
+   PLAY_OIDC_CLIENT_ID=
+   PLAY_OIDC_CLIENT_SECRET=
+   PLAY_OIDC_REDIRECT_URL=https://play.dumpster.cards/auth/callback
+   PLAY_OIDC_REQUIRED_GROUP=magic-users
+   ```
+
+   The first deploy adds `PLAY_OIDC_COOKIE_KEY` and never replaces it.
+2. Make `~/.config/play/cloudflared.env`, mode 0600, with `TUNNEL_TOKEN=<the tunnel's token>`.
+3. Register the runner from a checkout of `main`. The token lasts an hour; get it where `gh` has
+   repository admin:
+   `gh api -X POST repos/DeckDumpster/remote-magic/actions/runners/registration-token --jq .token`
+
+   ```sh
+   PLAY_RUNNER_TOKEN=<token> deploy/runner-setup.sh
+   ```
+4. In GitHub, run the `deploy` job of the latest CI run on `main` (a job that is still waiting for
+   the runner starts by itself).
+
+A deploy that finds a setting missing stops and names it. A changed setting takes effect at the next
+deploy: run that job again. `journalctl --user -u play` has the service's log.
+
 Everything is Rust, except the page: plain HTML, CSS and JavaScript modules with no build step.
 
 Magic: The Gathering is property of Wizards of the Coast. This is an unofficial fan project, and card pictures load from Scryfall.

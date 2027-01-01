@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::process;
 
 use play::{Config, Server, SignIn, parse_listen_addr};
+use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main]
 async fn main() {
@@ -55,9 +56,18 @@ async fn run() -> Result<(), String> {
     })?;
     let listener = server.bind(addr).await?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
+    // Listened for before saying so. A container's first process that does not is not stopped by
+    // these at all, and is killed only after a wait.
+    let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
     println!(
         "listening on http://{local} (loaded {} tables)",
         report.loaded_tables
     );
-    server.serve(listener).await
+    tokio::select! {
+        served = server.serve(listener) => served,
+        // At once, without waiting for a card lookup: a save survives being cut off.
+        _ = terminate.recv() => process::exit(0),
+        _ = interrupt.recv() => process::exit(0),
+    }
 }

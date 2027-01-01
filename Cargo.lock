@@ -1123,6 +1123,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "play-deploy"
+version = "0.1.0"
+dependencies = [
+ "dumpster-kit-oidc",
+ "getrandom 0.4.4",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
