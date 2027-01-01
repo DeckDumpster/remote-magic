@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 fn main() {
-    println!("cargo:rerun-if-changed=page");
     let page = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("page");
     let mut files = Vec::new();
     walk(&page, &page, &mut files);
@@ -26,6 +25,13 @@ fn main() {
 }
 
 fn walk(root: &Path, dir: &Path, found: &mut Vec<(String, PathBuf)>) {
+    let rel = dir.strip_prefix(root).unwrap();
+    let watched = if rel.as_os_str().is_empty() {
+        PathBuf::from("page")
+    } else {
+        Path::new("page").join(rel)
+    };
+    println!("cargo:rerun-if-changed={}", watched.display());
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
