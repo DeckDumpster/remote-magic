@@ -111,8 +111,8 @@ function slide(h, seat, field) {
   play.slide(seat, [...goal]);
 }
 
-function drop(h, e, target) {
-  const spot = dropAt(e.clientX, e.clientY), you = ui.view.you;
+function drop(h, e, spot, target) {
+  const you = ui.view.you;
   if (!h.ids.every((id) => ui.view.objects[id])) return redraw();
   const first = play.card(h.ids[0]), from = ui.view.objects[h.ids[0]].zone;
   if (target) return play.attach(h.ids, target);
@@ -166,8 +166,10 @@ addEventListener("pointerup", (e) => {
   const h = held;
   held = null;
   if (!h) return;
-  const target = h.going && h.ids ? targetAt(e.clientX, e.clientY) : null;
+  // Look before the menu comes back, or it catches the card.
   h.ghost?.remove();
+  const target = h.going && h.ids ? targetAt(e.clientX, e.clientY) : null;
+  const spot = h.going && h.ids ? dropAt(e.clientX, e.clientY) : null;
   document.body.classList.remove("dragging");
   $$(".target").forEach((t) => t.classList.remove("target"));
   clearOver();
@@ -184,7 +186,7 @@ addEventListener("pointerup", (e) => {
     ui.sel = new Set(inside.flatMap(idsOf));
     return redraw();
   }
-  if (h.going) return drop(h, e, target && idsOf(target).at(-1));
+  if (h.going) return drop(h, e, spot, target && idsOf(target).at(-1));
   if (h.ids) return click(h);
   if (ui.sel.size || ui.fan.size) {
     shut();
