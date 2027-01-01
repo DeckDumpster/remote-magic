@@ -1,14 +1,22 @@
 // The seat this browser holds, the view the server keeps up to date for it, and what this page has
 // asked for that the server has not answered yet.
 
-// The address's # part holds the secret, and the browser remembers it for the table.
+const key = (join) => `secret:${join}`;
+export const keep = (join, secret) => localStorage.setItem(key(join), secret);
+
+// An address whose # part holds a seat's secret gives that seat. The browser remembers it for the
+// table and the secret leaves the address, which is then the link that invites.
 export function seat() {
   const join = location.pathname.match(/^\/table\/([^/]+)/)?.[1];
   if (!join) return {};
-  const key = `secret:${join}`;
-  if (location.hash.length > 1) localStorage.setItem(key, location.hash.slice(1));
-  return { join, secret: localStorage.getItem(key) };
+  if (location.hash.length > 1) {
+    keep(join, location.hash.slice(1));
+    history.replaceState(null, "", location.pathname);
+  }
+  return { join, secret: localStorage.getItem(key(join)) };
 }
+// Typed into the tab that already shows the table, it loads nothing by itself.
+addEventListener("hashchange", () => location.reload());
 
 // Puts what an update says has changed into a view.
 function apply(view, delta) {
@@ -41,7 +49,7 @@ function show() {
     view = structuredClone(base);
     for (const w of guesses) w.guess(view, now);
   }
-  on.show(view);
+  if (view) on.show(view);
 }
 
 const entry = (line) => line.undoes === undefined && log.push(line.seq);
@@ -62,6 +70,9 @@ function send(message, wait) {
 export const act = (action, guess, quiet = []) =>
   send(() => ({ type: "act", last_seq: seq, action: typeof action === "function" ? action() : action }), { guess, quiet });
 
+// Begins the game from the lobby.
+export const begin = () => send(() => ({ type: "begin" }), { quiet: [] });
+
 // What Undo would put back on a card.
 export const ask = (card) => send(() => ({ type: "undo_info", card }), {});
 
@@ -73,7 +84,7 @@ export function connect(join, secret, page) {
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     heard = true;
-    if (message.type === "lobby") on.say("The game has not begun yet.");
+    if (message.type === "lobby") on.lobby(message);
     else if (message.type === "snapshot") {
       [base, seq] = [message.view, message.seq];
       log.length = 0;

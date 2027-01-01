@@ -1,8 +1,9 @@
 // Joins the connection to the drawing.
-import { connect, seat } from "./connect.js";
+import { begin, connect, seat } from "./connect.js";
 import "./features.js";
 import "./lists.js";
 import { hint } from "./hint.js";
+import * as lobby from "./lobby.js";
 import { draw, redraw, rename } from "./table.js";
 
 const line = document.querySelector("#line");
@@ -13,10 +14,16 @@ const say = (text) => {
 
 const show = (view) => {
   say("");
+  lobby.close();
   draw(view);
 };
 addEventListener("resize", redraw);
 
 const { join, secret } = seat();
-if (secret) connect(join, secret, { show, say, hint, renamed: rename });
-else say("This browser has no seat at this table.");
+const sit = (secret) => {
+  const waiting = (message) => lobby.waiting(message, join, secret, begin);
+  connect(join, secret, { show, say, hint, renamed: rename, lobby: waiting });
+};
+if (!join) lobby.start();
+else if (secret) sit(secret);
+else lobby.arrive(join, sit, say);

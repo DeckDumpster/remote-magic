@@ -89,7 +89,7 @@ body:not(.dragging) #hand .slot:hover~.slot .hc{translate:var(--push) -6px}body:
 button.go{background:linear-gradient(#ffdf94,#cf9a40);color:#1d1406;text-shadow:0 1px 0 #fff6}button:disabled{opacity:.4;cursor:default;filter:none}button:active{translate:0 2px}
 kbd{background:#0006;border:1px solid var(--line);border-radius:4px;padding:0 5px;font:12px ui-monospace,monospace}
 #turn{position:absolute;z-index:4;right:14px;top:14px;width:104px;height:64px;border-radius:14px;font-weight:700;line-height:1.2;background:linear-gradient(#ffdf94,#c9923a);color:#1d1406;border:1px solid #fff3;box-shadow:0 4px 0 #6b4714,0 8px 16px #000a}#turn small{display:block;font-weight:600;opacity:.75}#turn.wait{background:linear-gradient(#37323f,#1e1b24);color:var(--dim);box-shadow:0 4px 0 #0d0b10}
-.stand{position:absolute;z-index:4;right:14px;top:88px;width:104px;padding:3px 0;font-size:12.5px}
+.stand{position:absolute;z-index:4;right:14px;top:88px;width:104px;padding:3px 0;font-size:12.5px}.stand~.stand{top:122px}
 #bar,#pop{background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px var(--sel),0 12px 30px #000d;animation:in .1s ease-out}
 #bar{position:absolute;z-index:45;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;width:max-content;max-width:372px;padding:9px 11px;border-radius:13px}#bar:empty{display:none}#bar button{white-space:nowrap;padding:5px 9px}#bar b{width:100%;text-align:center;color:#cfc0ff;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#bar kbd{margin-left:5px;opacity:.55}
 #pop{position:fixed;z-index:55;border-radius:12px;padding:11px;width:max-content;max-width:318px;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d}#pop h4{margin:0 0 7px;font-size:14px;color:var(--gold)}#pop .row{display:flex;gap:4px}#pop button{padding:2px 8px;font-size:13px}
@@ -98,3 +98,17 @@ kbd{background:#0006;border:1px solid var(--line);border-radius:4px;padding:0 5p
 #toast{position:fixed;left:50%;bottom:190px;translate:-50% 0;background:var(--ink);color:#111;border-radius:9px;padding:8px 14px;opacity:0;transition:opacity .2s;z-index:80;pointer-events:none;font-weight:600}#toast.on{opacity:1}
 /* A spread pile: cards keep their order under the pointer, and picked ones stand up. */
 .tile.fanned:hover{z-index:var(--z)!important;translate:0 -5px}.tile.fanned.sel,.tile.fanned.sel:hover{translate:0 -12px}.tile.fanned .in{box-shadow:inset 0 1px 0 #ffffff80,-5px 3px 12px #000c}.tile.fanned.sel .in{box-shadow:0 0 0 3px var(--sel),0 0 20px var(--sel)}
+
+/* before the game: one panel, raised like the menus */
+#lobby{position:fixed;inset:0;z-index:40;overflow:auto;display:flex;padding:24px;user-select:text;-webkit-user-select:text;background:radial-gradient(ellipse at 50% 40%,#2a2036,#08070a 70%)}
+#lobby .panel{margin:auto;width:min(760px,100%);display:grid;gap:12px;padding:22px 26px;border-radius:14px;background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d}
+#lobby h1{margin:0;font-size:20px;color:var(--gold)}#lobby p{margin:0;color:var(--dim)}#lobby p:empty{display:none}#lobby form{display:grid;gap:12px;justify-items:start}
+#lobby input:not([type=radio]),#lobby textarea{font:inherit;color:var(--ink);background:#0007;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+#lobby fieldset{border:1px solid var(--line);border-radius:8px;display:flex;gap:18px}
+#lobby button{padding:6px 14px}#lobby .refused,#lobby .wrong{color:#ff9b8f}
+#lobby .invite,#lobby .row{display:flex;gap:8px}#lobby .invite input{flex:1}
+#lobby .seats,#lobby .wrong{list-style:none;margin:0;padding:0;display:grid;gap:4px;align-content:start}
+#lobby .seats li{display:flex;justify-content:space-between;border-left:3px solid var(--p);background:#0006;border-radius:6px;padding:5px 10px}#lobby .seats span{color:var(--dim)}#lobby .seats .ready{color:var(--good);font-weight:700}
+#lobby .lists{display:grid;gap:10px;width:100%}#lobby .list{display:grid;grid-template-columns:1fr 1fr;gap:10px}#lobby textarea{height:170px;resize:vertical;font:13px ui-monospace,monospace}
+#lobby .wrong{max-height:170px;overflow:auto;font-size:13px}
+#lobby [data-begin]{justify-self:center;font-size:16px}

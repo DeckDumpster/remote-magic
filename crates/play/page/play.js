@@ -86,6 +86,15 @@ export function tidy() {
   if (arranged(you)) act({ tidy: you }, guess.tidy(you));
 }
 
+let mulliganing = false;
+// Nothing of it can be guessed, and a double click must not take two.
+export async function mulligan() {
+  if (mulliganing) return;
+  mulliganing = true;
+  await act("mulligan");
+  mulliganing = false;
+}
+
 export function nextTurn() {
   const { view } = ui, { active, turn } = view.moment;
   if (active !== view.you) return hint(`It is ${who(view, active)}'s turn.`);

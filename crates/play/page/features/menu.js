@@ -1,5 +1,5 @@
 // The menu of the picked cards, beside the card that was clicked; the small menus of a library; and
-// what stands on the table for all to use: the turn, Tidy and the stack.
+// what stands on the table to use: the turn, Tidy, Mulligan and the stack.
 import { ask } from "../connect.js";
 import { face, who } from "../card.js";
 import { drawn, menu } from "../lists.js";
@@ -113,7 +113,7 @@ export function choose(title, choices, [x, y]) {
 
 function drawTable(view) {
   const yours = view.moment.active === view.you, turn = $("#me .turn");
-  paint(turn, `<button id="turn" class="${yours ? "" : "wait"}">${yours ? "Next turn" : `${esc(who(view, view.moment.active))}'s turn`}<small>turn ${view.moment.turn}</small></button>${play.arranged(view.you) ? `<button class="stand" data-tidy ${tip("Tidy up", "Groups your cards by kind again. Key Y")}>Tidy</button>` : ""}`);
+  paint(turn, `<button id="turn" class="${yours ? "" : "wait"}">${yours ? "Next turn" : `${esc(who(view, view.moment.active))}'s turn`}<small>turn ${view.moment.turn}</small></button>${play.arranged(view.you) ? `<button class="stand" data-tidy ${tip("Tidy up", "Groups your cards by kind again. Key Y")}>Tidy</button>` : ""}${view.moment.turn === 1 ? `<button class="stand" data-mulligan ${tip("Mulligan", "Shuffles your hand back and deals you seven")}>Mulligan</button>` : ""}`);
   const stack = $("#stack"), cards = Object.entries(view.objects).filter(([, o]) => o.zone === "stack").sort(([, a], [, b]) => a.place - b.place);
   stack.style.top = `${$("#me section").offsetTop}px`;
   paint(stack, cards.map(([id]) => {
@@ -125,6 +125,7 @@ function drawTable(view) {
 addEventListener("click", (event) => {
   if (event.target.closest("#turn")) play.nextTurn();
   else if (event.target.closest("[data-tidy]")) play.tidy();
+  else if (event.target.closest("[data-mulligan]")) play.mulligan();
 });
 
 drawn.push(() => {
