@@ -57,6 +57,7 @@ function openDlg(html) {
 
 function closeDlg() {
   mode = null;
+  dlg.innerHTML = "";
   if (dlg.open) dlg.close();
 }
 
@@ -156,6 +157,7 @@ dlg.addEventListener("cancel", (event) => {
 
 dlg.addEventListener("close", () => {
   mode = null;
+  dlg.innerHTML = "";
 });
 
 dlg.addEventListener("click", (event) => {
