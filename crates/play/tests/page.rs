@@ -2841,7 +2841,7 @@ async fn each_keeps_an_opening_hand_before_turn_1() {
 
     // The cards fit, and the one pointed at grows away from the buttons.
     mine.bring_to_front().await.unwrap();
-    for [width, height] in [[1288, 713], [1512, 840], [1920, 1000]] {
+    for [width, height] in [[1288, 713], [1512, 840], [1920, 1000], [1280, 1024]] {
         let screen = SetDeviceMetricsOverrideParams::new(width, height, 1.0, false);
         mine.execute(screen).await.unwrap();
         until(&mine, &format!("innerWidth === {width} && {FITS}")).await;
@@ -2895,7 +2895,10 @@ async fn each_keeps_an_opening_hand_before_turn_1() {
     assert_eq!(count(&mine, "#hand .hc").await, 0);
 
     theirs.bring_to_front().await.unwrap();
+    // The cards travel from the middle of the table down into the hand.
+    eval(&theirs, "const real = Element.prototype.animate; window.__flew = new Set(); Element.prototype.animate = function (frames, how) { if (how.id === 'fly' && this.matches('#hand .hc')) window.__flew.add(this.dataset.ids); return real.call(this, frames, how); };").await;
     tap_on(&theirs, KEEP).await;
+    until(&theirs, "window.__flew.size === 7").await;
     for page in pages {
         until(page, "document.querySelectorAll('#hand .hc').length === 7").await;
         until(page, &holds("#turn", "turn 1")).await;
