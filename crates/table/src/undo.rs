@@ -428,7 +428,7 @@ impl Plan<'_> {
                 }
                 continue;
             }
-            let (Some((old, b)), Some(_)) = (b, a) else {
+            let (Some((old, b)), Some((_, a))) = (b, a) else {
                 continue;
             };
             let changed = done.moved[card];
@@ -446,7 +446,12 @@ impl Plan<'_> {
             }
             if changed.sight {
                 let b = self.followed(*card, b);
-                o.seen = union(&o.seen, &b.seen);
+                // As before the line, and also to whoever has been shown it since.
+                o.seen = if o.seen == a.seen {
+                    b.seen.clone()
+                } else {
+                    union(&o.seen, &b.seen)
+                };
                 o.card_known = union(&o.card_known, &self.knew(lines, *card, &b));
                 match b.facts.get(REVEALED) {
                     Some(fact) => o.facts.insert(REVEALED.into(), fact.clone()),

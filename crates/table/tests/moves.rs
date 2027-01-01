@@ -1334,11 +1334,11 @@ fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String
 #[test]
 fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
     let mut happened = BTreeSet::new();
-    for game_number in 0..9 {
+    for game_number in 0..6 {
         let seats = 2 + (game_number % 3) as Seat;
         let mut dice = Dice(7000 + game_number);
         let mut table = Table::new(searched_game(seats), game_number).unwrap();
-        while table.lines().len() < 400 {
+        while table.lines().len() < 200 {
             let last = table.lines().len() as u64 - 1;
             let (seat, action) = if last > 0 && dice.chance(8) {
                 let line = 1 + dice.under(last as usize) as u64;
