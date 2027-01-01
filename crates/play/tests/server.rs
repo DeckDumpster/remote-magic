@@ -2889,7 +2889,10 @@ async fn a_seat_is_named_without_asking_and_the_last_waiting_one_is_told() {
         join(&second, "ck-bo");
         join(&first, "ck-bo");
         // The one joined last, not the one made last.
-        assert_eq!(waiting_via_http(&base, "ck-bo"), Some(format!("/table/{first}")));
+        assert_eq!(
+            waiting_via_http(&base, "ck-bo"),
+            Some(format!("/table/{first}"))
+        );
         assert_eq!(names(&base, &first), ["Player 1", "Player 2"]);
 
         let name = format!("/api/tables/{first}/name");
@@ -2939,7 +2942,10 @@ async fn a_seat_is_named_without_asking_and_the_last_waiting_one_is_told() {
             assert_eq!(deck_via_http(&base, &first, token, &[""]).0, 200);
         }
         assert_eq!(begin_via_http(&base, &first, "ck-ann").0, 200);
-        assert_eq!(waiting_via_http(&base, "ck-bo"), Some(format!("/table/{second}")));
+        assert_eq!(
+            waiting_via_http(&base, "ck-bo"),
+            Some(format!("/table/{second}"))
+        );
         assert_eq!(post(&base, &name, "ck-bo", r#"{"name":"Bobby"}"#).0, 409);
     })
     .await
@@ -3003,7 +3009,10 @@ async fn a_waiting_table_is_left_by_one_and_then_by_all() {
     tokio::task::spawn_blocking(move || {
         let (status, body) = join_via_http(&at, &join, "ck-cy", "Cy");
         assert_eq!(status, 200, "{body}");
-        assert_eq!(serde_json::from_str::<JoinTableResp>(&body).unwrap().seat, 0);
+        assert_eq!(
+            serde_json::from_str::<JoinTableResp>(&body).unwrap().seat,
+            0
+        );
         // Left again, so that the seats have a gap as the game begins.
         assert_eq!(leave_via_http(&at, &join, "ck-cy"), 204);
         assert_eq!(join_via_http(&at, &join, "ck-dee", "Dee").0, 200);
@@ -3016,10 +3025,7 @@ async fn a_waiting_table_is_left_by_one_and_then_by_all() {
     .unwrap();
     ready(&base, &table, &["ck-fay".into()]).await;
     let mut fay = Client::connect(live.ws_url(&table, "ck-fay")).await;
-    assert!(matches!(
-        fay.recv().await,
-        ServerMsg::Lobby { you: 2, .. }
-    ));
+    assert!(matches!(fay.recv().await, ServerMsg::Lobby { you: 2, .. }));
     bo.send_msg(&ClientMsg::Begin { id: 1 }).await;
     // Each connection is told its seat as the game has it.
     for (client, seat, name) in [(&mut bo, 0, "Bo"), (&mut fay, 1, "Fay")] {
@@ -3029,7 +3035,9 @@ async fn a_waiting_table_is_left_by_one_and_then_by_all() {
         assert_eq!(view.players[&seat].name, name);
     }
     // And acts as that seat.
-    let id = fay.send_act(fay.last_seq, Action::Rename("Faye".into())).await;
+    let id = fay
+        .send_act(fay.last_seq, Action::Rename("Faye".into()))
+        .await;
     assert!(matches!(
         fay.wait_reply(id).await,
         ServerMsg::Reply { ok: true, .. }

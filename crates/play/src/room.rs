@@ -263,14 +263,17 @@ impl Room {
         let mut candidate = self.seats.clone();
         // The seats stay in their order, which is the order of turns.
         let at = candidate.partition_point(|s| s.seat < seat);
-        candidate.insert(at, SeatRecord {
-            seat,
-            name: name.unwrap_or_else(|| place_name(seat)),
-            person,
-            chosen_name: false,
-            joined,
-            deck: None,
-        });
+        candidate.insert(
+            at,
+            SeatRecord {
+                seat,
+                name: name.unwrap_or_else(|| place_name(seat)),
+                person,
+                chosen_name: false,
+                joined,
+                deck: None,
+            },
+        );
         self.open_at = Some(now.as_secs());
         self.save_seats(candidate)?;
         Ok(seat)
