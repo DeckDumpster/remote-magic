@@ -110,7 +110,7 @@ function slide(h, seat, field) {
   shut();
   motion.dropped({ ids, by: [h.dx, h.dy] });
   // Let go on top of its twin, it joins the pile.
-  const like = (a, b) => (a.token || a.land) && JSON.stringify([a.name, a.tapped, a.counters, a.owner]) === JSON.stringify([b.name, b.tapped, b.counters, b.owner]);
+  const like = (a, b) => (a.token || a.land) && JSON.stringify([a.name, a.tapped, a.counters, a.creatureTypes, a.owner]) === JSON.stringify([b.name, b.tapped, b.counters, b.creatureTypes, b.owner]);
   for (const id of ids) {
     const twin = play.board(seat).find((c) => !goal.has(c.id) && c.at && like(play.card(id), c) && Math.abs(c.at[0] - goal.get(id)[0]) < 0.03 && Math.abs(c.at[1] - goal.get(id)[1]) < 0.08);
     if (twin) goal.set(id, twin.at);

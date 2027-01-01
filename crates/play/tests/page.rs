@@ -3643,23 +3643,16 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
     }
     assert_eq!(count(&theirs, &goblin).await, 1);
 
-    // Typed with a hyphen, it is the usual counter.
-    card_menu(&mine, &goblin).await;
-    does(&mine, &usual("−1/−1")).await;
-    type_into(&mine, "#pop #counter", "-1/-1").await;
-    does(&mine, "#pop [data-do=\"named\"]").await;
-    let shrunk = format!("{goblin}:has([data-tip=\"2 −1/−1 counters\"]) .pt");
-    says(&theirs, &shrunk, "-1/-1").await;
-    press(&mine, "Escape").await;
-
-    // The other token becomes a Knight, not kept after this turn.
+    // One of the two becomes a Knight, not kept after this turn: that alone splits the pile.
     let knight = format!("{goblin}:has(.types)");
-    card_menu(&mine, &format!("{goblin}:not(:has(.coin))")).await;
+    card_menu(&mine, &goblin).await;
     type_into(&mine, "#pop #type", "Knight").await;
     does(&mine, "#pop [data-do=\"typed\"]").await;
     says(&theirs, &format!("{knight} .types"), "Knight").await;
     assert_eq!(count(&theirs, &knight).await, 1);
+    assert_eq!(count(&theirs, &goblin).await, 2);
     press(&mine, "Escape").await;
+    close_up(&mine, &format!("{knight} h6"), "Creature types: Knight").await;
 
     press(&mine, "n").await;
     says(&theirs, "#turn small", "turn 8").await;
@@ -3669,11 +3662,21 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
     until(&mine, &there("#pop [data-do=\"untype\"]")).await;
     does(&mine, "#pop [data-do=\"untype\"]").await;
     until(&theirs, &gone(&knight)).await;
+    assert_eq!(count(&theirs, &goblin).await, 1);
 
     // Undo puts it back.
     until(&mine, &there(undo)).await;
     does(&mine, undo).await;
     says(&theirs, &format!("{knight} .types"), "Knight").await;
+    press(&mine, "Escape").await;
+
+    // Typed with a hyphen, it is the usual counter.
+    card_menu(&mine, &format!("{goblin}:not(:has(.types))")).await;
+    does(&mine, &usual("−1/−1")).await;
+    type_into(&mine, "#pop #counter", "-1/-1").await;
+    does(&mine, "#pop [data-do=\"named\"]").await;
+    let shrunk = format!("{goblin}:has([data-tip=\"2 −1/−1 counters\"]) .pt");
+    says(&theirs, &shrunk, "-1/-1").await;
 }
 
 #[tokio::test]
