@@ -50,6 +50,8 @@ keys.push({
   run: () => {
     const pop = document.querySelector("#pop");
     if (pop.hidden && !ui.sel.size && !ui.fan.size && !ui.aiming) return false;
+    // A box left holding the typing after its menu has gone would take the next key.
+    if (pop.contains(document.activeElement)) document.activeElement.blur();
     pop.hidden = true;
     ui.aiming = null;
     shut();

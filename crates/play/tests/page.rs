@@ -4351,6 +4351,10 @@ async fn a_player_ends_the_game_while_both_are_in_and_every_page_says_who() {
     settings(&theirs).await;
     assert_eq!(count(&theirs, WAYS).await, 2);
     press(&theirs, "Escape").await;
+    // Something for the log to hold.
+    let lose = json!({ "player": { "life": { "seat": 1, "delta": -3 } } });
+    send(&live, &table, 1, lose).await;
+    until(&missed, &holds("#me .lifeN", "37")).await;
 
     proxy.set(Wire::Cut);
     until(&missed, LOST).await;
