@@ -1,22 +1,5 @@
-// The seat this browser holds, the view the server keeps up to date for it, and what this page has
+// The connection for this player's seat, the view the server keeps up to date for it, and what this page has
 // asked for that the server has not answered yet.
-
-const key = (join) => `secret:${join}`;
-export const keep = (join, secret) => localStorage.setItem(key(join), secret);
-
-// An address whose # part holds a seat's secret gives that seat. The browser remembers it for the
-// table and the secret leaves the address, which is then the link that invites.
-export function seat() {
-  const join = location.pathname.match(/^\/table\/([^/]+)/)?.[1];
-  if (!join) return {};
-  if (location.hash.length > 1) {
-    keep(join, location.hash.slice(1));
-    history.replaceState(null, "", location.pathname);
-  }
-  return { join, secret: localStorage.getItem(key(join)) };
-}
-// Typed into the tab that already shows the table, it loads nothing by itself.
-addEventListener("hashchange", () => location.reload());
 
 // A view with what an update says has changed. The one drawn before stays as it was, to be compared.
 function apply(was, delta) {
@@ -79,10 +62,10 @@ export const begin = () => send(() => ({ type: "begin" }), { quiet: [] });
 // What Undo would put back on a card.
 export const ask = (card) => send(() => ({ type: "undo_info", card }), {});
 
-export function connect(join, secret, page) {
+export function connect(join, page) {
   on = page;
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  socket = new WebSocket(`${scheme}://${location.host}/api/tables/${join}/ws?secret=${encodeURIComponent(secret)}`);
+  socket = new WebSocket(`${scheme}://${location.host}/api/tables/${join}/ws`);
   let heard = false;
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);

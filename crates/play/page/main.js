@@ -1,5 +1,5 @@
 // Joins the connection to the drawing.
-import { begin, connect, seat } from "./connect.js";
+import { begin, connect } from "./connect.js";
 import "./features.js";
 import { pointed } from "./features/combat.js";
 import { shown } from "./lists.js";
@@ -20,11 +20,10 @@ const show = (view, news) => {
 };
 addEventListener("resize", redraw);
 
-const { join, secret } = seat();
-const sit = (secret) => {
-  const waiting = (message) => lobby.waiting(message, join, secret, begin);
-  connect(join, secret, { show, say, hint, pointed, renamed: rename, lobby: waiting, shown: (info) => shown.forEach((f) => f(info)) });
+const join = location.pathname.match(/^\/table\/([^/]+)/)?.[1];
+const sit = () => {
+  const waiting = (message) => lobby.waiting(message, join, begin);
+  connect(join, { show, say, hint, pointed, renamed: rename, lobby: waiting, shown: (info) => shown.forEach((f) => f(info)) });
 };
 if (!join) lobby.start();
-else if (secret) sit(secret);
 else lobby.arrive(join, sit, say);

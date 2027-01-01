@@ -1,15 +1,18 @@
 //! Binary entrypoint for `crates/play`.
 //!
 //! Settings (command-line flags override environment variables):
-//! - `--addr` / `PLAY_ADDR`: listen IP address (default `127.0.0.1`; only loopback is allowed)
+//! - `--addr` / `PLAY_ADDR`: listen IP address (default `127.0.0.1`; beyond this machine only with
+//!   sign-in)
 //! - `--port` / `PLAY_PORT`: listen TCP port (default `8080`; `0` lets the OS pick a port)
 //! - `--dir`  / `PLAY_DIR`:  folder for saved games (default `.runtime`)
+//!
+//! `PLAY_OIDC_*` are `dumpster-kit-oidc`'s sign-in settings. None of them set: no sign-in.
 
 use std::env;
 use std::path::PathBuf;
 use std::process;
 
-use play::{Config, Server, parse_listen_addr};
+use play::{Config, Server, SignIn, parse_listen_addr};
 
 #[tokio::main]
 async fn main() {
@@ -47,9 +50,10 @@ async fn run() -> Result<(), String> {
     let addr = parse_listen_addr(&host, port)?;
     let (server, report) = Server::open(Config {
         dir,
+        sign_in: SignIn::from_env().await?,
         ..Config::default()
     })?;
-    let listener = Server::bind(addr).await?;
+    let listener = server.bind(addr).await?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
     println!(
         "listening on http://{local} (loaded {} tables)",

@@ -1,5 +1,5 @@
 //! End-to-end tests for `crates/play` over real TCP and WebSocket sockets:
-//! multi-seat play, lobby & secrets, loopback-only reach, clashes & quick actions,
+//! multi-seat play, lobby & seats, loopback-only reach, clashes & quick actions,
 //! reconnects, failed writes, damaged files, kills between any two writes (including
 //! inside a two-line `next_turn`, at every step of ending, and real `SIGKILL`),
 //! and exhaustive byte-level leak checks on every frame sent to every seat.
@@ -21,7 +21,7 @@ use play::protocol::{
     ClientMsg, CreateTableResp, DeckSummary, JoinTableResp, ServerMsg, TableInfoResp, WrongLines,
 };
 use play::store::{self, DiskHooks, EndStep, WritePlan};
-use play::{Config, Server, StartedTable, parse_listen_addr};
+use play::{BROWSER_COOKIE, Config, Server, StartedTable, parse_listen_addr};
 use record::{
     Card, Known, Looks, Moment, Object, ObjectId, Player, Seat, Seq, State, Target, View, What,
     ZoneKind,
@@ -33,10 +33,25 @@ use table::{
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 use tungstenite::Message;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::handshake::client::Request;
 
 use ZoneKind::{Battlefield, Exile, Graveyard, Hand, Library, Stack};
 
 type WsStream = async_tungstenite::WebSocketStream<ConnectStream>;
+
+fn cookie(token: &str) -> String {
+    format!("{BROWSER_COOKIE}={token}")
+}
+
+/// A socket to the table at `base`, as the browser holding `token` opens it.
+fn ws_request(base: &str, join_id: &str, token: &str) -> Request {
+    let url = format!("{base}/api/tables/{join_id}/ws").replacen("http://", "ws://", 1);
+    let mut request = url.into_client_request().unwrap();
+    let cookie = cookie(token).parse().unwrap();
+    request.headers_mut().insert("cookie", cookie);
+    request
+}
 
 struct LiveServer {
     addr: SocketAddr,
@@ -47,7 +62,8 @@ struct LiveServer {
 impl LiveServer {
     async fn start(config: Config) -> (Self, play::StartupReport) {
         let (server, report) = Server::open(config).expect("open server");
-        let listener = Server::bind(parse_listen_addr("127.0.0.1", 0).unwrap())
+        let listener = server
+            .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
             .await
             .expect("bind");
         let addr = listener.local_addr().unwrap();
@@ -58,11 +74,8 @@ impl LiveServer {
         (Self { addr, server, task }, report)
     }
 
-    fn ws_url(&self, join_id: &str, secret: &str) -> String {
-        format!(
-            "ws://{}/api/tables/{}/ws?secret={}",
-            self.addr, join_id, secret
-        )
+    fn ws_url(&self, join_id: &str, token: &str) -> Request {
+        ws_request(&format!("http://{}", self.addr), join_id, token)
     }
 
     fn stop(self) {
@@ -79,8 +92,8 @@ struct Client {
 }
 
 impl Client {
-    async fn connect(url: &str) -> Self {
-        let (ws, _resp) = connect_async(url).await.expect("ws connect");
+    async fn connect(request: Request) -> Self {
+        let (ws, _resp) = connect_async(request).await.expect("ws connect");
         Self {
             ws,
             raw_frames: Vec::new(),
@@ -315,10 +328,11 @@ fn http_agent() -> ureq::Agent {
         .into()
 }
 
-fn create_via_http(base: &str, name: &str) -> (u16, String) {
+fn create_via_http(base: &str, token: &str, name: &str) -> (u16, String) {
     let body = serde_json::json!({ "name": name }).to_string();
     let mut resp = http_agent()
         .post(&format!("{base}/api/tables"))
+        .header("cookie", &cookie(token))
         .header("content-type", "application/json")
         .send(&body)
         .unwrap();
@@ -327,10 +341,11 @@ fn create_via_http(base: &str, name: &str) -> (u16, String) {
     (status, body)
 }
 
-fn join_via_http(base: &str, join_id: &str, name: &str) -> (u16, String) {
+fn join_via_http(base: &str, join_id: &str, token: &str, name: &str) -> (u16, String) {
     let body = serde_json::json!({ "name": name }).to_string();
     let mut resp = http_agent()
         .post(&format!("{base}/api/tables/{join_id}/join"))
+        .header("cookie", &cookie(token))
         .header("content-type", "application/json")
         .send(&body)
         .unwrap();
@@ -346,10 +361,10 @@ fn get_via_http(base: &str, path: &str) -> (u16, String) {
     (status, body)
 }
 
-fn deck_via_http(base: &str, join_id: &str, secret: &str, lists: &[&str]) -> (u16, String) {
+fn deck_via_http(base: &str, join_id: &str, token: &str, lists: &[&str]) -> (u16, String) {
     let mut resp = http_agent()
         .post(&format!("{base}/api/tables/{join_id}/deck"))
-        .header("Authorization", &format!("Bearer {secret}"))
+        .header("cookie", &cookie(token))
         .header("content-type", "application/json")
         .send(&serde_json::json!({ "lists": lists }).to_string())
         .unwrap();
@@ -359,12 +374,12 @@ fn deck_via_http(base: &str, join_id: &str, secret: &str, lists: &[&str]) -> (u1
 }
 
 /// Gives each seat a deck of no cards, which nothing is looked up for.
-async fn ready(base: &str, join_id: &str, secrets: &[String]) {
+async fn ready(base: &str, join_id: &str, tokens: &[String]) {
     let (base, join_id) = (base.to_string(), join_id.to_string());
-    let secrets = secrets.to_vec();
+    let tokens = tokens.to_vec();
     tokio::task::spawn_blocking(move || {
-        for secret in secrets {
-            let (status, body) = deck_via_http(&base, &join_id, &secret, &[""]);
+        for token in tokens {
+            let (status, body) = deck_via_http(&base, &join_id, &token, &[""]);
             assert_eq!(status, 200, "{body}");
         }
     })
@@ -372,12 +387,11 @@ async fn ready(base: &str, join_id: &str, secrets: &[String]) {
     .unwrap();
 }
 
-fn begin_via_http(base: &str, join_id: &str, secret: &str) -> (u16, String) {
+fn begin_via_http(base: &str, join_id: &str, token: &str) -> (u16, String) {
     let mut resp = http_agent()
         .post(&format!("{base}/api/tables/{join_id}/begin"))
-        .header("Authorization", &format!("Bearer {secret}"))
-        .header("content-type", "application/json")
-        .send("{}")
+        .header("cookie", &cookie(token))
+        .send_empty()
         .unwrap();
     let status = resp.status().as_u16();
     let body = resp.body_mut().read_to_string().unwrap();
@@ -447,13 +461,22 @@ fn contains_number_token(haystack: &str, digits: &str) -> bool {
     false
 }
 
-#[test]
-fn loopback_only_reach_refuses_non_loopback_and_binary_exits() {
-    assert!(parse_listen_addr("127.0.0.1", 0).is_ok());
-    assert!(parse_listen_addr("::1", 0).is_ok());
-    assert!(parse_listen_addr("0.0.0.0", 0).is_err());
-    assert!(parse_listen_addr("::", 0).is_err());
-    assert!(parse_listen_addr("192.168.1.5", 8080).is_err());
+#[tokio::test]
+async fn loopback_only_reach_refuses_non_loopback_and_binary_exits() {
+    let games = TempDir::new().unwrap();
+    let (server, _) = Server::open(Config {
+        dir: games.path().into(),
+        ..Config::default()
+    })
+    .unwrap();
+    for host in ["127.0.0.1", "::1"] {
+        let addr = parse_listen_addr(host, 0).unwrap();
+        assert!(play::validate_loopback(addr).is_ok());
+    }
+    for host in ["0.0.0.0", "::", "192.168.1.5"] {
+        let addr = parse_listen_addr(host, 0).unwrap();
+        assert!(server.bind(addr).await.is_err(), "{host}");
+    }
 
     let dir = TempDir::new().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_play"))
@@ -493,7 +516,7 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     // Create table 1.
     let (status, body) = tokio::task::spawn_blocking({
         let base = base.clone();
-        move || create_via_http(&base, "Alice")
+        move || create_via_http(&base, "ck-alice", "Alice")
     })
     .await
     .unwrap();
@@ -501,7 +524,6 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     let created: CreateTableResp = serde_json::from_str(&body).unwrap();
     assert_eq!(created.seat, 0);
     assert!(!created.started);
-    assert!(!created.join_link.contains(&created.secret));
 
     // Join link serves the page.
     let (status, page_html) = tokio::task::spawn_blocking({
@@ -514,30 +536,29 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     assert_eq!(status, 200);
     assert!(page_html.contains("remote-magic"));
 
-    // Wrong secret gets no seat on WS and cannot begin.
-    let bad_ws = connect_async(&live.ws_url(&created.table, "wrong-secret")).await;
-    assert!(bad_ws.is_err(), "wrong secret must be rejected on WS");
+    // A browser with no seat gets none on WS and cannot begin.
+    let bad_ws = connect_async(live.ws_url(&created.table, "ck-stranger")).await;
+    assert!(bad_ws.is_err(), "a stranger must be rejected on WS");
     let (status, _) = tokio::task::spawn_blocking({
         let base = base.clone();
         let tid = created.table.clone();
-        move || begin_via_http(&base, &tid, "wrong-secret")
+        move || begin_via_http(&base, &tid, "ck-stranger")
     })
     .await
     .unwrap();
-    assert_eq!(status, 401);
+    assert_eq!(status, 403);
 
     // Cannot begin with only 1 player seated.
     let (status, _) = tokio::task::spawn_blocking({
         let base = base.clone();
         let tid = created.table.clone();
-        let sec = created.secret.clone();
-        move || begin_via_http(&base, &tid, &sec)
+        move || begin_via_http(&base, &tid, "ck-alice")
     })
     .await
     .unwrap();
     assert_eq!(status, 409);
 
-    // Restart server while table 1 is still in lobby: join link and seat 0 secret survive!
+    // Restart server while table 1 is still in lobby: join link and seat 0 survive!
     live.stop();
     let (live, report) = LiveServer::start(Config {
         dir: dir.path().to_path_buf(),
@@ -550,8 +571,8 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     let base = format!("http://{}", live.addr);
 
     // Seat 0 opens TWO tabs in the lobby.
-    let mut tab0a = Client::connect(&live.ws_url(&created.table, &created.secret)).await;
-    let mut tab0b = Client::connect(&live.ws_url(&created.table, &created.secret)).await;
+    let mut tab0a = Client::connect(live.ws_url(&created.table, "ck-alice")).await;
+    let mut tab0b = Client::connect(live.ws_url(&created.table, "ck-alice")).await;
     assert!(matches!(
         tab0a.recv().await,
         ServerMsg::Lobby { you: 0, .. }
@@ -562,20 +583,19 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     ));
 
     // Seats 1, 2, 3 join in order; 5th player is refused.
-    let mut secrets = vec![created.secret.clone()];
+    let secrets = ["ck-alice", "ck-bob", "ck-cy", "ck-dee"].map(String::from);
     for (idx, name) in [(1, "Bob"), (2, "Cy"), (3, "Dee")] {
         let (status, body) = tokio::task::spawn_blocking({
             let base = base.clone();
             let tid = created.table.clone();
-            move || join_via_http(&base, &tid, name)
+            let token = secrets[idx as usize].clone();
+            move || join_via_http(&base, &tid, &token, name)
         })
         .await
         .unwrap();
         assert_eq!(status, 200);
         let joined: JoinTableResp = serde_json::from_str(&body).unwrap();
         assert_eq!(joined.seat, idx);
-        assert!(!joined.join_link.contains(&joined.secret));
-        secrets.push(joined.secret);
         assert!(
             matches!(tab0a.recv().await, ServerMsg::Lobby { seats, .. } if seats.len() == idx as usize + 1)
         );
@@ -586,13 +606,24 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     let (status, _) = tokio::task::spawn_blocking({
         let base = base.clone();
         let tid = created.table.clone();
-        move || join_via_http(&base, &tid, "Fifth")
+        move || join_via_http(&base, &tid, "ck-fifth", "Fifth")
     })
     .await
     .unwrap();
     assert_eq!(status, 409, "fifth player must be refused");
+    // A seated player who joins again gets their own seat, full as the table is.
+    let (status, body) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        let tid = created.table.clone();
+        move || join_via_http(&base, &tid, "ck-cy", "Cy again")
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    let again: JoinTableResp = serde_json::from_str(&body).unwrap();
+    assert_eq!((again.seat, again.seats[2].name.as_str()), (2, "Cy"));
 
-    // GET table info never exposes any secret.
+    // GET table info never exposes who holds a seat, nor the seats file a cookie.
     let (status, info_body) = tokio::task::spawn_blocking({
         let base = base.clone();
         let tid = created.table.clone();
@@ -601,16 +632,18 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     .await
     .unwrap();
     assert_eq!(status, 200);
+    let seats_file = std::fs::read_to_string(store::seats_path(dir.path(), 1)).unwrap();
     for s in &secrets {
         assert!(!info_body.contains(s));
+        assert!(!seats_file.contains(s), "cookie kept in the seats file");
     }
     let info: TableInfoResp = serde_json::from_str(&info_body).unwrap();
     assert_eq!(info.seats.len(), 4);
 
     // Connect seats 1, 2, 3.
-    let mut c1 = Client::connect(&live.ws_url(&created.table, &secrets[1])).await;
-    let mut c2 = Client::connect(&live.ws_url(&created.table, &secrets[2])).await;
-    let mut c3 = Client::connect(&live.ws_url(&created.table, &secrets[3])).await;
+    let mut c1 = Client::connect(live.ws_url(&created.table, &secrets[1])).await;
+    let mut c2 = Client::connect(live.ws_url(&created.table, &secrets[2])).await;
+    let mut c3 = Client::connect(live.ws_url(&created.table, &secrets[3])).await;
     for (c, seat) in [(&mut c1, 1), (&mut c2, 2), (&mut c3, 3)] {
         assert!(matches!(c.recv().await, ServerMsg::Lobby { you, .. } if you == seat));
     }
@@ -656,7 +689,7 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     // Second table runs concurrently on the same server.
     let (status, t2_body) = tokio::task::spawn_blocking({
         let base = base.clone();
-        move || create_via_http(&base, "Solo")
+        move || create_via_http(&base, "ck-solo", "Solo")
     })
     .await
     .unwrap();
@@ -666,18 +699,18 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     let (status, body) = tokio::task::spawn_blocking({
         let base = base.clone();
         let tid = t2.table.clone();
-        move || join_via_http(&base, &tid, "Duo")
+        move || join_via_http(&base, &tid, "ck-duo", "Duo")
     })
     .await
     .unwrap();
     assert_eq!(status, 200);
     let duo: JoinTableResp = serde_json::from_str(&body).unwrap();
-    ready(&base, &t2.table, &[t2.secret.clone(), duo.secret]).await;
+    assert_eq!(duo.seat, 1);
+    ready(&base, &t2.table, &["ck-solo".into(), "ck-duo".into()]).await;
     let (status, _) = tokio::task::spawn_blocking({
         let base = base.clone();
         let tid = t2.table.clone();
-        let sec = t2.secret.clone();
-        move || begin_via_http(&base, &tid, &sec)
+        move || begin_via_http(&base, &tid, "ck-solo")
     })
     .await
     .unwrap();
@@ -686,7 +719,7 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     let (status, _) = tokio::task::spawn_blocking({
         let base = base.clone();
         let tid = t2.table.clone();
-        move || join_via_http(&base, &tid, "Latecomer")
+        move || join_via_http(&base, &tid, "ck-late", "Latecomer")
     })
     .await
     .unwrap();
@@ -743,8 +776,8 @@ async fn clashes_quick_actions_play_then_tap_bad_message_and_undo_info() {
     let grave_b = add_card(&mut start, 0, Graveyard, "GraveB", "Creature", 1);
     let started: StartedTable = live.server.create_started(start).unwrap();
 
-    let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
-    let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    let mut c0 = Client::connect(live.ws_url(&started.join_id, &started.seats[0].1)).await;
+    let mut c1 = Client::connect(live.ws_url(&started.join_id, &started.seats[1].1)).await;
     assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
     assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
     let base_seq = c0.last_seq;
@@ -966,7 +999,7 @@ async fn clashes_quick_actions_play_then_tap_bad_message_and_undo_info() {
 }
 
 #[tokio::test]
-async fn the_table_and_secret_are_judged_before_the_handshake() {
+async fn the_table_and_seat_are_judged_before_the_handshake() {
     let dir = tempfile::tempdir().unwrap();
     let (live, _) = LiveServer::start(Config {
         dir: dir.path().into(),
@@ -980,8 +1013,7 @@ async fn the_table_and_secret_are_judged_before_the_handshake() {
     // A plain GET, with no upgrade headers.
     for (path, expected) in [
         ("/api/tables/none/ws".to_string(), 404),
-        (table.clone(), 401),
-        (format!("{table}?secret=wrong-secret"), 401),
+        (table.clone(), 403),
     ] {
         let base = base.clone();
         let (status, _) = tokio::task::spawn_blocking(move || get_via_http(&base, &path))
@@ -1006,8 +1038,8 @@ async fn reconnect_receives_whole_view_and_whole_log_with_undoes() {
     let bear = add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
     let started = live.server.create_started(start).unwrap();
 
-    let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
-    let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    let mut c0 = Client::connect(live.ws_url(&started.join_id, &started.seats[0].1)).await;
+    let mut c1 = Client::connect(live.ws_url(&started.join_id, &started.seats[1].1)).await;
     assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
     assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
 
@@ -1028,7 +1060,7 @@ async fn reconnect_receives_whole_view_and_whole_log_with_undoes() {
     }))
     .await;
 
-    let mut c1_re = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    let mut c1_re = Client::connect(live.ws_url(&started.join_id, &started.seats[1].1)).await;
     match c1_re.recv().await {
         ServerMsg::Snapshot { seq, view, log } => {
             assert_eq!(seq, c0.last_seq);
@@ -1088,8 +1120,8 @@ async fn failed_write_leaves_table_unchanged_and_next_action_saves() {
     let mut start = make_game(2);
     let bear = add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
     let started = live.server.create_started(start).unwrap();
-    let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
-    let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    let mut c0 = Client::connect(live.ws_url(&started.join_id, &started.seats[0].1)).await;
+    let mut c1 = Client::connect(live.ws_url(&started.join_id, &started.seats[1].1)).await;
     assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
     assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
 
@@ -1133,7 +1165,7 @@ async fn failed_write_leaves_table_unchanged_and_next_action_saves() {
     .await;
     assert_eq!(report.loaded_tables, 1);
     assert!(report.errors.is_empty());
-    let mut c0_re = Client::connect(&live2.ws_url(&started.join_id, &started.seats[0].1)).await;
+    let mut c0_re = Client::connect(live2.ws_url(&started.join_id, &started.seats[0].1)).await;
     match c0_re.recv().await {
         ServerMsg::Snapshot { view, .. } => {
             assert!(!view.objects[&bear].tapped);
@@ -1162,12 +1194,12 @@ async fn damaged_running_file_is_left_untouched_and_other_games_start() {
     let b2 = add_card(&mut s2, 0, Battlefield, "Two", "Creature", 1);
     let t2 = live.server.create_started(s2).unwrap();
 
-    let mut c1 = Client::connect(&live.ws_url(&t1.join_id, &t1.seats[0].1)).await;
+    let mut c1 = Client::connect(live.ws_url(&t1.join_id, &t1.seats[0].1)).await;
     assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
     c1.act_ok(tap(&[b1], true)).await;
     c1.act_ok(counter(&[b1], "+1/+1", 1)).await;
 
-    let mut c2 = Client::connect(&live.ws_url(&t2.join_id, &t2.seats[0].1)).await;
+    let mut c2 = Client::connect(live.ws_url(&t2.join_id, &t2.seats[0].1)).await;
     assert!(matches!(c2.recv().await, ServerMsg::Snapshot { .. }));
     c2.act_ok(tap(&[b2], true)).await;
     live.stop();
@@ -1195,7 +1227,7 @@ async fn damaged_running_file_is_left_untouched_and_other_games_start() {
     );
 
     // Healthy game 2 still works!
-    let mut c2_re = Client::connect(&live2.ws_url(&t2.join_id, &t2.seats[0].1)).await;
+    let mut c2_re = Client::connect(live2.ws_url(&t2.join_id, &t2.seats[0].1)).await;
     match c2_re.recv().await {
         ServerMsg::Snapshot { view, .. } => assert!(view.objects[&b2].tapped),
         other => panic!("{other:?}"),
@@ -1261,7 +1293,7 @@ async fn kill_inside_two_line_next_turn_recovers_no_id_reuse_and_new_seed() {
         let mut start = make_game(2);
         let bear = add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
         let started = live.server.create_started(start).unwrap();
-        let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
+        let mut c0 = Client::connect(live.ws_url(&started.join_id, &started.seats[0].1)).await;
         assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
 
         // Create a token and destroy it so its id is gone before the restart.
@@ -1323,7 +1355,7 @@ async fn kill_inside_two_line_next_turn_recovers_no_id_reuse_and_new_seed() {
         assert!(report.errors.is_empty(), "{label}: {:?}", report.errors);
         assert_eq!(report.loaded_tables, 1, "{label}");
 
-        let mut c0_re = Client::connect(&live2.ws_url(&started.join_id, &started.seats[0].1)).await;
+        let mut c0_re = Client::connect(live2.ws_url(&started.join_id, &started.seats[0].1)).await;
         match c0_re.recv().await {
             ServerMsg::Snapshot { view, .. } => {
                 assert_eq!(
@@ -1426,8 +1458,8 @@ async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
     let mut start = make_game(2);
     let bear = add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
     let started = live.server.create_started(start).unwrap();
-    let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
-    let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+    let mut c0 = Client::connect(live.ws_url(&started.join_id, &started.seats[0].1)).await;
+    let mut c1 = Client::connect(live.ws_url(&started.join_id, &started.seats[1].1)).await;
     assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
     assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
 
@@ -1525,7 +1557,7 @@ async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
         let mut start = make_game(2);
         add_card(&mut start, 0, Battlefield, "Bear", "Creature", 1);
         let started = live.server.create_started(start).unwrap();
-        let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
+        let mut c0 = Client::connect(live.ws_url(&started.join_id, &started.seats[0].1)).await;
         assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
         c0.act_ok(Action::Player(PlayerChange::Out { seat: 1 }))
             .await;
@@ -1551,7 +1583,7 @@ async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
             "{step:?}: ended game must not reopen"
         );
         assert!(
-            connect_async(&live2.ws_url(&started.join_id, &started.seats[0].1))
+            connect_async(live2.ws_url(&started.join_id, &started.seats[0].1))
                 .await
                 .is_err(),
             "{step:?}: ended game must not accept connections"
@@ -1627,7 +1659,7 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
     let (mut child1, base1) = spawn_bin(dir.path());
     let (status, b0) = tokio::task::spawn_blocking({
         let base = base1.clone();
-        move || create_via_http(&base, "Alice")
+        move || create_via_http(&base, "ck-alice", "Alice")
     })
     .await
     .unwrap();
@@ -1637,31 +1669,26 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
     let (status, b1) = tokio::task::spawn_blocking({
         let base = base1.clone();
         let tid = created.table.clone();
-        move || join_via_http(&base, &tid, "Bob")
+        move || join_via_http(&base, &tid, "ck-bob", "Bob")
     })
     .await
     .unwrap();
     assert_eq!(status, 200);
     let joined: JoinTableResp = serde_json::from_str(&b1).unwrap();
-    let secrets = [created.secret.clone(), joined.secret.clone()];
+    assert_eq!(joined.seat, 1);
+    let secrets = ["ck-alice", "ck-bob"].map(String::from);
     ready(&base1, &created.table, &secrets).await;
 
     let (status, _) = tokio::task::spawn_blocking({
         let base = base1.clone();
         let tid = created.table.clone();
-        let sec = created.secret.clone();
-        move || begin_via_http(&base, &tid, &sec)
+        move || begin_via_http(&base, &tid, "ck-alice")
     })
     .await
     .unwrap();
     assert_eq!(status, 200);
 
-    let ws_base1 = base1.replacen("http://", "ws://", 1);
-    let mut c0 = Client::connect(&format!(
-        "{ws_base1}/api/tables/{}/ws?secret={}",
-        created.table, created.secret
-    ))
-    .await;
+    let mut c0 = Client::connect(ws_request(&base1, &created.table, "ck-alice")).await;
     assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
     c0.act_ok(Action::Player(PlayerChange::Life { seat: 0, delta: -7 }))
         .await;
@@ -1673,17 +1700,8 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
 
     // Restart binary on the exact same directory!
     let (mut child2, base2) = spawn_bin(dir.path());
-    let ws_base2 = base2.replacen("http://", "ws://", 1);
-    let mut c0_re = Client::connect(&format!(
-        "{ws_base2}/api/tables/{}/ws?secret={}",
-        created.table, created.secret
-    ))
-    .await;
-    let mut c1_re = Client::connect(&format!(
-        "{ws_base2}/api/tables/{}/ws?secret={}",
-        created.table, joined.secret
-    ))
-    .await;
+    let mut c0_re = Client::connect(ws_request(&base2, &created.table, "ck-alice")).await;
+    let mut c1_re = Client::connect(ws_request(&base2, &created.table, "ck-bob")).await;
     match c0_re.recv().await {
         ServerMsg::Snapshot { view, log, .. } => {
             assert_eq!(view.players[&0].life, 33);
@@ -1746,8 +1764,8 @@ async fn a_seat_shown_a_hand_cannot_tell_which_card_left_it_over_ws() {
             let hand = [h0, h1];
             let started = live.server.create_started(start).unwrap();
 
-            let mut c0 = Client::connect(&live.ws_url(&started.join_id, &started.seats[0].1)).await;
-            let mut c1 = Client::connect(&live.ws_url(&started.join_id, &started.seats[1].1)).await;
+            let mut c0 = Client::connect(live.ws_url(&started.join_id, &started.seats[0].1)).await;
+            let mut c1 = Client::connect(live.ws_url(&started.join_id, &started.seats[1].1)).await;
             assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
             assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
 
@@ -1845,7 +1863,7 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
 
     let mut clients = Vec::new();
     for seat in 0..4usize {
-        let mut c = Client::connect(&live.ws_url(&started.join_id, &started.seats[seat].1)).await;
+        let mut c = Client::connect(live.ws_url(&started.join_id, &started.seats[seat].1)).await;
         assert!(matches!(c.recv().await, ServerMsg::Snapshot { .. }));
         clients.push(c);
     }
@@ -2046,7 +2064,7 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
     // Every client's delta-applied view MUST match a fresh reconnect snapshot!
     for seat in 0..4usize {
         let mut fresh =
-            Client::connect(&live.ws_url(&started.join_id, &started.seats[seat].1)).await;
+            Client::connect(live.ws_url(&started.join_id, &started.seats[seat].1)).await;
         match fresh.recv().await {
             ServerMsg::Snapshot { view, .. } => {
                 assert_eq!(
@@ -2115,7 +2133,7 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
             &leaked_secret_frame,
         )
         .is_err(),
-        "search must fail on a secret leaked on purpose"
+        "search must fail on a cookie leaked on purpose"
     );
 
     live.stop();
@@ -2151,12 +2169,13 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
     let (live, _) = LiveServer::start(config()).await;
     let base = format!("http://{}", live.addr);
 
-    let (created, joined) = tokio::task::spawn_blocking({
+    let created = tokio::task::spawn_blocking({
         let base = base.clone();
         move || {
             let post = |body: &str| {
                 let mut resp = http_agent()
                     .post(&format!("{base}/api/tables"))
+                    .header("cookie", &cookie("ck-ann"))
                     .header("content-type", "application/json")
                     .send(body)
                     .unwrap();
@@ -2167,13 +2186,12 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
             let (status, body) = post(r#"{"name":"Ann","life":20}"#);
             assert_eq!(status, 201, "{body}");
             let created: CreateTableResp = serde_json::from_str(&body).unwrap();
-            let (status, body) = join_via_http(&base, &created.table, "Bo");
-            assert_eq!(status, 200);
-            let joined: JoinTableResp = serde_json::from_str(&body).unwrap();
+            let (status, body) = join_via_http(&base, &created.table, "ck-bo", "Bo");
+            assert_eq!(status, 200, "{body}");
 
             // Every wrong line of either list, by list and number; nothing is kept.
             let bad = ["1 Shock\nnot a card line\n1 No Such Card", "1 Nothing Here"];
-            let (status, body) = deck_via_http(&base, &created.table, &created.secret, &bad);
+            let (status, body) = deck_via_http(&base, &created.table, "ck-ann", &bad);
             assert_eq!(status, 422, "{body}");
             let wrong: WrongLines = serde_json::from_str(&body).unwrap();
             let lines: Vec<_> = wrong.wrong.iter().map(|w| (w.list, w.line)).collect();
@@ -2184,20 +2202,19 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
             assert!(info.seats.iter().all(|s| !s.ready));
 
             let unread = ["1 Unreachable Card"];
-            let (status, body) = deck_via_http(&base, &created.table, &created.secret, &unread);
+            let (status, body) = deck_via_http(&base, &created.table, "ck-ann", &unread);
             assert_eq!(status, 502, "{body}");
             assert_eq!(body, "Scryfall can't be reached. Try again.");
 
-            let (status, body) =
-                deck_via_http(&base, &created.table, &created.secret, &[COMMANDER]);
+            let (status, body) = deck_via_http(&base, &created.table, "ck-ann", &[COMMANDER]);
             assert_eq!(status, 200, "{body}");
             let mine: DeckSummary = serde_json::from_str(&body).unwrap();
             assert_eq!(mine.commanders, ["Vihaan, Goldwaker"]);
             assert_eq!(mine.cards, 100);
             let packs = [GOBLINS, SOLDIERS];
-            let (status, body) = deck_via_http(&base, &created.table, &joined.secret, &packs);
+            let (status, body) = deck_via_http(&base, &created.table, "ck-bo", &packs);
             assert_eq!(status, 200, "{body}");
-            (created, joined)
+            created
         }
     })
     .await
@@ -2206,8 +2223,8 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
     // A restart before the game begins keeps the seats, the life and the decks.
     live.stop();
     let (live, _) = LiveServer::start(config()).await;
-    let mut ann = Client::connect(&live.ws_url(&created.table, &created.secret)).await;
-    let mut bo = Client::connect(&live.ws_url(&created.table, &joined.secret)).await;
+    let mut ann = Client::connect(live.ws_url(&created.table, "ck-ann")).await;
+    let mut bo = Client::connect(live.ws_url(&created.table, "ck-bo")).await;
     let ServerMsg::Lobby {
         life, seats, yours, ..
     } = bo.recv().await
@@ -2320,13 +2337,14 @@ async fn only_the_last_list_a_seat_sent_makes_it_ready() {
     tokio::task::spawn_blocking(move || {
         let mut resp = http_agent()
             .post(&format!("{base}/api/tables"))
+            .header("cookie", &cookie("ck-ann"))
             .header("content-type", "application/json")
             .send(r#"{"name":"Ann"}"#)
             .unwrap();
         let text = resp.body_mut().read_to_string().unwrap();
         let ann: CreateTableResp = serde_json::from_str(&text).unwrap();
-        join_via_http(&base, &ann.table, "Bo");
-        let send = |lists: &[&str]| deck_via_http(&base, &ann.table, &ann.secret, lists);
+        join_via_http(&base, &ann.table, "ck-bo", "Bo");
+        let send = |lists: &[&str]| deck_via_http(&base, &ann.table, "ck-ann", lists);
         let ready = || {
             let (_, info) = get_via_http(&base, &format!("/api/tables/{}", ann.table));
             let info: TableInfoResp = serde_json::from_str(&info).unwrap();
@@ -2349,7 +2367,7 @@ async fn only_the_last_list_a_seat_sent_makes_it_ready() {
         assert!(ready());
         assert_eq!(send(&["not a card line"]).0, 422);
         assert!(!ready());
-        assert_eq!(begin_via_http(&base, &ann.table, &ann.secret).0, 409);
+        assert_eq!(begin_via_http(&base, &ann.table, "ck-ann").0, 409);
     })
     .await
     .unwrap();
