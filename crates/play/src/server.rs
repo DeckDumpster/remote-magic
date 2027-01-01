@@ -303,7 +303,7 @@ impl Server {
     }
 
     /// Pings each connection that is due and lets go of those silent too long, by the clock.
-    pub async fn tick(&self) {
+    async fn tick(&self) {
         let rooms: Vec<_> = self
             .inner
             .tables

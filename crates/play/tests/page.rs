@@ -3820,10 +3820,16 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
     mine.evaluate_on_new_document("window.t = 0; window.clock = () => window.t;")
         .await
         .unwrap();
+    // What the page sends, to see that it answers the server's pings: one that did not would be
+    // let go as silent.
+    let keep = r#"window.sent = ''; const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (m) { window.sent += m; send.call(this, m); };"#;
+    mine.evaluate_on_new_document(keep).await.unwrap();
     visit(&mine, proxy.url(&table, 0)).await;
     until(&mine, DRAWN).await;
     let theirs = seated(&other, live.url(&table, 1)).await;
     until(&theirs, &gone(".away")).await;
+    until(&mine, r#"window.sent.includes('"pong"')"#).await;
 
     let (ring, grave) = (card("Sol Ring"), "#me [data-pile=\"graveyard:0\"]");
     let buried = format!("+document.querySelector(`{grave} b`).textContent");

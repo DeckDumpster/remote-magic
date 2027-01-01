@@ -2225,13 +2225,12 @@ async fn a_connection_that_goes_silent_is_lost_and_so_is_a_seat_with_none() {
     tab.close().await;
     c0.try_recv_none().await;
 
+    // The server looks at its clock by itself: moving it is all a test does.
     for seconds in [5, 10] {
         *hands.0.lock().unwrap() = Duration::from_secs(seconds);
-        live.server.tick().await;
         c0.pong().await;
     }
     *hands.0.lock().unwrap() = Duration::from_secs(15);
-    live.server.tick().await;
     c0.told_away(&[1]).await;
     // The silent one is closed, not merely forgotten.
     let closed = async {
