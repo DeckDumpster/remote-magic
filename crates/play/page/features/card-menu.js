@@ -143,7 +143,8 @@ menu.push({
 
 $("#table").addEventListener("contextmenu", (event) => {
   event.preventDefault();
-  if (!ui.view || ui.aiming) return;
+  // A long press is a finger reading a card, which point.js answers.
+  if (!ui.view || ui.aiming || event.pointerType === "touch") return;
   const spot = [event.clientX, event.clientY], stack = event.target.closest(".pile");
   if (stack) {
     const [zone, seat] = stack.dataset.pile.split(":"), top = topOf(pile(ui.view, zone, Number(seat)));

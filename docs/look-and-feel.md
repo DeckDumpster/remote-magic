@@ -34,3 +34,10 @@ Asked for on 2027-01-01, after the live site was tried; the mock-up does not sho
 Asked for in issue #40; the mock-up does not show it.
 
 - **Settings holds what concerns the whole table.** One button on your side of the table, and beside your name while the table waits, opens a menu: your name, sound, every key and what it does, **Leave the table** while it waits, and **Leave the game** and **End the game** once it has begun. Leaving and ending each ask once, and the page says who ended a game. Card actions stay on the cards.
+
+Asked for in issue #61; the mock-up does not show it.
+
+- **A finger plays as a mouse does**, on an iPad held sideways: a tap opens a card's menu, and a drag moves a card, out of the hand too. A touch the browser cancels puts what was dragged back where it was. A second finger is ignored.
+- **A finger held still on a card shows it large**, after a little under half a second, with the lines pointing shows: on a board, on the stack, on top of a pile and in your hand, also when the card is selected. Lifting closes it and does nothing else. Moving before then is a drag.
+- **The browser keeps its hands off the table.** No long-press menu, text selection, magnifier, scrolling or zooming starts there.
+- A mouse, a trackpad and a hovering pen are as before.
