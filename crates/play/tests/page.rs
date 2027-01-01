@@ -3717,8 +3717,7 @@ async fn a_token_dragged_onto_its_twin_joins_it_only_with_the_same_types() {
         id
     });
     let table = live.table(state);
-    let page = open(&browser, live.url(&table, 0), SIZE).await;
-    until(&page, DRAWN).await;
+    let page = listening(&browser, live.url(&table, 0)).await;
     let tile = |id: ObjectId| format!("#me .tile[data-ids=\"{id}\"]");
     let typed = "#me .tile:has(.types)";
     // A little off the middle of what it is let go on, so that only joining puts it there exactly.
