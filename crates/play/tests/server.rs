@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_tungstenite::tokio::{ConnectStream, connect_async};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use play::protocol::{ClientMsg, CreateTableResp, JoinTableResp, ServerMsg, TableInfoResp};
 use play::store::{self, DiskHooks, EndStep, WritePlan};
 use play::{Config, Server, StartedTable, parse_listen_addr};
@@ -304,9 +304,11 @@ fn http_agent() -> ureq::Agent {
 }
 
 fn create_via_http(base: &str, name: &str) -> (u16, String) {
+    let body = serde_json::json!({ "name": name }).to_string();
     let mut resp = http_agent()
         .post(&format!("{base}/api/tables"))
-        .send_json(serde_json::json!({ "name": name }))
+        .header("content-type", "application/json")
+        .send(&body)
         .unwrap();
     let status = resp.status().as_u16();
     let body = resp.body_mut().read_to_string().unwrap();
@@ -314,9 +316,11 @@ fn create_via_http(base: &str, name: &str) -> (u16, String) {
 }
 
 fn join_via_http(base: &str, join_id: &str, name: &str) -> (u16, String) {
+    let body = serde_json::json!({ "name": name }).to_string();
     let mut resp = http_agent()
         .post(&format!("{base}/api/tables/{join_id}/join"))
-        .send_json(serde_json::json!({ "name": name }))
+        .header("content-type", "application/json")
+        .send(&body)
         .unwrap();
     let status = resp.status().as_u16();
     let body = resp.body_mut().read_to_string().unwrap();
@@ -334,7 +338,8 @@ fn begin_via_http(base: &str, join_id: &str, secret: &str) -> (u16, String) {
     let mut resp = http_agent()
         .post(&format!("{base}/api/tables/{join_id}/begin"))
         .header("Authorization", &format!("Bearer {secret}"))
-        .send_json(serde_json::json!({}))
+        .header("content-type", "application/json")
+        .send("{}")
         .unwrap();
     let status = resp.status().as_u16();
     let body = resp.body_mut().read_to_string().unwrap();
