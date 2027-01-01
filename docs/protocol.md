@@ -187,7 +187,7 @@ Begins the game from the lobby once at least two seats are filled and each has a
   - `{ "look": { "count": 3 } }` (`count` optional / `null` for the whole library)
   - `{ "send": { "cards": [[5, "top"], [6, "bottom"]] } }` (`dest`: `"top"`, `"bottom"`, `"hand"`, `"graveyard"`, `"exile"`, `"battlefield"`)
   - `"reveal"`
-  - `{ "stop": "battlefield" | "hand" | "rest" }`
+  - `{ "stop": "battlefield" | "stack" | "hand" | "rest" }`
   - `{ "show": { "what": "hand" | "library" | { "cards": [...] }, "to": 1 } }` (`to` optional / `null` for everyone)
   - `{ "shuffle": 0 }`
   - `"mulligan"`: shuffles the acting seat's hand back and deals it seven. One log line, naming no
@@ -288,12 +288,15 @@ only what changed in that seat's view, that seat's log line, and moved cards.
       "from": { "zone": "hand", "seat": 0 },
       "to": { "zone": "battlefield", "seat": 0 }
     }
-  ]
+  ],
+  "shown": { "by": 0, "kind": "hand" | "library" | "cards", "cards": [10] }
 }
 ```
-- Empty fields in `delta` and empty `moves` are omitted.
+- Empty fields in `delta`, empty `moves`, and absent `pointed`/`shown` are omitted.
 - `pointed`, `{ "from": 10, "to": { "player": 1 } | { "object": 5 } }`, comes only with a line that
   pointed, and only to a seat that can see both ends.
+- `shown` is included only on a `show` event and only for the seat(s) the cards were shown to (never
+  for the seat that showed them or any seat not named), listing only card ids visible to that seat.
 - Applying `delta` to the seat's previous `View` reproduces `state.seen_by(seat)` exactly.
 - In each `moves` entry:
   - `from_id` is included only if this seat saw the card before and did not lose track of it in a

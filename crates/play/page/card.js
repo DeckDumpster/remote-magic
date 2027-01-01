@@ -11,6 +11,8 @@ export function read(view, id) {
   const down = fact(o, "face_down") !== undefined;
   const types = o.looks.types ?? [];
   const pictures = down ? null : fact(o, "pictures");
+  const knownPictures = down && o.card ? fact(o, "pictures") : null;
+  const knownPrinted = down && o.card ? fact(o, "printed") : null;
   const set = fact(o, "printed_pt"); // what was printed, once power and toughness are set by hand
   const looks = [o.looks.power, o.looks.toughness];
   const base = down && !set ? ["2", "2"] : looks;
@@ -27,6 +29,7 @@ export function read(view, id) {
     planeswalker: !down && types.includes("Planeswalker"),
     down,
     name: down ? "Face down" : o.looks.name || o.card?.name || "",
+    types: down ? [] : types,
     land: !down && types.includes("Land"),
     creature: down || types.includes("Creature"),
     // Played, it goes to the stack.
@@ -40,6 +43,10 @@ export function read(view, id) {
     full: (back && pictures?.back) || pictures?.image || null,
     // Which card a face-down one is, for a seat that may know.
     known: down ? (o.card?.name ?? "") : "",
+    knownTypes: down ? (knownPrinted?.types ?? []) : types,
+    knownFull: (back && knownPictures?.back) || knownPictures?.image || null,
+    knownPt: knownPrinted?.power != null ? [knownPrinted.power, knownPrinted.toughness] : null,
+    revealed: fact(o, "revealed") ?? null,
     base: base[0] == null ? null : base,
     printed,
     setByHand: set !== undefined,
@@ -77,6 +84,14 @@ export function face(c) {
   if (!c || c.down) return `<div class="b"></div>`;
   const pt = size(c);
   return `<b>${esc(c.name)}</b>${pt ? `<i>${esc(pt.text.join("/"))}</i>` : ""}${c.full ? `<img src="${esc(c.full)}" alt="" draggable="false">` : ""}`;
+}
+
+// Like `face`, but for a face-down card in a browser or shown window when this seat may know it.
+export function knownFace(c) {
+  if (!c) return `<div class="b"></div>`;
+  if (!c.down) return face(c);
+  if (!c.known) return `<div class="b"></div>`;
+  return `<b>${esc(c.known)}</b>${c.knownPt ? `<i>${esc(c.knownPt.join("/"))}</i>` : ""}${c.knownFull ? `<img src="${esc(c.knownFull)}" alt="" draggable="false">` : ""}`;
 }
 
 // A seat's cards in one zone, from the bottom of the pile up: null where this seat may not know.

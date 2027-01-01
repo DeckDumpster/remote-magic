@@ -1,9 +1,8 @@
 // The mouse: a click opens a card's menu or spreads its pile, shift-click taps, Cmd-click or a box
 // picks several, and a drag moves a card between zones, along a board or onto a creature. While
 // something is being aimed, a click on a card says which.
-import { face, pile, who } from "../card.js";
+import { face } from "../card.js";
 import { spots } from "../field.js";
-import { hint } from "../hint.js";
 import * as motion from "../motion.js";
 import * as play from "../play.js";
 import { redraw, shut, ui } from "../table.js";
@@ -249,17 +248,8 @@ table.addEventListener("dblclick", () => {
   play.play(Number(first));
 });
 
-// A click on your library offers to draw; cast.js has what the other piles do.
 addEventListener("click", (e) => {
   // A choice that opened another has already left the page.
   if (!e.target.isConnected) return;
-  const stack = e.target.closest(".pile");
-  if (!stack) {
-    if (!e.target.closest("#table, #pop")) pop.hidden = true;
-    return;
-  }
-  const [zone, seat] = stack.dataset.pile.split(":");
-  if (zone !== "library") return;
-  if (Number(seat) !== ui.view.you) return hint(`Only ${who(ui.view, Number(seat))} can see those.`);
-  if (pile(ui.view, zone, Number(seat)).length) choose("Your library", [["Draw", () => play.draw()], ["Draw 7", () => play.draw(7)]], [e.clientX, e.clientY]);
+  if (!e.target.closest("#table, #pop")) pop.hidden = true;
 });

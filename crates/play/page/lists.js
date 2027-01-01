@@ -2,9 +2,12 @@
 export const menu = []; // what a card's menu offers
 export const keys = []; // { key, run(event) }
 export const drawn = []; // run after every draw
+export const shown = []; // run when the server sends shown cards
 
 // A key goes to each in turn until one says it has dealt with it. Letters go by either case.
 addEventListener("keydown", (event) => {
+  if (document.querySelector("dialog[open]")) return;
+  if (event.key !== "Escape" && event.target.matches?.("input, textarea")) return;
   const key = event.key === "=" ? "+" : event.key.length === 1 ? event.key.toLowerCase() : event.key;
   keys.some((k) => k.key === key && k.run(event) === true);
 });

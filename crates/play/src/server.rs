@@ -7,19 +7,20 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Path as AxumPath, Query, Request, State as AxumState};
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as AxumPath, Query, State as AxumState};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use deck::{Deck, Scryfall};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use record::{Seat, State};
 use serde::Deserialize;
 use table::Table;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
-use tungstenite::Message;
 
 use crate::opening;
 use crate::protocol::{
@@ -32,7 +33,6 @@ use crate::store::{
     DiskHooks, Journal, NoopHooks, SeatRecord, SeatsFile, clean_tmp_files, commander_life,
     scan_dir, write_seats,
 };
-use crate::ws::{self, ServerSocket};
 
 // `FILES`: every file in `page/`, by name.
 include!(concat!(env!("OUT_DIR"), "/page.rs"));
@@ -497,14 +497,15 @@ async fn ws_table(
     AxumState(server): AxumState<Server>,
     AxumPath(join_id): AxumPath<String>,
     Query(query): Query<WsQuery>,
-    req: Request,
+    headers: HeaderMap,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let Some(room) = server.get_room(&join_id) else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
     let secret = query
         .secret
-        .or_else(|| bearer_secret(req.headers()))
+        .or_else(|| bearer_secret(&headers))
         .unwrap_or_default();
     let seat = {
         let room = room.lock().await;
@@ -516,10 +517,14 @@ async fn ws_table(
     let Some(seat) = seat else {
         return (StatusCode::UNAUTHORIZED, "unknown secret").into_response();
     };
-    ws::upgrade(req, move |socket| run_socket(server, room, seat, socket))
+    // Judged last, so that a plain GET still gets the 404 or 401 above.
+    match ws {
+        Ok(ws) => ws.on_upgrade(move |socket| run_socket(server, room, seat, socket)),
+        Err(rejection) => rejection.into_response(),
+    }
 }
 
-async fn run_socket(server: Server, room: Arc<AsyncMutex<Room>>, seat: Seat, socket: ServerSocket) {
+async fn run_socket(server: Server, room: Arc<AsyncMutex<Room>>, seat: Seat, socket: WebSocket) {
     let (client_id, mut rx) = {
         let mut guard = room.lock().await;
         guard.connect(seat)
@@ -543,7 +548,7 @@ async fn run_socket(server: Server, room: Arc<AsyncMutex<Room>>, seat: Seat, soc
                 let mut guard = room.lock().await;
                 guard.handle_bad_message(client_id, seat, None);
             }
-            Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
+            Ok(Message::Ping(_) | Message::Pong(_)) => {}
             Ok(Message::Close(_)) | Err(_) => break,
         }
     }

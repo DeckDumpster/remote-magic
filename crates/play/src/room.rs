@@ -416,6 +416,7 @@ impl Room {
                         let text = table.text_for(s, event_seq).unwrap_or_default();
                         let moves = table.moves_for(s, event_seq);
                         let pointed = table.pointed_for(s, event_seq);
+                        let shown = table.shown_for(s, event_seq);
                         let update = ServerMsg::Update {
                             seq: new_seq,
                             delta,
@@ -427,6 +428,7 @@ impl Room {
                             },
                             moves,
                             pointed,
+                            shown,
                         };
                         if let Ok(json) = serde_json::to_string(&update) {
                             encoded_per_seat.insert(s, json);

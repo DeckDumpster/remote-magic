@@ -30,6 +30,38 @@ function undoInfo(ids) {
   return [...told.values()].filter((i) => i.ok).sort((a, b) => b.line - a.line)[0];
 }
 
+// Other seats still in the game, in turn order.
+export const rivals = () => ui.others.filter((seat) => !ui.view.players[seat]?.out);
+
+const canShow = (id) => {
+  const o = ui.view.objects[id];
+  if (!o) return false;
+  const putDown = o.facts?.face_down?.value === ui.view.you;
+  const known = o.facts?.face_down === undefined || o.card != null;
+  return known && (o.owner === ui.view.you || putDown);
+};
+
+export function showRow(title, attr) {
+  const others = rivals();
+  if (!others.length) return "";
+  const buttons = [
+    ...others.map((seat) => `<button ${attr}="${seat}">${esc(who(ui.view, seat))}</button>`),
+    ...(others.length > 1 ? [`<button ${attr}="all">Everyone</button>`] : []),
+  ];
+  return `<div class="row"><em>${esc(title)}</em>${buttons.join("")}</div>`;
+}
+
+// Opens `#pop` at `[x, y]` with `html` and routes clicks inside it to `onClick`.
+export function openPop(html, [x, y], onClick) {
+  pop.innerHTML = html;
+  pop.hidden = false;
+  // The close-up would cover what is being chosen from.
+  $("#peek").hidden = true;
+  pop.style.left = `${play.within(x, 8, innerWidth - pop.offsetWidth - 8)}px`;
+  pop.style.top = `${play.within(y, 8, innerHeight - pop.offsetHeight - 8)}px`;
+  pop.onclick = (event) => onClick(event, () => (pop.hidden = true));
+}
+
 // What a card's menu offers, in order: each says whether it shows and what it does.
 const button = (name, label, key = "", more = "") => `<button data-do="${name}" ${more}>${esc(label)}${key ? `<kbd>${key}</kbd>` : ""}</button>`;
 menu.push(
@@ -46,6 +78,25 @@ menu.push(
   { name: "exile", offer: () => button("exile", "Exile", "E"), run: ({ ids }) => play.move(ids, "exile") },
   { name: "hand", offer: ({ held }) => !held && button("hand", "Hand", "H"), run: ({ ids }) => play.move(ids, "hand") },
   { name: "bottom", offer: () => button("bottom", "Library bottom"), run: ({ ids }) => play.move(ids, "library", { place: "bottom" }) },
+  {
+    name: "show",
+    offer: ({ ids }) => ids.every(canShow) && rivals().length > 0 && button("show", "Show…"),
+    run: ({ ids, held }) => {
+      const r = bar.getBoundingClientRect();
+      const cardsTitle = held ? "Show this card to" : "Show to";
+      const html = `<h4>${esc(ids.length > 1 ? `${ids.length} cards` : play.card(ids[0]).name)}</h4>${showRow(cardsTitle, "data-show-cards")}${held ? showRow("Show your hand to", "data-show-hand") : ""}`;
+      openPop(html, [r.left, r.top], (event, close) => {
+        const b = event.target.closest("[data-show-cards], [data-show-hand]");
+        if (!b) return;
+        close();
+        if (b.dataset.showHand !== undefined) {
+          play.show("hand", b.dataset.showHand === "all" ? null : Number(b.dataset.showHand));
+        } else {
+          play.show({ cards: ids }, b.dataset.showCards === "all" ? null : Number(b.dataset.showCards));
+        }
+      });
+    },
+  },
   {
     name: "undo",
     offer: ({ ids }) => {
@@ -109,19 +160,13 @@ bar.addEventListener("click", (event) => {
 });
 
 // A small menu of `[label, run]` where the pointer is.
-export function choose(title, choices, [x, y]) {
-  pop.innerHTML = `<h4>${esc(title)}</h4><div class="row">${choices.map(([label], n) => `<button data-n="${n}">${esc(label)}</button>`).join("")}</div>`;
-  pop.hidden = false;
-  // The close-up would cover what is being chosen from.
-  $("#peek").hidden = true;
-  pop.style.left = `${play.within(x, 8, innerWidth - pop.offsetWidth - 8)}px`;
-  pop.style.top = `${play.within(y, 8, innerHeight - pop.offsetHeight - 8)}px`;
-  pop.onclick = (event) => {
+export function choose(title, choices, spot) {
+  openPop(`<h4>${esc(title)}</h4><div class="row">${choices.map(([label], n) => `<button data-n="${n}">${esc(label)}</button>`).join("")}</div>`, spot, (event, close) => {
     const chosen = event.target.closest("[data-n]");
     if (!chosen) return;
-    pop.hidden = true;
+    close();
     choices[chosen.dataset.n][1]();
-  };
+  });
 }
 
 function drawTable(view) {

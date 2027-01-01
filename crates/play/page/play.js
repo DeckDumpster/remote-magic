@@ -52,6 +52,18 @@ export function draw(n = 1) {
   act({ move: { from: { top: { seat: you, count } }, to: { seat: you, zone: "hand", place: "top" } } }, guess.draw(left - count));
 }
 
+export const look = (count = null) => act({ look: { count } });
+
+export const send = (cards) => (cards.length ? act({ send: { cards } }, guess.send(cards)) : Promise.resolve({ ok: true }));
+
+export const reveal = () => act("reveal");
+
+export const stop = (last) => act({ stop: last });
+
+export const shuffle = (seat = ui.view.you) => act({ shuffle: seat }, guess.shuffle(seat));
+
+export const show = (what, to = null) => act({ show: { what, to } });
+
 export function tap(ids, tapped = ids.some((id) => !card(id).tapped)) {
   if (ids.length) act({ card: { cards: ids, change: { tap: tapped } } }, guess.tap(ids, tapped));
 }

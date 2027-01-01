@@ -55,7 +55,7 @@ pub use player::PlayerChange;
 pub use point::Point;
 pub use reveal::Last;
 pub use show::{Show, Shown};
-pub use sync::{CardMove, CardResolution, LibraryEdge, Pointed, ZonePlace};
+pub use sync::{CardMove, CardResolution, CardShow, LibraryEdge, Pointed, ShowKind, ZonePlace};
 pub use undo::Undo;
 
 /// Something a seat does.

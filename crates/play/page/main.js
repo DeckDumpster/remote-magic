@@ -2,7 +2,7 @@
 import { begin, connect, seat } from "./connect.js";
 import "./features.js";
 import { pointed } from "./features/combat.js";
-import "./lists.js";
+import { shown } from "./lists.js";
 import { hint } from "./hint.js";
 import * as lobby from "./lobby.js";
 import { draw, redraw, rename } from "./table.js";
@@ -23,7 +23,7 @@ addEventListener("resize", redraw);
 const { join, secret } = seat();
 const sit = (secret) => {
   const waiting = (message) => lobby.waiting(message, join, secret, begin);
-  connect(join, secret, { show, say, hint, pointed, renamed: rename, lobby: waiting });
+  connect(join, secret, { show, say, hint, pointed, renamed: rename, lobby: waiting, shown: (info) => shown.forEach((f) => f(info)) });
 };
 if (!join) lobby.start();
 else if (secret) sit(secret);

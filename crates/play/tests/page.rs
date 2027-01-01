@@ -19,8 +19,8 @@ use chromiumoxide::layout::Point;
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
 use play::{Config, Server, StartedTable, parse_listen_addr};
-use record::ZoneKind::{Battlefield, Command, Exile, Graveyard, Library};
-use record::{Known, Link, Seat, State, Target};
+use record::ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library};
+use record::{Known, Link, ObjectId, Seat, State, Target};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use support::{add, attach, dealt, fact, players};
@@ -2039,11 +2039,21 @@ async fn cards_are_cast_from_the_command_zone_a_graveyard_and_exile() {
     }
 
     pick(&mine, "[data-pile=\"graveyard:0\"]").await;
-    choose(&mine, "Mortify").await;
+    tap_on(
+        &mine,
+        "#dlg .it:has([aria-label=\"Mortify\"]) [data-take=\"battlefield\"]",
+    )
+    .await;
+    tap_on(&mine, "#dlg [data-finish]").await;
     until(&theirs, &there("#stack .sc[aria-label=\"Mortify\"]")).await;
     settled(&mine).await;
     pick(&mine, "[data-pile=\"exile:0\"]").await;
-    choose(&mine, "Lotho, Corrupt Shirriff").await;
+    tap_on(
+        &mine,
+        "#dlg .it:has([aria-label=\"Lotho, Corrupt Shirriff\"]) [data-take=\"battlefield\"]",
+    )
+    .await;
+    tap_on(&mine, "#dlg [data-finish]").await;
     until(&theirs, &there(&on(0, "Lotho, Corrupt Shirriff"))).await;
 }
 
@@ -2456,4 +2466,786 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     begin_and_compare(&mine, &theirs, 20, 0).await;
     let library = text(&mine, "[data-pile=\"library:0\"] b").await;
     assert_eq!(library, "33");
+}
+
+/// Records every incoming WebSocket text frame in `window.__frames` and tracks unanswered sends.
+const WATCH: &str = r#"(() => {
+  const Real = WebSocket;
+  window.__frames = [];
+  window.__asked = 0;
+  window.WebSocket = class extends Real {
+    send(data) {
+      window.__asked++;
+      super.send(data);
+    }
+    set onmessage(f) {
+      super.onmessage = (e) => {
+        window.__frames.push(e.data);
+        f(e);
+        if (['reply', 'undo_info'].includes(JSON.parse(e.data).type)) window.__asked--;
+      };
+    }
+  };
+})();"#;
+
+async fn watched(browser: &Browser, url: &str) -> Page {
+    let page = browser.new_page("about:blank").await.unwrap();
+    let screen = SetDeviceMetricsOverrideParams::new(SIZE[0], SIZE[1], 1.0, false);
+    page.execute(screen).await.unwrap();
+    page.evaluate_on_new_document(WATCH).await.unwrap();
+    page.goto(url).await.unwrap();
+    until(&page, "!!document.querySelector('#me .piles')").await;
+    page
+}
+
+/// Shifts all object ids up by `base` so hidden object ids cannot collide with small counts.
+fn rebase_ids(state: &mut State, base: ObjectId) {
+    state.objects = std::mem::take(&mut state.objects)
+        .into_iter()
+        .map(|(id, mut o)| {
+            for link in &mut o.links {
+                if let Target::Object(to) = &mut link.to {
+                    *to += base;
+                }
+            }
+            (id + base, o)
+        })
+        .collect();
+}
+
+/// Checks that `page` was never sent (nor drew) the name, picture, or object id of any hidden card.
+async fn assert_no_leaks(page: &Page, hidden: &[(ObjectId, &str)]) {
+    let frames = eval(page, "window.__frames.join('\\n')")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dom = eval(page, "document.body.innerHTML")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string();
+    for &(id, name) in hidden {
+        assert!(
+            !frames.contains(name),
+            "leaked card name/picture {name} in WS frames: {frames}"
+        );
+        assert!(
+            !dom.contains(name),
+            "leaked card name/picture {name} in DOM: {dom}"
+        );
+        let id_str = id.to_string();
+        assert!(
+            !frames.contains(&id_str),
+            "leaked object id {id} ({name}) in WS frames: {frames}"
+        );
+        assert!(
+            !dom.contains(&id_str),
+            "leaked object id {id} ({name}) in DOM: {dom}"
+        );
+    }
+}
+
+async fn type_into(page: &Page, css: &str, text: &str) {
+    tap_on(page, css).await;
+    for ch in text.chars() {
+        let s = ch.to_string();
+        let down = DispatchKeyEventParams::builder()
+            .r#type(DispatchKeyEventType::RawKeyDown)
+            .key(&s)
+            .build()
+            .unwrap();
+        let ch_ev = DispatchKeyEventParams::builder()
+            .r#type(DispatchKeyEventType::Char)
+            .key(&s)
+            .text(&s)
+            .build()
+            .unwrap();
+        let up = DispatchKeyEventParams::builder()
+            .r#type(DispatchKeyEventType::KeyUp)
+            .key(&s)
+            .build()
+            .unwrap();
+        page.execute(down).await.unwrap();
+        page.execute(ch_ev).await.unwrap();
+        page.execute(up).await.unwrap();
+    }
+    assert_eq!(
+        eval(page, &format!("document.querySelector(`{css}`).value")).await,
+        json!(text)
+    );
+}
+
+async fn pile_count(page: &Page, zone: &str, seat: Seat) -> i64 {
+    number(
+        page,
+        &format!("+document.querySelector('[data-pile=\"{zone}:{seat}\"] b').textContent"),
+    )
+    .await
+}
+
+/// Scry, surveil, mill, and searching your own library, with a second browser checked for leaks.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn scry_surveil_mill_and_search_keep_hidden_cards_from_the_other_browser() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let other_live = serve().await;
+    let other_browser = other_live.browser().await;
+
+    let mut state = players(2);
+    // Library from bottom (index 0) to top (last added):
+    // bottom..top: Swamp, Sol Ring, Arcane Signet, Fumigate, Mortify, Big Score, Sundown Pass, Boros Charm
+    let lib_names = [
+        "Swamp",
+        "Sol Ring",
+        "Arcane Signet",
+        "Fumigate",
+        "Mortify",
+        "Big Score",
+        "Sundown Pass",
+        "Boros Charm",
+    ];
+    let mut ids_by_name = BTreeMap::new();
+    for name in lib_names {
+        let id = add(&mut state, 0, Library, name);
+        ids_by_name.insert(name, id + 100_000);
+    }
+    add(&mut state, 0, Battlefield, "Lotho, Corrupt Shirriff");
+    add(&mut state, 1, Battlefield, "Plains");
+    rebase_ids(&mut state, 100_000);
+
+    let table = live.table(state);
+    let me = watched(&browser, &live.url(&table, 0)).await;
+    let theirs = watched(&other_browser, &live.url(&table, 1)).await;
+
+    // 1. Scry 2 with L: top two are Boros Charm (top) and Sundown Pass (second).
+    // First test Cancel leaves cards where they are.
+    press(&me, "l").await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 2").await;
+    tap_on(&me, "#dlg [data-close]").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+    settled(&me).await;
+
+    // Now Scry 2 for real: put Boros Charm on bottom, keep Sundown Pass on top.
+    press(&me, "l").await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 2").await;
+    tap_on(
+        &me,
+        "#dlg .it:has([aria-label='Boros Charm']) [data-dest='bottom']",
+    )
+    .await;
+    tap_on(&me, "#dlg [data-ok]").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+    settled(&me).await;
+
+    // Draw 1 -> must draw Sundown Pass!
+    press(&me, "d").await;
+    settled(&me).await;
+    until(
+        &me,
+        "!!document.querySelector('#hand [aria-label=\"Sundown Pass\"]')",
+    )
+    .await;
+    until(
+        &theirs,
+        "+document.querySelector('[data-pile=\"library:0\"] b').textContent === 7",
+    )
+    .await;
+    // Nothing in library or hand leaked to the second browser!
+    assert_no_leaks(
+        &theirs,
+        &lib_names
+            .iter()
+            .map(|&n| (ids_by_name[n], n))
+            .collect::<Vec<_>>(),
+    )
+    .await;
+
+    // 2. Surveil 2 via library menu -> Look at the top 2: Big Score (top), Mortify (second).
+    // Put Big Score to Grave, keep Mortify on Top.
+    tap_on(&me, "[data-pile='library:0'] .img").await;
+    tap_on(&me, "#pop [data-look='2']").await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 2").await;
+    tap_on(
+        &me,
+        "#dlg .it:has([aria-label='Big Score']) [data-dest='graveyard']",
+    )
+    .await;
+    tap_on(&me, "#dlg [data-ok]").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+    settled(&me).await;
+    assert_eq!(pile_count(&me, "graveyard", 0).await, 1);
+    until(
+        &theirs,
+        "+document.querySelector('[data-pile=\"graveyard:0\"] b').textContent === 1",
+    )
+    .await;
+    // Mortify (kept on top) and the other hidden cards still never leaked!
+    assert_no_leaks(
+        &theirs,
+        &[
+            "Swamp",
+            "Sol Ring",
+            "Arcane Signet",
+            "Fumigate",
+            "Mortify",
+            "Sundown Pass",
+            "Boros Charm",
+        ]
+        .iter()
+        .map(|&n| (ids_by_name[n], n))
+        .collect::<Vec<_>>(),
+    )
+    .await;
+
+    // 3. Mill 3 via library menu -> Look at the top 3: Mortify, Fumigate, Arcane Signet.
+    tap_on(&me, "[data-pile='library:0'] .img").await;
+    tap_on(&me, "#pop [data-look='3']").await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 3").await;
+    for name in ["Mortify", "Fumigate", "Arcane Signet"] {
+        tap_on(
+            &me,
+            &format!("#dlg .it:has([aria-label='{name}']) [data-dest='graveyard']"),
+        )
+        .await;
+    }
+    tap_on(&me, "#dlg [data-ok]").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+    settled(&me).await;
+    assert_eq!(pile_count(&me, "graveyard", 0).await, 4);
+    assert_eq!(pile_count(&me, "library", 0).await, 3);
+    until(
+        &theirs,
+        "+document.querySelector('[data-pile=\"graveyard:0\"] b').textContent === 4 && +document.querySelector('[data-pile=\"library:0\"] b').textContent === 3",
+    )
+    .await;
+
+    // Look at more cards than are left (5 when only 3 remain) shows those 3.
+    tap_on(&me, "[data-pile='library:0'] .img").await;
+    tap_on(&me, "#pop [data-look='5']").await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 3").await;
+    tap_on(&me, "#dlg [data-close]").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+
+    // 4. Search your library: filter by "land" (letters include l, d -> must NOT trigger hotkeys!),
+    // take Swamp to hand, close with default "Shuffle when I close this" checked.
+    tap_on(&me, "[data-pile='library:0'] .img").await;
+    tap_on(&me, "#pop [data-lib='search']").await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 3").await;
+    type_into(&me, "#dlg #q", "land").await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 1").await;
+    tap_on(&me, "#dlg .it:has([aria-label='Swamp']) [data-take='hand']").await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 0").await;
+    tap_on(&me, "#dlg [data-finish]").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+    settled(&me).await;
+    until(
+        &me,
+        "!!document.querySelector('#hand [aria-label=\"Swamp\"]')",
+    )
+    .await;
+    assert_eq!(pile_count(&me, "library", 0).await, 2);
+    until(
+        &theirs,
+        "+document.querySelector('[data-pile=\"library:0\"] b').textContent === 2",
+    )
+    .await;
+    // The searched-to-hand Swamp and remaining library cards (Sol Ring, Boros Charm) never leaked!
+    assert_no_leaks(
+        &theirs,
+        &["Swamp", "Sol Ring", "Sundown Pass", "Boros Charm"]
+            .iter()
+            .map(|&n| (ids_by_name[n], n))
+            .collect::<Vec<_>>(),
+    )
+    .await;
+}
+
+/// Cascade / Reveal until: second browser sees each card live before the reveal ends,
+/// survives reload for the revealer, and "Play the last one" puts spells on the stack and
+/// permanents on the battlefield.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn cascade_reveals_live_to_others_survives_reload_and_casts_spells_to_stack() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let other_live = serve().await;
+    let other_browser = other_live.browser().await;
+
+    let mut state = players(2);
+    // Bottom to top: Swamp (unrevealed secret), Sol Ring, Boros Charm, Plains
+    let secret_id = add(&mut state, 0, Library, "Swamp") + 100_000;
+    add(&mut state, 0, Library, "Sol Ring");
+    add(&mut state, 0, Library, "Boros Charm");
+    add(&mut state, 0, Library, "Plains");
+    add(&mut state, 0, Battlefield, "Lotho, Corrupt Shirriff");
+    add(&mut state, 1, Battlefield, "Mountain");
+    rebase_ids(&mut state, 100_000);
+
+    let table = live.table(state);
+    let me = watched(&browser, &live.url(&table, 0)).await;
+    let theirs = watched(&other_browser, &live.url(&table, 1)).await;
+
+    // Start reveal -> turns over top card (Plains).
+    tap_on(&me, "[data-pile='library:0'] .img").await;
+    tap_on(&me, "#pop [data-lib='until']").await;
+    until(
+        &me,
+        "!!document.querySelector('#dlg [aria-label=\"Plains\"]')",
+    )
+    .await;
+    // Second browser sees Plains live BEFORE reveal ends!
+    until(
+        &theirs,
+        "!!document.querySelector('#windows .win[data-kind=\"reveal\"] [aria-label=\"Plains\"]')",
+    )
+    .await;
+
+    // Reveal another -> turns over Boros Charm (Instant).
+    tap_on(&me, "#dlg [data-more]").await;
+    until(
+        &me,
+        "!!document.querySelector('#dlg [aria-label=\"Boros Charm\"]')",
+    )
+    .await;
+    // Second browser sees BOTH cards live before reveal ends!
+    until(
+        &theirs,
+        "document.querySelectorAll('#windows .win[data-kind=\"reveal\"] .card').length === 2 && !!document.querySelector('#windows .win[data-kind=\"reveal\"] [aria-label=\"Boros Charm\"]')",
+    )
+    .await;
+    // Unrevealed Swamp deeper in library must NOT have leaked!
+    assert_no_leaks(&theirs, &[(secret_id, "Swamp")]).await;
+
+    // Reload the revealer's page -> reveal dialog is STILL there with both cards!
+    me.reload().await.unwrap();
+    until(
+        &me,
+        "document.querySelector('#dlg').open && document.querySelectorAll('#dlg .card').length === 2",
+    )
+    .await;
+
+    // "Play the last one" on Instant (Boros Charm) -> goes to the STACK!
+    tap_on(&me, "#dlg [data-keep='play']").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+    until(
+        &me,
+        "!!document.querySelector('#stack .sc[aria-label=\"Boros Charm\"]')",
+    )
+    .await;
+    // Second browser's reveal window closes automatically and sees Boros Charm on the stack.
+    until(
+        &theirs,
+        "!document.querySelector('#windows .win[data-kind=\"reveal\"]') && !!document.querySelector('#stack .sc[aria-label=\"Boros Charm\"]')",
+    )
+    .await;
+    assert_eq!(pile_count(&me, "library", 0).await, 3);
+    assert_no_leaks(&theirs, &[(secret_id, "Swamp")]).await;
+
+    // Reveal again -> top card is Sol Ring (Artifact, non-spell) -> "Play the last one" puts it on the battlefield!
+    tap_on(&me, "[data-pile='library:0'] .img").await;
+    tap_on(&me, "#pop [data-lib='until']").await;
+    until(
+        &me,
+        "!!document.querySelector('#dlg [aria-label=\"Sol Ring\"]')",
+    )
+    .await;
+    tap_on(&me, "#dlg [data-keep='play']").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+    until(
+        &me,
+        "!!document.querySelector('#me .tile[aria-label=\"Sol Ring\"]')",
+    )
+    .await;
+    until(
+        &theirs,
+        "!!document.querySelector('#opps .tile[aria-label=\"Sol Ring\"]')",
+    )
+    .await;
+}
+
+/// Digging through graveyard and exile to every destination, face-down privacy in exile,
+/// undo from browse, and opening another player's command zone.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn digging_through_graveyard_exile_and_other_command_zones_covers_every_destination() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let other_live = serve().await;
+    let other_browser = other_live.browser().await;
+
+    let mut state = players(2);
+    for name in [
+        "Arcane Signet",
+        "Sol Ring",
+        "Big Score",
+        "Mortify",
+        "Fumigate",
+    ] {
+        add(&mut state, 0, Graveyard, name);
+    }
+    for name in [
+        "Swamp",
+        "Plains",
+        "Mountain",
+        "Mirror Entity",
+        "Boros Charm",
+    ] {
+        add(&mut state, 0, Exile, name);
+    }
+    // A face-down card in seat 0's exile, known only to seat 0.
+    let secret_exile = add(&mut state, 0, Exile, "Deadly Dispute");
+    {
+        let o = state.objects.get_mut(&secret_exile).unwrap();
+        o.facts.insert("face_down".into(), fact(0));
+        o.looks = Default::default();
+        o.card_known = Known::Only([0].into());
+    }
+    add(&mut state, 0, Command, "Vihaan, Goldwaker");
+    add(&mut state, 1, Command, "Cloud, Ex-SOLDIER");
+    add(&mut state, 0, Battlefield, "Lotho, Corrupt Shirriff");
+    add(&mut state, 1, Battlefield, "Nomad Outpost");
+    rebase_ids(&mut state, 100_000);
+
+    let table = live.table(state);
+    let me = watched(&browser, &live.url(&table, 0)).await;
+    let theirs = watched(&other_browser, &live.url(&table, 1)).await;
+
+    // 1. Dig through graveyard to all 5 destinations: hand, battlefield, exile, lib top, lib bottom.
+    tap_on(&me, "[data-pile='graveyard:0'] .img").await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 5").await;
+    for (name, dest) in [
+        ("Arcane Signet", "hand"),
+        ("Sol Ring", "battlefield"),
+        ("Big Score", "exile"),
+        ("Mortify", "top"),
+        ("Fumigate", "bottom"),
+    ] {
+        tap_on(
+            &me,
+            &format!("#dlg .it:has([aria-label='{name}']) [data-take='{dest}']"),
+        )
+        .await;
+    }
+    until(&me, "document.querySelectorAll('#dlg .card').length === 0").await;
+    tap_on(&me, "#dlg [data-finish]").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+    settled(&me).await;
+
+    assert_eq!(pile_count(&me, "graveyard", 0).await, 0);
+    assert_eq!(pile_count(&me, "library", 0).await, 2);
+    until(
+        &me,
+        "!!document.querySelector('#hand [aria-label=\"Arcane Signet\"]')",
+    )
+    .await;
+    until(
+        &me,
+        "!!document.querySelector('#me .tile[aria-label=\"Sol Ring\"]')",
+    )
+    .await;
+    // Top of library is Mortify: drawing gets Mortify, leaving Fumigate on bottom.
+    press(&me, "d").await;
+    settled(&me).await;
+    until(
+        &me,
+        "!!document.querySelector('#hand [aria-label=\"Mortify\"]')",
+    )
+    .await;
+
+    // 2. Dig through exile to all 5 destinations: hand, battlefield, graveyard, lib top, lib bottom.
+    // Also verify Undo in exile returns Big Score to graveyard!
+    tap_on(&me, "[data-pile='exile:0'] .img").await;
+    // 5 original + 1 face-down + Big Score = 7 cards.
+    until(&me, "document.querySelectorAll('#dlg .card').length === 7").await;
+    // Owner sees their own face-down card's name.
+    assert_eq!(
+        count(&me, "#dlg .card[aria-label='Deadly Dispute']").await,
+        1
+    );
+    // Undo on Big Score puts it back in graveyard!
+    until(
+        &me,
+        "!document.querySelector('#dlg .it:has([aria-label=\"Big Score\"]) [data-undo-card]').disabled",
+    )
+    .await;
+    tap_on(
+        &me,
+        "#dlg .it:has([aria-label='Big Score']) [data-undo-card]",
+    )
+    .await;
+    until(&me, "document.querySelectorAll('#dlg .card').length === 6").await;
+    assert_eq!(pile_count(&me, "graveyard", 0).await, 1);
+
+    for (name, dest) in [
+        ("Swamp", "hand"),
+        ("Mirror Entity", "battlefield"),
+        ("Plains", "graveyard"),
+        ("Mountain", "top"),
+        ("Boros Charm", "bottom"),
+    ] {
+        tap_on(
+            &me,
+            &format!("#dlg .it:has([aria-label='{name}']) [data-take='{dest}']"),
+        )
+        .await;
+    }
+    until(&me, "document.querySelectorAll('#dlg .card').length === 1").await;
+    tap_on(&me, "#dlg [data-finish]").await;
+    until(&me, "!document.querySelector('#dlg').open").await;
+    settled(&me).await;
+
+    assert_eq!(pile_count(&me, "graveyard", 0).await, 2);
+    assert_eq!(pile_count(&me, "exile", 0).await, 1);
+    until(
+        &me,
+        "!!document.querySelector('#hand [aria-label=\"Swamp\"]')",
+    )
+    .await;
+    until(
+        &me,
+        "!!document.querySelector('#me .tile[aria-label=\"Mirror Entity\"]')",
+    )
+    .await;
+
+    // 3. Second browser opens seat 0's exile -> sees face-down card as a back (.b), ZERO leak!
+    tap_on(&theirs, "[data-pile='exile:0'] .img").await;
+    until(
+        &theirs,
+        "document.querySelectorAll('#dlg .card .b').length === 1",
+    )
+    .await;
+    tap_on(&theirs, "#dlg [data-finish]").await;
+    until(&theirs, "!document.querySelector('#dlg').open").await;
+    // In exile (an open zone), the object id is visible for the card back, but its card name,
+    // picture, and card id must never be sent or drawn.
+    let frames = eval(&theirs, "window.__frames.join('\\n')")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dom = eval(&theirs, "document.body.innerHTML")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!frames.contains("Deadly Dispute"), "{frames}");
+    assert!(!dom.contains("Deadly Dispute"), "{dom}");
+
+    // 4. Clicking another player's command zone opens it; clicking your own casts rather than
+    // opening the browser.
+    tap_on(&me, "[data-pile='command:0'] .img").await;
+    assert_eq!(
+        eval(&me, "document.querySelector('#dlg').open").await,
+        json!(false)
+    );
+    tap_on(&me, "[data-pile='command:1'] .img").await;
+    until(
+        &me,
+        "!!document.querySelector('#dlg [aria-label=\"Cloud, Ex-SOLDIER\"]')",
+    )
+    .await;
+    tap_on(&me, "#dlg [data-finish]").await;
+}
+
+/// Showing cards to one player or everyone at a 3-player table, reopening known cards after
+/// closing, and searching a library shown to you (taking a card and shuffling).
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn showing_opens_live_for_recipients_alone_and_lets_them_search_a_shown_library() {
+    let live = serve().await;
+    let b0 = live.browser().await;
+    let l1 = serve().await;
+    let b1 = l1.browser().await;
+    let l2 = serve().await;
+    let b2 = l2.browser().await;
+
+    let mut state = players(3);
+    let hand_a = add(&mut state, 0, Hand, "Boros Charm") + 100_000;
+    let hand_b = add(&mut state, 0, Hand, "Deadly Dispute") + 100_000;
+    let lib_a = add(&mut state, 0, Library, "Sol Ring") + 100_000;
+    let lib_b = add(&mut state, 0, Library, "Arcane Signet") + 100_000;
+    let lib_c = add(&mut state, 0, Library, "Swamp") + 100_000;
+    add(&mut state, 0, Battlefield, "Lotho, Corrupt Shirriff");
+    add(&mut state, 1, Battlefield, "Plains");
+    add(&mut state, 2, Battlefield, "Mountain");
+    rebase_ids(&mut state, 100_000);
+
+    let table = live.table(state);
+    let ann = watched(&b0, &live.url(&table, 0)).await;
+    let cloud = watched(&b1, &live.url(&table, 1)).await;
+    let sauron = watched(&b2, &live.url(&table, 2)).await;
+
+    // 1. Ann shows ONE card in hand (Boros Charm) to Cloud (seat 1) ONLY.
+    let charm = reach(&ann, "Boros Charm").await;
+    click_with(&ann, charm, 0).await;
+    tap_on(&ann, "#bar [data-do='show']").await;
+    tap_on(&ann, "#pop [data-show-cards='1']").await;
+    settled(&ann).await;
+
+    // Cloud's window opens live without reload; Sauron gets no window and ZERO leak!
+    until(
+        &cloud,
+        "!!document.querySelector('#windows .win[data-kind=\"cards\"] [aria-label=\"Boros Charm\"]')",
+    )
+    .await;
+    assert_eq!(count(&sauron, "#windows .win").await, 0);
+    assert_no_leaks(
+        &sauron,
+        &[
+            (hand_a, "Boros Charm"),
+            (hand_b, "Deadly Dispute"),
+            (lib_a, "Sol Ring"),
+            (lib_b, "Arcane Signet"),
+            (lib_c, "Swamp"),
+        ],
+    )
+    .await;
+    // Cloud was only shown Boros Charm, NOT Deadly Dispute!
+    assert_no_leaks(&cloud, &[(hand_b, "Deadly Dispute")]).await;
+
+    // Cloud closes their window; clicking Ann's hand reopens what Cloud still knows there.
+    tap_on(&cloud, "#windows .win [data-close-win]").await;
+    until(
+        &cloud,
+        "document.querySelectorAll('#windows .win').length === 0",
+    )
+    .await;
+    tap_on(&cloud, "[data-hand='0']").await;
+    until(
+        &cloud,
+        "!!document.querySelector('#windows .win[data-kind=\"hand\"] [aria-label=\"Boros Charm\"]')",
+    )
+    .await;
+    tap_on(&cloud, "#windows .win [data-close-win]").await;
+
+    // Sauron knows nothing in Ann's hand -> clicking Ann's hand gives the hint.
+    tap_on(&sauron, "[data-hand='0']").await;
+    until(
+        &sauron,
+        "document.querySelector('#toast.on')?.textContent === 'Only Ann can see those.'",
+    )
+    .await;
+
+    // 2. Ann shows her whole library to Cloud ONLY -> Cloud searches it, takes cards, and shuffles!
+    tap_on(&ann, "[data-pile='library:0'] .img").await;
+    tap_on(&ann, "#pop [data-show-lib='1']").await;
+    settled(&ann).await;
+    until(
+        &cloud,
+        "document.querySelectorAll('#windows .win[data-kind=\"library\"] .card').length === 3",
+    )
+    .await;
+    // Sauron still has NO window and ZERO leak of Ann's library!
+    assert_eq!(count(&sauron, "#windows .win").await, 0);
+    assert_no_leaks(
+        &sauron,
+        &[
+            (lib_a, "Sol Ring"),
+            (lib_b, "Arcane Signet"),
+            (lib_c, "Swamp"),
+        ],
+    )
+    .await;
+
+    // Cloud closes WITHOUT shuffling, then clicks Ann's library -> reopens the known cards!
+    tap_on(
+        &cloud,
+        "#windows .win[data-kind='library'] [data-close-win]",
+    )
+    .await;
+    until(
+        &cloud,
+        "document.querySelectorAll('#windows .win').length === 0",
+    )
+    .await;
+    tap_on(&cloud, "[data-pile='library:0'] .img").await;
+    until(
+        &cloud,
+        "document.querySelectorAll('#windows .win[data-kind=\"library\"] .card').length === 3",
+    )
+    .await;
+
+    // Cloud filters Ann's library, plays Sol Ring onto Cloud's board, sends Arcane Signet to Ann's
+    // graveyard, checks "Shuffle when I close this", and closes!
+    type_into(&cloud, "#windows .win .filter", "artifact").await;
+    until(
+        &cloud,
+        "document.querySelectorAll('#windows .win .card').length === 2",
+    )
+    .await;
+    tap_on(
+        &cloud,
+        "#windows .win .it:has([aria-label='Sol Ring']) [data-take='battlefield']",
+    )
+    .await;
+    tap_on(
+        &cloud,
+        "#windows .win .it:has([aria-label='Arcane Signet']) [data-take='graveyard']",
+    )
+    .await;
+    tap_on(&cloud, "#windows .win [data-shuf]").await;
+    tap_on(&cloud, "#windows .win [data-close-win]").await;
+    settled(&cloud).await;
+
+    // Sol Ring is on Cloud's board; Arcane Signet is in Ann's graveyard; Ann's library has 1 card.
+    until(
+        &cloud,
+        "!!document.querySelector('#me .tile[aria-label=\"Sol Ring\"]')",
+    )
+    .await;
+    until(
+        &ann,
+        "!!document.querySelector('#opps .tile[aria-label=\"Sol Ring\"]')",
+    )
+    .await;
+    until(
+        &ann,
+        "+document.querySelector('[data-pile=\"graveyard:0\"] b').textContent === 1 && +document.querySelector('[data-pile=\"library:0\"] b').textContent === 1",
+    )
+    .await;
+    // After shuffling, Cloud no longer knows Ann's remaining library card (Swamp).
+    tap_on(&cloud, "[data-pile='library:0'] .img").await;
+    until(
+        &cloud,
+        "document.querySelector('#toast.on')?.textContent === 'Only Ann can see those.'",
+    )
+    .await;
+    // Sauron NEVER saw Swamp!
+    assert_no_leaks(&sauron, &[(lib_c, "Swamp")]).await;
+
+    // 3. Ann shows her whole hand to Everyone -> opens live for BOTH Cloud and Sauron;
+    // closing Cloud's window leaves Sauron's open and lets Cloud keep playing!
+    let dispute = reach(&ann, "Deadly Dispute").await;
+    click_with(&ann, dispute, 0).await;
+    tap_on(&ann, "#bar [data-do='show']").await;
+    tap_on(&ann, "#pop [data-show-hand='all']").await;
+    settled(&ann).await;
+    for viewer in [&cloud, &sauron] {
+        until(
+            viewer,
+            "document.querySelectorAll('#windows .win[data-kind=\"hand\"] .card').length === 2",
+        )
+        .await;
+    }
+    tap_on(&cloud, "#windows .win[data-kind='hand'] [data-close-win]").await;
+    until(
+        &cloud,
+        "document.querySelectorAll('#windows .win').length === 0",
+    )
+    .await;
+    // Sauron's window is still open!
+    assert_eq!(
+        count(&sauron, "#windows .win[data-kind='hand'] .card").await,
+        2
+    );
+    // Sauron can still tap a card on the table while the shown window is open!
+    click_with(&sauron, centre(&sauron, &card("Mountain")).await, SHIFT).await;
+    settled(&sauron).await;
+    until(
+        &sauron,
+        "!!document.querySelector('#me .tile.tapped[aria-label=\"Mountain\"]')",
+    )
+    .await;
 }

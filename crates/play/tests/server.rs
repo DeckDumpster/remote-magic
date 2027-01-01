@@ -966,6 +966,33 @@ async fn clashes_quick_actions_play_then_tap_bad_message_and_undo_info() {
 }
 
 #[tokio::test]
+async fn the_table_and_secret_are_judged_before_the_handshake() {
+    let dir = tempfile::tempdir().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().into(),
+        seed: Some(1),
+        ..Config::default()
+    })
+    .await;
+    let started = live.server.create_started(make_game(2)).unwrap();
+    let base = format!("http://{}", live.addr);
+    let table = format!("/api/tables/{}/ws", started.join_id);
+    // A plain GET, with no upgrade headers.
+    for (path, expected) in [
+        ("/api/tables/none/ws".to_string(), 404),
+        (table.clone(), 401),
+        (format!("{table}?secret=wrong-secret"), 401),
+    ] {
+        let base = base.clone();
+        let (status, _) = tokio::task::spawn_blocking(move || get_via_http(&base, &path))
+            .await
+            .unwrap();
+        assert_eq!(status, expected);
+    }
+    live.stop();
+}
+
+#[tokio::test]
 async fn reconnect_receives_whole_view_and_whole_log_with_undoes() {
     let dir = TempDir::new().unwrap();
     let (live, _) = LiveServer::start(Config {
@@ -1956,6 +1983,8 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
     );
     step!(3, Action::Reveal);
     step!(3, Action::Reveal);
+    step!(3, Action::Stop(Last::Stack));
+    step!(3, Action::Reveal);
     step!(3, Action::Stop(Last::Hand));
     step!(
         0,
@@ -1964,6 +1993,21 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
             to: Some(2)
         })
     );
+    // Only seat 2's latest frame carries `shown`; seats 0, 1 and 3 do not.
+    assert!(
+        clients[2].raw_frames.last().unwrap().contains("\"shown\":"),
+        "recipient must receive shown"
+    );
+    for other in [0, 1, 3] {
+        assert!(
+            !clients[other]
+                .raw_frames
+                .last()
+                .unwrap()
+                .contains("\"shown\":"),
+            "seat {other} must not receive shown"
+        );
+    }
     step!(0, move_cards(&[hands[0][0]], 0, Library, Place::Top));
     step!(1, Action::Shuffle(1));
     step!(

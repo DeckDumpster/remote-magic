@@ -7,7 +7,6 @@ mod room;
 mod seed;
 mod server;
 pub mod store;
-mod ws;
 
 pub use server::{
     Config, Server, StartedTable, StartupReport, default_addr, parse_listen_addr, validate_loopback,
