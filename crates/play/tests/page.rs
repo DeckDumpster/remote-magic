@@ -4308,8 +4308,7 @@ async fn a_deck_outlasts_signing_in_and_no_request_holds_its_list() {
     let dir = TempDir::new().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let provider =
-        FakeProvider::start_with_redirect(&format!("http://{addr}/auth/callback")).await;
+    let provider = FakeProvider::start_with_redirect(&format!("http://{addr}/auth/callback")).await;
     let (server, _) = Server::open(Config {
         dir: dir.path().join("games"),
         sign_in: Some(SignIn::discover(provider.config()).await.unwrap()),
@@ -4341,7 +4340,10 @@ async fn a_deck_outlasts_signing_in_and_no_request_holds_its_list() {
     let away = "(location.pathname === '/authorize' || location.protocol === 'chrome-error:') && document.readyState === 'complete'";
     until(&page, away).await;
     let requests: Vec<Value> = sent.lock().unwrap().clone();
-    let urls: Vec<&str> = requests.iter().map(|r| r["url"].as_str().unwrap()).collect();
+    let urls: Vec<&str> = requests
+        .iter()
+        .map(|r| r["url"].as_str().unwrap())
+        .collect();
     for path in ["/deck", "/page/open/deck.js", "/page/open/decks.js"] {
         let url = format!("http://{addr}{path}");
         assert!(urls.contains(&url.as_str()), "{urls:?}");
