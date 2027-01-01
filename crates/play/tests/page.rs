@@ -3609,6 +3609,7 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
     for _ in 0..2 {
         add(&mut state, 0, Battlefield, GOBLIN);
     }
+    add(&mut state, 1, Battlefield, "Sol Ring");
     let (mine, theirs) = pair(&live, &browser, state, 1).await;
     let goblin = on(0, "Goblin");
     until(&theirs, &there(&goblin)).await;
