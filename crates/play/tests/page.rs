@@ -16,7 +16,7 @@ use chromiumoxide::layout::Point;
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
 use play::{Config, Server, StartedTable, parse_listen_addr};
-use record::ZoneKind::{Battlefield, Command, Exile, Graveyard};
+use record::ZoneKind::{Battlefield, Command, Exile, Graveyard, Library};
 use record::{Known, Link, Seat, State, Target};
 use serde_json::{Value, json};
 use support::{add, attach, dealt, fact, players};
@@ -1053,7 +1053,20 @@ async fn each_card_of_a_spread_pile_is_handled_by_itself() {
     click_with(&page, fanned(&page, 1).await, META).await;
     let two = sorted("#me .tile.sel").await;
     let from = fanned(&page, 1).await;
+    let dbg = format!(
+        "(() => {{ const e = document.elementFromPoint({}, {}); return [e?.outerHTML.slice(0, 200), document.elementFromPoint({}, {})?.outerHTML.slice(0, 200), [...document.querySelectorAll('#me .tile[aria-label=Plains]')].map((t) => t.className + ' ' + t.dataset.ids + ' ' + t.style.left + ' ' + t.style.top)]; }})()",
+        from.x,
+        from.y,
+        from.x + 52.0,
+        from.y - 70.0
+    );
+    eprintln!("DBG {two:?} {}", eval(&page, &dbg).await);
     drag(&page, from, by(from, 52.0, -70.0), 0).await;
+    eprintln!(
+        "DBG after {} {}",
+        eval(&page, &dbg).await,
+        eval(&page, &shown("#toast")).await
+    );
     settled(&page).await;
     let plains = ids(&page, &card("Plains")).await;
     assert_eq!(plains.len(), 2, "two dragged off land as their own pile");
@@ -1211,7 +1224,11 @@ async fn a_move_shows_at_once_and_goes_back_if_refused() {
 async fn cards_are_picked_with_a_box_drawn_and_dragged_between_zones() {
     let live = serve().await;
     let browser = live.browser().await;
-    let table = live.table(dealt(2, false));
+    let mut state = dealt(2, false);
+    for _ in 0..10 {
+        add(&mut state, 0, Library, "Swamp");
+    }
+    let table = live.table(state);
     let page = slow(&browser, &live.url(&table, 0)).await;
     let held = async || count(&page, "#hand .hc").await;
     let grave = async || {
