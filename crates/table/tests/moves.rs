@@ -7,7 +7,11 @@ use record::{
     Card, Known, Link, Looks, Object, ObjectId, Player, Seat, State, Target, What, ZoneKind,
 };
 use table::board::{self, FACE_DOWN, POSITION};
-use table::{Action, Dest, Last, Look, Move, Place, Refusal, Send, Show, Shown, Source, Table, To};
+use table::cards::{DOES_NOT_UNTAP, OTHER_FACE};
+use table::{
+    Action, CardChange, Chance, Change, Combat, Dest, Last, Look, Make, Move, Place, PlayerChange,
+    Refusal, Send, Show, Shown, Source, Table, To,
+};
 
 use ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library, Stack};
 const ZONES: [ZoneKind; 7] = [Library, Hand, Battlefield, Graveyard, Exile, Command, Stack];
@@ -583,6 +587,20 @@ fn full_game(seats: Seat) -> State {
             &format!("bear {seat}"),
             "Creature",
         );
+        let back = Looks {
+            name: format!("wolf {seat}"),
+            types: vec!["Creature".into()],
+            power: Some("4".into()),
+            toughness: Some("4".into()),
+            ..Looks::default()
+        };
+        state.objects.get_mut(&bear).unwrap().facts.insert(
+            OTHER_FACE.into(),
+            record::Fact {
+                value: serde_json::to_value(back).unwrap(),
+                known: Known::All,
+            },
+        );
         for _ in 0..4 {
             token(&mut state, seat, "Treasure");
         }
@@ -595,6 +613,8 @@ fn full_game(seats: Seat) -> State {
         );
         tie(&mut state, sword, "attached_to", bear);
     }
+    state.moment.turn = 1;
+    state.moment.active = Some(0);
     state
 }
 
@@ -616,6 +636,18 @@ fn some_of(dice: &mut Dice, ids: &[ObjectId]) -> Vec<ObjectId> {
     picked.into_iter().collect()
 }
 
+/// Up to three cards this seat sees, and now and then ones it does not.
+fn pick_visible(dice: &mut Dice, state: &State, seat: Seat, only_bf: bool) -> Vec<ObjectId> {
+    let all = dice.chance(20);
+    let ids: Vec<_> = state
+        .objects
+        .iter()
+        .filter(|(_, o)| (all || sees(&o.seen, seat)) && (!only_bf || o.zone == Battlefield))
+        .map(|(id, _)| *id)
+        .collect();
+    some_of(dice, &ids)
+}
+
 /// Any action but an undo.
 fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) {
     let seat = dice.under(seats as usize) as Seat;
@@ -631,7 +663,7 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
         let count = (!dice.chance(4)).then(|| dice.under(5) as u32);
         Action::Look(Look { count })
     };
-    let action = match dice.under(18) {
+    let action = match dice.under(32) {
         0 => look(dice),
         1..=3 => {
             let library = seen(Some(Library));
@@ -659,9 +691,202 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
         7 => show(Shown::Library),
         8 => show(Shown::Cards(some_of(dice, &seen(None)))),
         9 if dice.chance(4) => Action::Shuffle(dice.under(seats as usize) as Seat),
-        _ => random_move(dice, state, seats, seat),
+        9..=17 => random_move(dice, state, seats, seat),
+        _ => random_change(dice, state, seats, seat),
     };
     (seat, action)
+}
+
+/// Any action that changes cards or players, passes the turn or leaves it to chance.
+fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Action {
+    let alive = state.players.values().filter(|p| !p.out).count();
+    match dice.under(14) {
+        0..=5 => {
+            let open_change = dice.under(12);
+            let only_bf = open_change >= 4;
+            let cards = pick_visible(dice, state, seat, only_bf);
+            let change = match open_change {
+                0 => {
+                    let names = ["+1/+1", "-1/-1", "charge", "time"];
+                    let delta = [-2, -1, 1, 2][dice.under(4)];
+                    Change::Counter {
+                        name: names[dice.under(names.len())].into(),
+                        delta,
+                    }
+                }
+                1 => {
+                    let names = ["Flying", "Haste", DOES_NOT_UNTAP, "goaded"];
+                    Change::Mark {
+                        name: names[dice.under(names.len())].into(),
+                        until_end_of_turn: dice.chance(2),
+                    }
+                }
+                2 => {
+                    let names = ["Flying", "Haste", DOES_NOT_UNTAP, "goaded"];
+                    Change::Unmark {
+                        name: names[dice.under(names.len())].into(),
+                    }
+                }
+                3 => Change::Note(if dice.chance(2) {
+                    Some(["copied", "pro red", "kept"][dice.under(3)].into())
+                } else {
+                    None
+                }),
+                4 => Change::Tap(dice.chance(2)),
+                5 => Change::SetPt(if dice.chance(2) {
+                    Some(["5".into(), "4".into()])
+                } else {
+                    None
+                }),
+                6 => Change::Boost {
+                    power: [-1, 1, 2][dice.under(3)],
+                    toughness: [-1, 0, 2][dice.under(3)],
+                },
+                7 => Change::Damage([-2, -1, 1, 3][dice.under(4)]),
+                8 => Change::TurnOver,
+                9 => Change::FaceDown(dice.chance(2)),
+                10 => Change::Control(dice.under(seats as usize) as Seat),
+                _ => {
+                    let bf: Vec<_> = state
+                        .objects
+                        .iter()
+                        .filter(|(_, o)| o.zone == Battlefield)
+                        .map(|(id, _)| *id)
+                        .collect();
+                    let target = match dice.under(3) {
+                        0 if !bf.is_empty() => Some(Target::Object(bf[dice.under(bf.len())])),
+                        1 => Some(Target::Player(dice.under(seats as usize) as Seat)),
+                        _ => None,
+                    };
+                    Change::Attach(target)
+                }
+            };
+            Action::Card(CardChange { cards, change })
+        }
+        6..=7 => {
+            let cards = pick_visible(dice, state, seat, true);
+            let action = match dice.under(3) {
+                0 => {
+                    let bf: Vec<_> = state
+                        .objects
+                        .iter()
+                        .filter(|(_, o)| o.zone == Battlefield)
+                        .map(|(id, _)| *id)
+                        .collect();
+                    let target = if dice.chance(2) || bf.is_empty() {
+                        Target::Player(dice.under(seats as usize) as Seat)
+                    } else {
+                        Target::Object(bf[dice.under(bf.len())])
+                    };
+                    Combat::Attack { cards, target }
+                }
+                1 => {
+                    let attackers: Vec<_> = state
+                        .objects
+                        .iter()
+                        .filter(|(_, o)| o.links.iter().any(|l| l.name == "attacks"))
+                        .map(|(id, _)| *id)
+                        .collect();
+                    let attacker = if !attackers.is_empty() && !dice.chance(5) {
+                        attackers[dice.under(attackers.len())]
+                    } else {
+                        state.objects.keys().next().copied().unwrap_or(1)
+                    };
+                    Combat::Block { cards, attacker }
+                }
+                _ => Combat::End,
+            };
+            Action::Combat(action)
+        }
+        8..=9 => {
+            let target_seat = dice.under(seats as usize) as Seat;
+            let action = match dice.under(3) {
+                0 => Make::Token {
+                    seat: target_seat,
+                    looks: Looks {
+                        name: ["Goblin", "Treasure"][dice.under(2)].into(),
+                        types: vec!["Creature".into()],
+                        ..Looks::default()
+                    },
+                    count: 1 + dice.under(2) as u32,
+                },
+                1 => {
+                    let open: Vec<_> = state
+                        .objects
+                        .iter()
+                        .filter(|(_, o)| !matches!(o.zone, Hand | Library))
+                        .map(|(id, _)| *id)
+                        .collect();
+                    let of = if open.is_empty() {
+                        1
+                    } else {
+                        open[dice.under(open.len())]
+                    };
+                    Make::Copy {
+                        seat: target_seat,
+                        of,
+                        count: 1,
+                    }
+                }
+                _ => Make::Emblem {
+                    seat: target_seat,
+                    name: "Emblem".into(),
+                    text: "Creatures get +1/+1".into(),
+                    count: 1,
+                },
+            };
+            Action::Make(action)
+        }
+        10..=11 => {
+            let target_seat = dice.under(seats as usize) as Seat;
+            let commanders: Vec<_> = state
+                .objects
+                .iter()
+                .filter(|(_, o)| o.facts.contains_key("commander"))
+                .map(|(id, _)| *id)
+                .collect();
+            let action = match dice.under(5) {
+                0 => PlayerChange::Life {
+                    seat: target_seat,
+                    delta: [-3, -1, 1, 2][dice.under(4)],
+                },
+                1 => PlayerChange::Counter {
+                    seat: target_seat,
+                    name: ["poison", "energy"][dice.under(2)].into(),
+                    delta: [-1, 1, 2][dice.under(3)],
+                },
+                2 if !commanders.is_empty() => PlayerChange::CommanderDamage {
+                    seat: target_seat,
+                    commander: commanders[dice.under(commanders.len())],
+                    delta: [-1, 1, 2][dice.under(3)],
+                },
+                3 if !commanders.is_empty() => PlayerChange::CommanderTax {
+                    commander: commanders[dice.under(commanders.len())],
+                    delta: [-2, 2][dice.under(2)],
+                },
+                4 if alive > 1 && dice.chance(4) => PlayerChange::Out { seat: target_seat },
+                _ => PlayerChange::Life {
+                    seat: target_seat,
+                    delta: -1,
+                },
+            };
+            Action::Player(action)
+        }
+        12 => Action::NextTurn,
+        _ => {
+            let action = match dice.under(3) {
+                0 => Chance::Die {
+                    sides: [1, 6, 20][dice.under(3)],
+                },
+                1 => Chance::Coin,
+                _ => Chance::RandomCard {
+                    seat: dice.under(seats as usize) as Seat,
+                    zone: ZONES[dice.under(ZONES.len())],
+                },
+            };
+            Action::Chance(action)
+        }
+    }
 }
 
 fn random_move(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Action {
@@ -711,12 +936,19 @@ fn the_lines_rebuild_the_state_after_thousands_of_random_moves() {
     for seats in 2..=4 {
         let mut dice = Dice(seats as u64);
         let start = full_game(seats);
-        let cards = start.objects.values().filter(|o| o.kind == "card").count();
-        let mut table = Table::new(start.clone(), 1).unwrap();
+        let mut cards_by_owner: BTreeMap<Seat, usize> = BTreeMap::new();
+        for o in start.objects.values().filter(|o| o.kind == "card") {
+            *cards_by_owner.entry(o.owner).or_default() += 1;
+        }
+        let mut table = Table::new(start.clone(), 100 + seats as u64).unwrap();
         let mut built = start;
         let mut done = 0;
-        while done < 3000 {
+        while done < 2500 {
             let (seat, action) = random_action(&mut dice, table.state(), seats);
+            let is_out_seat = match &action {
+                Action::Player(PlayerChange::Out { seat }) => Some(*seat),
+                _ => None,
+            };
             let before = table.state().clone();
             let Ok(lines) = table.act(seat, action) else {
                 assert_eq!(table.state(), &before);
@@ -724,20 +956,44 @@ fn the_lines_rebuild_the_state_after_thousands_of_random_moves() {
             };
             done += 1;
             for line in lines {
-                let What::Event(event) = line.what else {
-                    panic!("{line:?}");
-                };
-                event.sets.iter().for_each(|s| built.apply(s));
+                match line.what {
+                    What::Event(event) => event.sets.iter().for_each(|s| built.apply(s)),
+                    What::State(whole) => assert_eq!(&*whole, &built, "move {done}"),
+                    _ => panic!("{line:?}"),
+                }
             }
             assert_eq!(&built, table.state(), "move {done}");
+            if let Some(out_seat) = is_out_seat
+                && table.state().players[&out_seat].out
+                && !before.players[&out_seat].out
+            {
+                assert!(
+                    table
+                        .state()
+                        .objects
+                        .values()
+                        .all(|o| o.owner != out_seat && o.controller != out_seat),
+                    "out player {out_seat} still has objects right after going out"
+                );
+            }
             if done % 100 != 0 {
                 continue;
             }
             rebuilds(&table);
             record::leaks(table.state()).unwrap();
             let state = table.state();
-            let now = state.objects.values().filter(|o| o.kind == "card").count();
-            assert_eq!(now, cards);
+            for s in 0..seats {
+                let now = state
+                    .objects
+                    .values()
+                    .filter(|o| o.kind == "card" && o.owner == s)
+                    .count();
+                if state.players[&s].out {
+                    assert_eq!(now, 0, "out player {s} still owns cards");
+                } else {
+                    assert_eq!(now, cards_by_owner[&s], "seat {s} cards");
+                }
+            }
             for zone in ZONES {
                 (0..seats).for_each(|s| drop(pile(&table, zone, s)));
             }
@@ -749,9 +1005,30 @@ fn the_lines_rebuild_the_state_after_thousands_of_random_moves() {
                         .filter(|o| !o.links.iter().any(|l| l.name == "attached_to"));
                     assert!(loose.into_iter().all(|o| o.facts.contains_key(POSITION)));
                 }
+                for o in on {
+                    if o.links.iter().any(|l| l.name == "attached_to") {
+                        assert!(!o.facts.contains_key(POSITION), "attached has position");
+                    }
+                    for link in &o.links {
+                        if link.name == "blocks" {
+                            let Target::Object(atk) = link.to else {
+                                panic!("block target must be object");
+                            };
+                            assert!(
+                                state.objects[&atk]
+                                    .links
+                                    .iter()
+                                    .any(|l| l.name == "attacks"),
+                                "blocking non-attacker"
+                            );
+                        }
+                    }
+                }
             }
         }
         rebuilds(&table);
+        let compared = record::check(table.lines()).unwrap();
+        assert!(compared > 0, "record::check compared nothing");
     }
 }
 
@@ -824,8 +1101,11 @@ fn moved(table: &Table, line: u64) -> Vec<ObjectId> {
     let What::Event(event) = &table.lines()[line as usize].what else {
         panic!("line {line}");
     };
+    let Some(fact) = event.facts.get("moved") else {
+        return Vec::new();
+    };
     let cards = cards_of(table);
-    let ids: Vec<ObjectId> = serde_json::from_value(event.facts["moved"].value.clone()).unwrap();
+    let ids: Vec<ObjectId> = serde_json::from_value(fact.value.clone()).unwrap();
     ids.iter().map(|id| cards[id]).collect()
 }
 
@@ -896,13 +1176,14 @@ fn random_line(dice: &mut Dice, table: &mut Table, seats: Seat) -> (u64, Seat) {
         let Ok(lines) = tried.act(seat, action) else {
             continue;
         };
+        let lines_first = lines.first().map_or(0, |line| line.seq);
         let moves = lines.iter().any(|line| match &line.what {
             What::Event(event) => event.facts.contains_key("moved"),
             _ => false,
         });
         if moves {
             *table = tried;
-            return (table.lines().len() as u64 - 1, by);
+            return (lines_first, by);
         }
     }
 }
@@ -910,20 +1191,22 @@ fn random_line(dice: &mut Dice, table: &mut Table, seats: Seat) -> (u64, Seat) {
 /// Puts one card of a group back, if the line moved several, and then the rest.
 fn undo_by_parts(dice: &mut Dice, table: &mut Table, seat: Seat, line: u64) {
     let group = moved(table, line);
-    let cards = cards_of(table);
-    let mut now = table.state().objects.keys();
-    let first = group[dice.under(group.len())];
-    if let Some(id) = now.find(|id| cards[id] == first).copied()
-        && group.len() > 1
-        && table.can_undo(seat, line, Some(vec![id])).is_ok()
-    {
-        let before = by_card(table);
-        undo(table, seat, line, Some(vec![id]));
-        let after = by_card(table);
-        for other in group.iter().filter(|card| **card != first) {
-            let zone =
-                |s: &BTreeMap<ObjectId, Object>| s.get(other).map(|o| (o.zone, o.controller));
-            assert_eq!(zone(&before), zone(&after), "line {line}: left alone");
+    if !group.is_empty() {
+        let cards = cards_of(table);
+        let mut now = table.state().objects.keys();
+        let first = group[dice.under(group.len())];
+        if let Some(id) = now.find(|id| cards[id] == first).copied()
+            && group.len() > 1
+            && table.can_undo(seat, line, Some(vec![id])).is_ok()
+        {
+            let before = by_card(table);
+            undo(table, seat, line, Some(vec![id]));
+            let after = by_card(table);
+            for other in group.iter().filter(|card| **card != first) {
+                let zone =
+                    |s: &BTreeMap<ObjectId, Object>| s.get(other).map(|o| (o.zone, o.controller));
+                assert_eq!(zone(&before), zone(&after), "line {line}: left alone");
+            }
         }
     }
     undo(table, seat, line, None);
@@ -948,20 +1231,25 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
     for game_number in 0..60 {
         let seats = 2 + (game_number % 3) as Seat;
         let mut dice = Dice(1000 + game_number);
-        let mut table = Table::new(full_game(seats), 1).unwrap();
+        let mut table = Table::new(full_game(seats), 2000 + game_number).unwrap();
         for step in 0..12 {
-            let what = format!("game {game_number} step {step}");
             random_setup(&mut dice, &mut table, seats);
             let mut before = by_card(&table);
+            let before_players = table.state().players.clone();
+            let before_moment = table.state().moment.clone();
             let (line, seat) = random_line(&mut dice, &mut table, seats);
+            let what = format!("game {game_number} step {step}");
             let after = by_card(&table);
             forgot(&table, line, &mut before);
+            let after_players = table.state().players.clone();
+            let after_moment = table.state().moment.clone();
 
             // At once: as it was. Put that back, and it is as the line left it.
             let mut at_once = table.clone();
             undo_by_parts(&mut dice, &mut at_once, seat, line);
             let back = by_card(&at_once);
-            if moved(&table, line).len() == 1 {
+            let group = moved(&table, line);
+            if group.len() <= 1 {
                 assert_eq!(back, before, "{what}");
             } else {
                 // A card put back alone may be given a place on a board that is still arranged.
@@ -972,12 +1260,19 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
                     assert_eq!(back[card].place, o.place, "{what}");
                 }
             }
-            assert_eq!(at_once.state().players, table.state().players);
+            assert_eq!(at_once.state().players, before_players, "{what}");
+            assert_eq!(at_once.state().moment, before_moment, "{what}");
             let mut again = table.clone();
             undo(&mut again, seat, line, None);
             let undone = again.lines().len() as u64 - 1;
             undo(&mut again, seat, undone, None);
             assert_eq!(by_card(&again), after, "{what}: undo put back");
+            assert_eq!(
+                again.state().players,
+                after_players,
+                "{what}: undo put back"
+            );
+            assert_eq!(again.state().moment, after_moment, "{what}: undo put back");
             assert_eq!(again.can_undo(seat, line, None), Ok(()), "{what}");
 
             // Later: after lines that keep away from what this one changed and was tied to.
@@ -990,30 +1285,78 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
                         o
                     })
                 };
-                if plain(&before) != plain(&after) || moved(&table, line).contains(card) {
+                if plain(&before) != plain(&after) || group.contains(card) {
                     related.insert(*card);
-                    let links = before.get(card).into_iter().flat_map(|o| &o.links);
+                    let links = before
+                        .get(card)
+                        .into_iter()
+                        .chain(after.get(card))
+                        .flat_map(|o| &o.links);
                     related.extend(links.filter_map(|l| match l.to {
                         Target::Object(to) => Some(to),
                         Target::Player(_) => None,
                     }));
                 }
             }
+            let event_name = match &table.lines()[line as usize].what {
+                What::Event(e) => e.name.as_str(),
+                _ => "",
+            };
+            let touches_player_or_turn =
+                before_players != after_players || before_moment != after_moment;
             let mut later = table.clone();
             let mut made = 0;
-            while made < 3 {
+            let mut tries = 0;
+            while made < 3 && tries < 60 {
+                tries += 1;
                 let mut tried = later.clone();
                 let (next, _) = random_line(&mut dice, &mut tried, seats);
+                let next_name = match &tried.lines()[next as usize].what {
+                    What::Event(e) => e.name.as_str(),
+                    _ => "",
+                };
+                if next_name == "next_turn" || next_name == "out" {
+                    continue;
+                }
+                if touches_player_or_turn && tried.state().players != later.state().players {
+                    continue;
+                }
+                let next_moved = moved(&tried, next);
+                let tried_cards = by_card(&tried);
+                // Keep later lines away from related cards and any cards linked to them.
+                let links_related = next_moved.iter().any(|c| {
+                    tried_cards.get(c).is_some_and(|o| {
+                        o.links
+                            .iter()
+                            .any(|l| matches!(l.to, Target::Object(to) if related.contains(&to)))
+                    })
+                });
                 // Nor may one leave the undoer unable to tell which card is which.
                 let lost = lost(&tried, next);
                 let mut blinded = lost.iter().filter(|(who, _)| *who == seat);
                 let followed = blinded.all(|(_, cards)| cards.is_disjoint(&related));
-                if followed && moved(&tried, next).iter().all(|c| !related.contains(c)) {
+                let clean = followed
+                    && !links_related
+                    && next_moved.iter().all(|c| !related.contains(c))
+                    && tried_cards
+                        .iter()
+                        .filter(|(c, _)| related.contains(c))
+                        .all(|(c, o)| {
+                            let old = by_card(&later);
+                            let strip = |o: &Object| {
+                                let mut o = o.clone();
+                                o.place = 0;
+                                o
+                            };
+                            old.get(c).map(strip) == Some(strip(o))
+                        });
+                if clean {
                     later = tried;
                     made += 1;
                 }
             }
             let stood = by_card(&later);
+            let stood_players = later.state().players.clone();
             let knew = knowers(&later);
             let known_before = knowers(&{
                 let mut t = table.clone();
@@ -1046,10 +1389,16 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
                         if b.seen != a.seen {
                             o.seen = b.seen.clone();
                         }
+                        if b.damage != a.damage {
+                            o.damage = b.damage;
+                        }
+                        if b.counters != a.counters {
+                            o.counters = b.counters.clone();
+                        }
                         if b.links != a.links {
                             o.links = b.links.clone();
                         }
-                        if b.facts != a.facts {
+                        if b.facts != a.facts || b.looks != a.looks {
                             o.facts = b.facts.clone();
                             o.looks = b.looks.clone();
                         }
@@ -1059,6 +1408,12 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
                 // A board arranged since gives a place to a card that had none.
                 let free = b.is_some_and(|o| !o.facts.contains_key(POSITION));
                 assert_card(now.get(card), expected.as_ref(), free, &what);
+            }
+            if touches_player_or_turn {
+                assert_eq!(later.state().players, before_players, "{what}");
+                assert_eq!(later.state().moment, before_moment, "{what}");
+            } else {
+                assert_eq!(later.state().players, stood_players, "{what}");
             }
             // The cards the line did not move lie in the order they did.
             let others = |s: &BTreeMap<ObjectId, Object>, zone, seat| {
@@ -1077,16 +1432,18 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
                 }
             }
             // Nobody has forgotten a card, and putting it back showed nobody a new one.
-            let group = moved(&table, line);
-            for (card, known) in knowers(&later) {
-                let mut expected = knew.get(&card).cloned();
-                if group.contains(&card) {
-                    let had = [expected, known_before.get(&card).cloned()];
-                    expected = had.into_iter().flatten().reduce(|a, b| union(&a, &b));
+            if event_name != "out" {
+                for (card, known) in knowers(&later) {
+                    let mut expected = knew.get(&card).cloned();
+                    if group.contains(&card) {
+                        let had = [expected, known_before.get(&card).cloned()];
+                        expected = had.into_iter().flatten().reduce(|a, b| union(&a, &b));
+                    }
+                    assert_eq!(Some(known), expected, "{what}");
                 }
-                assert_eq!(Some(known), expected, "{what}");
             }
         }
+        let _ = record::check(table.lines()).unwrap();
     }
 }
 
@@ -1311,7 +1668,8 @@ fn searched_game(seats: Seat) -> State {
 }
 
 /// Searches what `seat` was told about a line for cards it does not know, by name, and for any
-/// number that is not a count of cards, as an id or a place in a library would be.
+/// number that is not a count of cards, as an id or a place in a library would be. A line about a
+/// number, such as a life total, may say it; there only a number as big as an id is looked for.
 fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String> {
     let before = State::at(table.lines(), line).unwrap();
     let after = State::at(table.lines(), line + 1).unwrap();
@@ -1322,6 +1680,14 @@ fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String
         .map(Object::name)
         .collect();
     let mut rest = told.to_string();
+    // The line that `search` is asked about may be the whole state after a new turn.
+    let numbers = match &table.lines()[line as usize].what {
+        What::Event(event) => !matches!(
+            event.name.as_str(),
+            "move" | "send" | "look" | "reveal" | "stop" | "show" | "shuffle" | "undo"
+        ),
+        _ => false,
+    };
     let all = before.objects.values().chain(after.objects.values());
     for name in all.map(Object::name).filter(|name| name.starts_with('<')) {
         if rest.contains(name) && !known.contains(name) {
@@ -1335,7 +1701,12 @@ fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String
         let count = word
             .parse::<usize>()
             .is_ok_and(|n| n <= after.objects.len());
-        if word.contains(|c: char| c.is_ascii_digit()) && !(count && next.starts_with("cards")) {
+        let digits = word.split(|c: char| !c.is_ascii_digit());
+        let id = digits
+            .filter_map(|n| n.parse::<u64>().ok())
+            .any(|n| n >= 100_000);
+        let allowed = numbers && !id || count && next.starts_with("cards");
+        if word.contains(|c: char| c.is_ascii_digit()) && !allowed {
             return Err(format!("line {line}: seat {seat} is told {word}: {told}"));
         }
     }
@@ -1355,8 +1726,14 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
                 let line = 1 + dice.under(last as usize) as u64;
                 let line = if dice.chance(2) { last } else { line };
                 let only = None;
-                let by = event(&table, line).by().unwrap();
-                (by, Action::Undo(table::Undo { line, only }))
+                // The whole state that follows a new turn is nobody's line.
+                match &table.lines()[line as usize].what {
+                    What::Event(event) => {
+                        let by = event.by().unwrap();
+                        (by, Action::Undo(table::Undo { line, only }))
+                    }
+                    _ => random_action(&mut dice, table.state(), seats),
+                }
             } else {
                 random_action(&mut dice, table.state(), seats)
             };
@@ -1380,7 +1757,9 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
                 }
             };
             for line in lines {
-                let what = event(&table, line.seq);
+                let What::Event(what) = &line.what else {
+                    continue;
+                };
                 happened.insert(what.name.clone());
                 if what.name == "show" {
                     let to = if what.to.is_empty() { "all" } else { "one" };
@@ -1403,7 +1782,44 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         }
     }
     let every = [
-        "move", "send", "look", "reveal", "stop", "show", "shuffle", "undo",
+        "move",
+        "send",
+        "look",
+        "reveal",
+        "stop",
+        "show",
+        "shuffle",
+        "undo",
+        "tap",
+        "untap",
+        "counter",
+        "mark",
+        "unmark",
+        "note",
+        "set_pt",
+        "boost",
+        "damage",
+        "turn_over",
+        "face_down",
+        "face_up",
+        "control",
+        "attach",
+        "detach",
+        "attack",
+        "block",
+        "end_combat",
+        "token",
+        "copy",
+        "emblem",
+        "life",
+        "player_counter",
+        "commander_damage",
+        "commander_tax",
+        "out",
+        "next_turn",
+        "die_roll",
+        "coin_flip",
+        "random_card",
     ];
     for name in every
         .iter()

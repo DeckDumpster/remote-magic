@@ -69,6 +69,7 @@ pub(crate) fn pile(state: &State, a: ObjectId, b: ObjectId) -> bool {
         (kind && free && !tied).then(|| {
             let mut o = o.clone();
             o.facts.remove(POSITION);
+            o.facts.remove(crate::cards::FRESH);
             (o.links, o.place, o.controller) = (Vec::new(), 0, 0);
             o
         })

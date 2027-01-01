@@ -1,0 +1,137 @@
+//! Making new objects: tokens, copies and emblems, any number at once.
+
+use std::collections::BTreeMap;
+
+use record::{Known, Looks, Object, ObjectId, Seat, State, ZoneKind};
+
+use crate::cards::{FRESH, is_open_zone};
+use crate::moves::{renumber, stack_of};
+use crate::{Refusal, board, fact, visible};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Make {
+    Token {
+        seat: Seat,
+        looks: Looks,
+        count: u32,
+    },
+    Copy {
+        seat: Seat,
+        of: ObjectId,
+        count: u32,
+    },
+    Emblem {
+        seat: Seat,
+        name: String,
+        text: String,
+        count: u32,
+    },
+}
+
+impl Make {
+    pub(crate) fn event_name(&self) -> &'static str {
+        match self {
+            Make::Token { .. } => "token",
+            Make::Copy { .. } => "copy",
+            Make::Emblem { .. } => "emblem",
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        by: Seat,
+        state: &mut State,
+        next: &mut ObjectId,
+    ) -> Result<Vec<ObjectId>, Refusal> {
+        let (seat, zone, kind, looks, card, count) = match self {
+            Make::Token { seat, looks, count } => {
+                if !state.players.contains_key(seat) {
+                    return Err(Refusal::NoSuchSeat);
+                }
+                (
+                    *seat,
+                    ZoneKind::Battlefield,
+                    "token",
+                    looks.clone(),
+                    None,
+                    *count,
+                )
+            }
+            Make::Copy { seat, of, count } => {
+                if !state.players.contains_key(seat) {
+                    return Err(Refusal::NoSuchSeat);
+                }
+                let source = visible(state, by, *of)?;
+                if !is_open_zone(source.zone) {
+                    return Err(Refusal::WrongZone);
+                }
+                // Takes only the looks of the card (blank if face-down), never its counters,
+                // markers, note or ties. A face-down copy never carries the hidden card identity.
+                let looks = source.looks.clone();
+                let card = (!board::face_down(source))
+                    .then(|| source.card.clone())
+                    .flatten();
+                (*seat, ZoneKind::Battlefield, "copy", looks, card, *count)
+            }
+            Make::Emblem {
+                seat,
+                name,
+                text,
+                count,
+            } => {
+                if !state.players.contains_key(seat) {
+                    return Err(Refusal::NoSuchSeat);
+                }
+                let looks = Looks {
+                    name: name.clone(),
+                    abilities: if text.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![text.clone()]
+                    },
+                    ..Looks::default()
+                };
+                (*seat, ZoneKind::Command, "emblem", looks, None, *count)
+            }
+        };
+
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut pile = stack_of(state, zone, seat);
+        let mut created = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let id = *next;
+            *next += 1;
+            let mut facts = BTreeMap::new();
+            if zone == ZoneKind::Battlefield {
+                facts.insert(FRESH.into(), fact(true, Known::All));
+            }
+            let object = Object {
+                kind: kind.into(),
+                owner: seat,
+                controller: seat,
+                zone,
+                place: 0,
+                seen: Known::All,
+                looks: looks.clone(),
+                card: card.clone(),
+                card_known: Known::All,
+                tapped: false,
+                damage: 0,
+                counters: BTreeMap::new(),
+                links: Vec::new(),
+                facts,
+            };
+            state.objects.insert(id, object);
+            pile.push(id);
+            created.push(id);
+        }
+        renumber(state, &pile);
+        if zone == ZoneKind::Battlefield {
+            board::settle(state);
+        }
+        Ok(created)
+    }
+}

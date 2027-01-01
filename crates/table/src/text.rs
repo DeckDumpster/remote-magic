@@ -2,12 +2,15 @@
 //! words for an old line never change. A card the seat does not know is "a card"; no id is given,
 //! and no place in a library but its top and bottom.
 
-use record::{Event, Object, ObjectId, Seat, Seq, State, What, ZoneKind};
+use std::collections::BTreeMap;
 
+use record::{Event, Object, ObjectId, Player, Seat, Seq, State, Target, What, ZoneKind};
+
+use crate::cards::{self, UNTIL_END_OF_TURN};
 use crate::forget::Lost;
 use crate::moves::{PRINTED, stack_of};
 use crate::undo::MOVED;
-use crate::{CARDS, LOST, SHOWN, Table, read, sees};
+use crate::{CARDS, LOST, SHOWN, Table, player, read, sees};
 
 impl Table {
     /// Line `seq` for `seat`. None for a line that is not an event, or a seat there is not.
@@ -100,8 +103,235 @@ impl Words<'_> {
                 let whose = self.whose(whose);
                 format!("{who} shuffled {whose} library")
             }
+            "tap" => format!("{who} tapped {}", self.names(&cards)),
+            "untap" => format!("{who} untapped {}", self.names(&cards)),
+            "counter" => {
+                let (name, delta) = self.counted(&cards);
+                let (did, on) = if delta < 0 {
+                    ("took", "off")
+                } else {
+                    ("put", "on")
+                };
+                let n = delta.unsigned_abs();
+                format!("{who} {did} {n} {name} {on} {}", self.names(&cards))
+            }
+            "mark" => {
+                let (name, duration) = self.marker(&cards);
+                let until = if duration == UNTIL_END_OF_TURN {
+                    " until end of turn"
+                } else {
+                    ""
+                };
+                format!("{who} marked {} {name}{until}", self.names(&cards))
+            }
+            "unmark" => {
+                let (name, _) = self.marker(&cards);
+                format!("{who} took {name} off {}", self.names(&cards))
+            }
+            "note" => {
+                let first = self.first(&self.after, &cards);
+                match first.and_then(cards::note) {
+                    Some(note) => {
+                        format!(
+                            "{who} noted \u{201c}{note}\u{201d} on {}",
+                            self.names(&cards)
+                        )
+                    }
+                    None => format!("{who} removed the note from {}", self.names(&cards)),
+                }
+            }
+            "set_pt" => {
+                let set = self.first(&self.after, &cards).and_then(cards::set_pt);
+                match set {
+                    Some([power, toughness]) => format!(
+                        "{who} set {} to {}/{}",
+                        self.names(&cards),
+                        power.unwrap_or_default(),
+                        toughness.unwrap_or_default()
+                    ),
+                    None => format!(
+                        "{who} cleared the set power and toughness of {}",
+                        self.names(&cards)
+                    ),
+                }
+            }
+            "boost" => {
+                let boost = |state| self.first(state, &cards).map_or([0, 0], cards::boost);
+                let [was, now] = [boost(&self.before), boost(&self.after)];
+                format!(
+                    "{who} gave {} {:+}/{:+} until end of turn",
+                    self.names(&cards),
+                    now[0].saturating_sub(was[0]),
+                    now[1].saturating_sub(was[1])
+                )
+            }
+            "damage" => {
+                let damage = |state| self.first(state, &cards).map_or(0, |o| o.damage);
+                let delta = damage(&self.after).saturating_sub(damage(&self.before));
+                let (did, on) = if delta < 0 {
+                    ("removed", "from")
+                } else {
+                    ("marked", "on")
+                };
+                let n = delta.unsigned_abs();
+                format!("{who} {did} {n} damage {on} {}", self.names(&cards))
+            }
+            "turn_over" => format!("{who} turned over {}", self.names(&cards)),
+            "face_down" => format!("{who} turned {} face down", self.names(&cards)),
+            "face_up" => format!("{who} turned {} face up", self.names(&cards)),
+            "control" => {
+                let to = self.first(&self.after, &cards).map(|o| o.controller);
+                let to = self.player(to.unwrap_or(self.seat));
+                format!("{who} gave control of {} to {to}", self.names(&cards))
+            }
+            "attach" => {
+                let to = self.link(&cards, "attached_to");
+                format!("{who} attached {} to {to}", self.names(&cards))
+            }
+            "detach" => format!("{who} detached {}", self.names(&cards)),
+            "attack" => {
+                let target = self.link(&cards, "attacks");
+                format!("{who} attacked {target} with {}", self.names(&cards))
+            }
+            "block" => {
+                let target = self.link(&cards, "blocks");
+                format!("{who} blocked {target} with {}", self.names(&cards))
+            }
+            "end_combat" => format!("{who} ended combat"),
+            "token" => format!("{who} made tokens: {}", self.names(&cards)),
+            "copy" => format!("{who} made copies: {}", self.names(&cards)),
+            "emblem" => format!("{who} made emblems: {}", self.names(&cards)),
+            "life" => {
+                let (seat, life) = self.target(|p| p.life);
+                let whose = self.whose(seat);
+                format!("{who} changed {whose} life from {} to {}", life[0], life[1])
+            }
+            "player_counter" => {
+                let (seat, _) = self.target(|_| 0);
+                let counters = |state: &State| state.players.get(&seat).map(|p| p.counters.clone());
+                let was = counters(&self.before).unwrap_or_default();
+                let now = counters(&self.after).unwrap_or_default();
+                let (name, was, now) = changed(&was, &now);
+                let whose = self.whose(seat);
+                format!("{who} changed {whose} {name} from {was} to {now}")
+            }
+            "commander_damage" => {
+                let (seat, life) = self.target(|p| p.life);
+                let whose = self.whose(seat);
+                format!(
+                    "{who} changed {whose} commander damage from {}: life {} to {}",
+                    self.names(&cards),
+                    life[0],
+                    life[1]
+                )
+            }
+            "commander_tax" => {
+                let (seat, _) = self.target(|_| 0);
+                let tax = |state: &State| {
+                    let taxes = state.players.get(&seat)?;
+                    let taxes = player::read_commander_map(taxes, player::COMMANDER_TAX);
+                    Some(taxes.values().sum::<i32>())
+                };
+                let delta = tax(&self.after)
+                    .unwrap_or(0)
+                    .saturating_sub(tax(&self.before).unwrap_or(0));
+                let did = if delta < 0 { "lowered" } else { "raised" };
+                let n = delta.unsigned_abs();
+                format!("{who} {did} the tax on {} by {n}", self.names(&cards))
+            }
+            "out" => match self.event.player() {
+                Some(seat) if seat == self.seat => "You are out of the game".into(),
+                seat => format!(
+                    "{} is out of the game",
+                    self.name(seat.unwrap_or(self.seat))
+                ),
+            },
+            "next_turn" => {
+                let to = self.player(self.event.player().unwrap_or(self.seat));
+                let turn = self.after.moment.turn;
+                format!("{who} passed the turn to {to}: turn {turn}")
+            }
+            "die_roll" => {
+                let sides = read::<u32>(self.event, "sides").unwrap_or_default();
+                let result = self.event.amount.unwrap_or_default();
+                format!("{who} rolled {result} on a {sides}-sided die")
+            }
+            "coin_flip" => {
+                let result = read::<String>(self.event, "result").unwrap_or_default();
+                format!("{who} flipped a coin: {result}")
+            }
+            "random_card" => {
+                let whose = self.whose(self.event.player().unwrap_or(self.seat));
+                let zone = read::<String>(self.event, "zone").unwrap_or_default();
+                let card = read::<ObjectId>(self.event, "card").map(|id| (id, Some(id)));
+                let card = list(vec![card.and_then(|card| self.card(card))]);
+                format!("{who} picked at random from {whose} {zone}: {card}")
+            }
             other => format!("{who}: {other}"),
         }
+    }
+
+    /// The cards by name, then how many are not known.
+    fn names(&self, cards: &[Sent]) -> String {
+        list(cards.iter().map(|card| self.card(*card)).collect())
+    }
+
+    /// A seat as the one something is done to.
+    fn player(&self, seat: Seat) -> String {
+        if seat == self.seat {
+            "you".into()
+        } else {
+            self.name(seat)
+        }
+    }
+
+    /// The first card of a line, as it is in `state`.
+    fn first<'a>(&self, state: &'a State, cards: &[Sent]) -> Option<&'a Object> {
+        let (was, now) = *cards.first()?;
+        state.objects.get(&now.unwrap_or(was))
+    }
+
+    /// What the first card of a line is linked to by `name` after it, in words.
+    fn link(&self, cards: &[Sent], name: &str) -> String {
+        let links = self.first(&self.after, cards).map(|o| &o.links);
+        let to = links.into_iter().flatten().find(|l| l.name == name);
+        match to.map(|l| &l.to) {
+            Some(Target::Player(seat)) => self.player(*seat),
+            Some(Target::Object(id)) => self.names(&[(*id, Some(*id))]),
+            None => "nothing".into(),
+        }
+    }
+
+    /// The counter a line changed on its first card, and by how much.
+    fn counted(&self, cards: &[Sent]) -> (String, i32) {
+        let counters = |state| {
+            let o = self.first(state, cards);
+            o.map(|o| o.counters.clone()).unwrap_or_default()
+        };
+        let (name, was, now) = changed(&counters(&self.before), &counters(&self.after));
+        (name, now.saturating_sub(was))
+    }
+
+    /// The marker a line changed on its first card, and how long it lasts or lasted.
+    fn marker(&self, cards: &[Sent]) -> (String, String) {
+        let markers = |state| {
+            let o = self.first(state, cards);
+            o.map(cards::markers).unwrap_or_default()
+        };
+        let (was, now) = (markers(&self.before), markers(&self.after));
+        let set = now.iter().find(|(name, long)| was.get(*name) != Some(long));
+        if let Some((name, long)) = set {
+            return (name.clone(), long.clone());
+        }
+        let gone = was.into_iter().find(|(name, _)| !now.contains_key(name));
+        gone.unwrap_or_default()
+    }
+
+    /// The player a line is about, and a number of theirs before and after it.
+    fn target(&self, number: impl Fn(&Player) -> i32) -> (Seat, [i32; 2]) {
+        let seat = self.event.player().unwrap_or(self.seat);
+        let of = |state: &State| state.players.get(&seat).map_or(0, &number);
+        (seat, [of(&self.before), of(&self.after)])
     }
 
     fn name(&self, seat: Seat) -> String {
@@ -127,7 +357,7 @@ impl Words<'_> {
         }
         let links = self.after.objects.get(&id).map(|o| &o.links);
         let was = links.into_iter().flatten().find_map(|l| match l.to {
-            record::Target::Object(was) if l.name == "was" => Some(was),
+            Target::Object(was) if l.name == "was" => Some(was),
             _ => None,
         });
         (was.unwrap_or(id), Some(id))
@@ -213,6 +443,16 @@ impl Words<'_> {
             }
         }
     }
+}
+
+/// The first counter that differs, and what it was and is.
+fn changed(was: &BTreeMap<String, i32>, now: &BTreeMap<String, i32>) -> (String, i32, i32) {
+    let of = |map: &BTreeMap<String, i32>, name| map.get(name).copied().unwrap_or(0);
+    let mut names = was.keys().chain(now.keys());
+    let name = names.find(|name| of(was, *name) != of(now, *name));
+    name.map_or_else(Default::default, |name| {
+        (name.clone(), of(was, name), of(now, name))
+    })
 }
 
 fn count(n: usize) -> String {
