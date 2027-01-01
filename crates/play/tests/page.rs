@@ -2428,8 +2428,14 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     let held = eval(&mine, HELD).await;
     let library = "[data-pile=\"library:0\"] b";
     assert_eq!(text(&mine, library).await, "92");
-    tap_on(&mine, "#me [data-mulligan]").await;
+    let button = centre(&mine, "#me [data-mulligan]").await;
+    click(&mine, button, 1).await;
     until(&mine, &format!("JSON.stringify({HELD}) !== '{held}'")).await;
+    // The second click of a double click takes none, however soon the first was answered.
+    let counted = "window.__sent = 0; const send = WebSocket.prototype.send; WebSocket.prototype.send = function (data) { window.__sent++; send.call(this, data); };";
+    eval(&mine, counted).await;
+    nth_click(&mine, button, 2).await;
+    assert_eq!(number(&mine, "window.__sent").await, 0);
     assert_eq!(count(&mine, "#hand .hc").await, 7);
     assert_eq!(text(&mine, library).await, "92");
     assert_eq!(text(&theirs, "#opps .backs b").await, "7");
@@ -2442,9 +2448,12 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     let (mine, theirs) = sit_down(&live, &ann, &bo, 20).await;
     send_lists(&mine, &packs).await;
     send_lists(&theirs, &packs).await;
-    let both = text(&mine, "#lobby .mine").await;
-    let cards: u32 = both.split_whitespace().nth(1).unwrap().parse().unwrap();
+    // Two packs of twenty make one deck.
+    assert_eq!(
+        text(&mine, "#lobby .mine").await,
+        "Ready: 40 cards. No commander."
+    );
     begin_and_compare(&mine, &theirs, 20, 0).await;
     let library = text(&mine, "[data-pile=\"library:0\"] b").await;
-    assert_eq!(library, (cards - 7).to_string());
+    assert_eq!(library, "33");
 }

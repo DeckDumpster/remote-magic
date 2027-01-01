@@ -138,7 +138,8 @@ addEventListener("click", (event) => {
   if (event.target.closest("#turn")) play.nextTurn();
   else if (event.target.closest("[data-tidy]")) play.tidy();
   else if (event.target.closest("[data-stand]")) play.endCombat();
-  else if (event.target.closest("[data-mulligan]")) play.mulligan();
+  // It can't be put back, so a double click takes one.
+  else if (event.target.closest("[data-mulligan]") && event.detail < 2) play.mulligan();
 });
 
 drawn.push(() => {

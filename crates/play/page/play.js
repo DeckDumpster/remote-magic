@@ -87,13 +87,9 @@ export function tidy() {
   if (arranged(you)) act({ tidy: you }, guess.tidy(you));
 }
 
-let mulliganing = false;
-// Nothing of it can be guessed, and a double click must not take two.
-export async function mulligan() {
-  if (mulliganing) return;
-  mulliganing = true;
-  await act("mulligan");
-  mulliganing = false;
+// Nothing of it can be guessed.
+export function mulligan() {
+  act("mulligan");
 }
 
 // `target` is a player or a planeswalker, as the action has it.

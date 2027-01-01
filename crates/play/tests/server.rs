@@ -2172,7 +2172,8 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
     };
     assert_eq!(life, 20);
     assert!(seats.iter().all(|s| s.ready));
-    let packs = yours.unwrap().cards;
+    // Two packs of twenty make one deck.
+    assert_eq!(yours.unwrap().cards, 40);
     assert!(matches!(ann.recv().await, ServerMsg::Lobby { .. }));
     // Nobody is told another's list.
     assert!(!ann.raw_frames.concat().contains("Krenko"));
@@ -2197,7 +2198,7 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
         assert!(held(view, other).is_empty());
         assert_eq!(unseen(view, other, Hand), 7);
         assert_eq!(unseen(view, 0, Library), 92);
-        assert_eq!(unseen(view, 1, Library), packs - 7);
+        assert_eq!(unseen(view, 1, Library), 33);
         let commanders = view.objects.values();
         let commanders: Vec<_> = commanders
             .filter(|o| o.zone == ZoneKind::Command)
