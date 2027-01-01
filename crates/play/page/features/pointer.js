@@ -149,7 +149,6 @@ function drop(h, e, spot, target) {
     letGo([first.id]);
     return redraw();
   }
-  }
   if (!spot) return redraw();
   if (spot.zone === from && spot.seat === first.controller) {
     if (from !== "battlefield") return redraw();
