@@ -252,7 +252,7 @@ only what changed in that seat's view, that seat's log line, and moved cards.
       "to": { "zone": "battlefield", "seat": 0 }
     }
   ],
-  "shown": { "by": 0, "what": "hand" | "library" | "cards", "cards": [10] }
+  "shown": { "by": 0, "kind": "hand" | "library" | "cards", "cards": [10] }
 }
 ```
 - Empty fields in `delta`, empty `moves`, and absent `pointed`/`shown` are omitted.

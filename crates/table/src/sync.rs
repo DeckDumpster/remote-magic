@@ -26,7 +26,7 @@ pub enum ShowKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardShow {
     pub by: Seat,
-    pub what: ShowKind,
+    pub kind: ShowKind,
     pub cards: Vec<ObjectId>,
 }
 
@@ -485,7 +485,7 @@ impl Table {
         if !after.players.contains_key(&seat) {
             return None;
         }
-        let what = match read::<String>(event, SHOWN).as_deref() {
+        let kind = match read::<String>(event, SHOWN).as_deref() {
             Some("hand") => ShowKind::Hand,
             Some("library") => ShowKind::Library,
             _ => ShowKind::Cards,
@@ -496,7 +496,7 @@ impl Table {
             .filter_map(|(was, now)| now.or(Some(was)))
             .filter(|id| after.objects.get(id).is_some_and(|o| sees(&o.seen, seat)))
             .collect();
-        Some(CardShow { by, what, cards })
+        Some(CardShow { by, kind, cards })
     }
 }
 

@@ -2215,7 +2215,7 @@ fn only_your_own_is_shown_and_only_to_those_named() {
         table.shown_for(1, 1),
         Some(CardShow {
             by: 0,
-            what: ShowKind::Library,
+            kind: ShowKind::Library,
             cards: library.clone(),
         })
     );
@@ -2237,7 +2237,7 @@ fn only_your_own_is_shown_and_only_to_those_named() {
             table.shown_for(seat, 2),
             Some(CardShow {
                 by: 0,
-                what: ShowKind::Cards,
+                kind: ShowKind::Cards,
                 cards: vec![hand[0]],
             })
         );

@@ -303,10 +303,10 @@ windows.addEventListener("click", (event) => {
 
 shown.push((info) => {
   if (!ui.view) return;
-  const key = `show:${info.what}:${info.by}`;
-  if (info.what === "library") {
+  const key = `show:${info.kind}:${info.by}`;
+  if (info.kind === "library") {
     if (!wins.has(key)) wins.set(key, { key, kind: "library", seat: info.by, q: "", shuf: false });
-  } else if (info.what === "hand") {
+  } else if (info.kind === "hand") {
     wins.set(key, { key, kind: "hand", seat: info.by });
   } else {
     wins.set(key, { key, kind: "cards", seat: info.by, cards: [...info.cards] });
