@@ -1,22 +1,5 @@
-// The seat this browser holds, the view the server keeps up to date for it, and what this page has
+// The connection for this player's seat, the view the server keeps up to date for it, and what this page has
 // asked for that the server has not answered yet.
-
-const key = (join) => `secret:${join}`;
-export const keep = (join, secret) => localStorage.setItem(key(join), secret);
-
-// An address whose # part holds a seat's secret gives that seat. The browser remembers it for the
-// table and the secret leaves the address, which is then the link that invites.
-export function seat() {
-  const join = location.pathname.match(/^\/table\/([^/]+)/)?.[1];
-  if (!join) return {};
-  if (location.hash.length > 1) {
-    keep(join, location.hash.slice(1));
-    history.replaceState(null, "", location.pathname);
-  }
-  return { join, secret: localStorage.getItem(key(join)) };
-}
-// Typed into the tab that already shows the table, it loads nothing by itself.
-addEventListener("hashchange", () => location.reload());
 
 // A view with what an update says has changed. The one drawn before stays as it was, to be compared.
 function apply(was, delta) {
@@ -105,11 +88,11 @@ const SILENT = 15000, RETRY = 1000;
 const time = () => window.clock?.() ?? performance.now();
 let heardAt = 0;
 
-export function connect(join, secret, page) {
+export function connect(join, page) {
   on = page;
-  open(join, secret);
+  open(join);
   setInterval(() => {
-    if (!over && socket && time() - heardAt > SILENT) lost(join, secret);
+    if (!over && socket && time() - heardAt > SILENT) lost(join);
   }, 500);
 }
 
@@ -117,7 +100,7 @@ export function connect(join, secret, page) {
 let reached = false;
 
 // Gives up on the connection, and on what it had not answered, and tries another.
-function lost(join, secret) {
+function lost(join) {
   socket.onmessage = socket.onclose = null;
   socket.close();
   socket = null;
@@ -128,15 +111,15 @@ function lost(join, secret) {
   waiting.clear();
   for (const wait of unanswered) wait.answer({ ok: false, reason: "lost" });
   show();
-  setTimeout(() => retry(join, secret), RETRY);
+  setTimeout(() => retry(join), RETRY);
 }
 
 // A table that has ended is gone, which only asking by HTTP can tell.
-async function retry(join, secret) {
+async function retry(join) {
   const answer = await fetch(`/api/tables/${join}`, { signal: AbortSignal.timeout(SILENT) }).catch(() => null);
   if (answer?.status === 404) finish();
-  else if (answer?.ok) open(join, secret);
-  else setTimeout(() => retry(join, secret), RETRY);
+  else if (answer?.ok) open(join);
+  else setTimeout(() => retry(join), RETRY);
 }
 
 function finish() {
@@ -152,9 +135,9 @@ function caughtUp() {
   on.say("");
 }
 
-function open(join, secret) {
+function open(join) {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  socket = new WebSocket(`${scheme}://${location.host}/api/tables/${join}/ws?secret=${encodeURIComponent(secret)}`);
+  socket = new WebSocket(`${scheme}://${location.host}/api/tables/${join}/ws`);
   heardAt = time();
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
@@ -198,6 +181,6 @@ function open(join, secret) {
     }
   };
   socket.onclose = () => {
-    if (!over) lost(join, secret);
+    if (!over) lost(join);
   };
 }

@@ -16,10 +16,11 @@ use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
     MouseButton,
 };
+use chromiumoxide::cdp::browser_protocol::network::SetCookieParams;
 use chromiumoxide::layout::Point;
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
-use play::{Config, Server, StartedTable, parse_listen_addr};
+use play::{BROWSER_COOKIE, Config, Server, StartedTable, parse_listen_addr};
 use record::ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library};
 use record::{Known, Link, ObjectId, Seat, State, Target};
 use serde::Deserialize;
@@ -31,6 +32,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+use tungstenite::client::IntoClientRequest;
 
 struct Live {
     addr: SocketAddr,
@@ -47,7 +49,8 @@ async fn serve() -> Live {
         ..Config::default()
     })
     .unwrap();
-    let listener = Server::bind(parse_listen_addr("127.0.0.1", 0).unwrap())
+    let listener = server
+        .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
         .await
         .unwrap();
     let addr = listener.local_addr().unwrap();
@@ -60,9 +63,12 @@ impl Live {
         self.server.create_started(state).unwrap()
     }
 
-    fn url(&self, table: &StartedTable, seat: Seat) -> String {
-        let secret = &table.seats[seat as usize].1;
-        format!("http://{}{}#{secret}", self.addr, table.join_link)
+    /// The table's address, and the cookie that holds `seat` there.
+    fn url(&self, table: &StartedTable, seat: Seat) -> Address {
+        Address {
+            url: format!("http://{}{}", self.addr, table.join_link),
+            cookie: Some(table.seats[seat as usize].1.clone()),
+        }
     }
 
     async fn browser(&self) -> Browser {
@@ -76,7 +82,7 @@ impl Live {
         let config = BrowserConfig::builder()
             .chrome_executable(chromium)
             .no_sandbox()
-            // Every test starts one at once, and a busy machine is slow to start them all.
+            // Every test starts its own at once, which takes longer than the usual wait.
             .launch_timeout(Duration::from_secs(120))
             .user_data_dir(self.dir.path().join(folder))
             .args([
@@ -94,11 +100,45 @@ impl Live {
     }
 }
 
-async fn open(browser: &Browser, url: &str, [width, height]: [u32; 2]) -> Page {
+/// Where a page goes, and as whom.
+struct Address {
+    url: String,
+    /// The seat's cookie to put in the browser first; `None` keeps what the browser has.
+    cookie: Option<String>,
+}
+
+impl From<&str> for Address {
+    fn from(url: &str) -> Self {
+        Self {
+            url: url.to_string(),
+            cookie: None,
+        }
+    }
+}
+
+impl From<&String> for Address {
+    fn from(url: &String) -> Self {
+        url.as_str().into()
+    }
+}
+
+/// Loads `to`. A browser holds one seat of a table at a time, as it has one cookie: a page already
+/// open keeps the seat its socket was opened for.
+async fn visit(page: &Page, to: impl Into<Address>) {
+    let Address { url, cookie } = to.into();
+    if let Some(token) = cookie {
+        let mut seat = SetCookieParams::new(BROWSER_COOKIE, token);
+        seat.url = Some(url.clone());
+        page.execute(seat).await.unwrap();
+    }
+    page.goto(url).await.unwrap();
+}
+
+async fn open(browser: &Browser, url: impl Into<Address>, [width, height]: [u32; 2]) -> Page {
     let page = browser.new_page("about:blank").await.unwrap();
     let screen = SetDeviceMetricsOverrideParams::new(width, height, 1.0, false);
     page.execute(screen).await.unwrap();
-    page.goto(url).await.unwrap();
+    visit(&page, url).await;
     page
 }
 
@@ -252,7 +292,7 @@ async fn no_cards_overlap_and_every_name_and_number_shows() {
             let table = live.table(state);
             for size in [[1166, 784], [1440, 800], [1920, 1000]] {
                 let what = format!("{seats} seats, crowded {crowded}, {size:?}");
-                let page = open(&browser, &live.url(&table, 0), size).await;
+                let page = open(&browser, live.url(&table, 0), size).await;
                 until(&page, DRAWN).await;
                 let drawn = "[...document.querySelectorAll('.tile')].flatMap((t) => t.dataset.ids.split(',')).length";
                 assert_eq!(eval(&page, drawn).await, json!(cards), "{what}");
@@ -311,7 +351,7 @@ async fn an_opponents_board_is_turned_to_face_you() {
     let arranged = live.table(state);
 
     for table in [&loose, &arranged] {
-        let page = open(&browser, &live.url(table, 0), [1440, 800]).await;
+        let page = open(&browser, live.url(table, 0), [1440, 800]).await;
         until(&page, DRAWN).await;
         let (theirs, land) = (
             middle(&page, 1, "Mirror Entity").await,
@@ -325,7 +365,7 @@ async fn an_opponents_board_is_turned_to_face_you() {
         assert!(mine[1] < land[1], "my front row is nearest the middle");
     }
 
-    let page = open(&browser, &live.url(&arranged, 0), [1440, 800]).await;
+    let page = open(&browser, live.url(&arranged, 0), [1440, 800]).await;
     until(&page, DRAWN).await;
     for (name, [x, y]) in spots {
         let [mine, theirs] = [middle(&page, 0, name).await, middle(&page, 1, name).await];
@@ -352,20 +392,19 @@ async fn a_tap_shows_in_the_other_browser_and_nothing_else_is_redrawn() {
         .unwrap();
     let table = live.table(state);
     let size = [1440, 800];
-    let mine = open(&browser, &live.url(&table, 0), size).await;
+    let mine = open(&browser, live.url(&table, 0), size).await;
     until(&mine, DRAWN).await;
     // A browser of its own, as the other player has.
     let other = serve().await;
     let other = other.browser().await;
-    let theirs = open(&other, &live.url(&table, 1), size).await;
+    let theirs = open(&other, live.url(&table, 1), size).await;
     until(&theirs, DRAWN).await;
     let mark = "document.querySelectorAll('.tile').forEach((t) => (t.marked = true))";
     eval(&theirs, mark).await;
 
-    let secret = &table.seats[0].1;
     let tap = format!(
         r#"(() => {{
-          const s = new WebSocket(`ws://${{location.host}}/api/tables/{join}/ws?secret={secret}`);
+          const s = new WebSocket(`ws://${{location.host}}/api/tables/{join}/ws`);
           s.onmessage = ({{ data }}) => {{
             const m = JSON.parse(data);
             if (m.type === 'snapshot') s.send(JSON.stringify({{ type: 'act', id: 1, last_seq: m.seq, action: {{ card: {{ cards: [{lotho}], change: {{ tap: true }} }} }} }}));
@@ -410,7 +449,7 @@ async fn a_card_shows_all_that_is_going_on_with_it() {
         add(&mut state, 0, Battlefield, "Swamp");
     }
     let table = live.table(state);
-    let page = open(&browser, &live.url(&table, 0), [1440, 800]).await;
+    let page = open(&browser, live.url(&table, 0), [1440, 800]).await;
     until(&page, DRAWN).await;
     for part in [
         ".tile.tapped .tapmark",
@@ -475,7 +514,7 @@ async fn a_card_shows_all_that_is_going_on_with_it() {
     let pictured = "document.querySelector('#peek').innerHTML.includes('/pictures/')";
     assert_eq!(eval(&page, pictured).await, json!(false));
     // Its owner's opponent is not told which card it is.
-    let theirs = open(&browser, &live.url(&table, 1), [1440, 800]).await;
+    let theirs = open(&browser, live.url(&table, 1), [1440, 800]).await;
     // Seat 1's own board is empty here.
     until(&theirs, "!!document.querySelector('#opps .tile.down')").await;
     point(&theirs, ".seat[data-seat='0'] .tile.down h6").await;
@@ -504,7 +543,7 @@ async fn portraits_and_piles_open_the_close_up() {
     let facts = &mut state.players.get_mut(&0).unwrap().facts;
     facts.insert(COMMANDER_TAX.into(), fact(taxes));
     let table = live.table(state);
-    let page = open(&browser, &live.url(&table, 0), [1440, 800]).await;
+    let page = open(&browser, live.url(&table, 0), [1440, 800]).await;
     until(&page, DRAWN).await;
 
     let me = close_up(&page, "#me .face", "31 life").await;
@@ -546,7 +585,7 @@ async fn a_full_hand_shows_at_rest_and_opens_to_fit_the_screen() {
     ] {
         let what = format!("{seats} seats at {size:?}");
         let table = live.table(dealt(seats, true));
-        let page = open(&browser, &live.url(&table, 0), size).await;
+        let page = open(&browser, live.url(&table, 0), size).await;
         until(&page, DRAWN).await;
         let hand: [f64; 2] = serde_json::from_value(eval(&page, HAND).await).unwrap();
         assert!(hand[0] == 15.0 && hand[1] > 30.0, "{what}: {hand:?}");
@@ -590,7 +629,7 @@ async fn zooming_in_on_an_opponent_leaves_the_others_as_strips() {
     let browser = live.browser().await;
     let table = live.table(dealt(4, true));
     // From seat 2 the opponents are 3, 0 and 1, left to right.
-    let page = open(&browser, &live.url(&table, 2), [1440, 800]).await;
+    let page = open(&browser, live.url(&table, 2), [1440, 800]).await;
     until(&page, DRAWN).await;
     let strips =
         async |seats: Value| until(&page, &format!("JSON.stringify({STRIPS}) === '{seats}'")).await;
@@ -640,18 +679,13 @@ async fn zooming_in_on_an_opponent_leaves_the_others_as_strips() {
     // It ends when that player goes out.
     press(&page, "3").await;
     strips(json!([3, 0])).await;
-    let secret = &table.seats[1].1;
-    let out = format!(
-        r#"(() => {{
-          const s = new WebSocket(`ws://${{location.host}}/api/tables/{join}/ws?secret={secret}`);
-          s.onmessage = ({{ data }}) => {{
-            const m = JSON.parse(data);
-            if (m.type === 'snapshot') s.send(JSON.stringify({{ type: 'act', id: 1, last_seq: m.seq, action: {{ player: {{ out: {{ seat: 1 }} }} }} }}));
-          }};
-        }})()"#,
-        join = table.join_id
-    );
-    eval(&page, &out).await;
+    send(
+        &live,
+        &table,
+        1,
+        json!({ "player": { "out": { "seat": 1 } } }),
+    )
+    .await;
     strips(json!([])).await;
     press(&page, "3").await;
     assert_eq!(eval(&page, STRIPS).await, json!([]));
@@ -670,7 +704,7 @@ async fn your_seat_is_at_the_bottom_and_without_one_a_line_says_so() {
     let page = open(&browser, &nobody, size).await;
     until(&page, &says("The game has already begun.")).await;
 
-    let page = open(&browser, &live.url(&table, 2), size).await;
+    let page = open(&browser, live.url(&table, 2), size).await;
     until(&page, DRAWN).await;
     let seats = "[...document.querySelectorAll('.seat')].map((s) => +s.dataset.seat)";
     assert_eq!(eval(&page, seats).await, json!([3, 0, 1, 2]));
@@ -678,7 +712,7 @@ async fn your_seat_is_at_the_bottom_and_without_one_a_line_says_so() {
     let page = open(&browser, &nobody, size).await;
     until(&page, DRAWN).await;
     assert_eq!(eval(&page, seats).await, json!([3, 0, 1, 2]));
-    // The secret has left the address, which is now the link that invites.
+    // The address stays the link that invites.
     assert_eq!(eval(&page, "location.href").await, json!(nobody));
     let gone = format!("http://{}/table/nowhere", live.addr);
     let stranger = live.browser_keeping("other").await;
@@ -715,12 +749,12 @@ const META: i64 = 4;
 const SHIFT: i64 = 8;
 
 /// A page whose messages are slow.
-async fn slow(browser: &Browser, url: &str) -> Page {
+async fn slow(browser: &Browser, url: impl Into<Address>) -> Page {
     let page = browser.new_page("about:blank").await.unwrap();
     let screen = SetDeviceMetricsOverrideParams::new(SIZE[0], SIZE[1], 1.0, false);
     page.execute(screen).await.unwrap();
     page.evaluate_on_new_document(SLOW).await.unwrap();
-    page.goto(url).await.unwrap();
+    visit(&page, url).await;
     until(&page, DRAWN).await;
     page
 }
@@ -875,7 +909,7 @@ async fn a_slid_card_stays_where_it_is_put_and_nothing_else_moves() {
     let live = serve().await;
     let browser = live.browser().await;
     let table = live.table(dealt(4, true));
-    let page = slow(&browser, &live.url(&table, 0)).await;
+    let page = slow(&browser, live.url(&table, 0)).await;
     let one = async |name: &str| ids(&page, &card(name)).await.remove(0);
 
     let before = places(&page).await;
@@ -968,7 +1002,7 @@ async fn a_slid_card_stays_where_it_is_put_and_nothing_else_moves() {
     };
     state.objects.get_mut(&curse).unwrap().links.push(link);
     let table = live.table(state);
-    let page = slow(&browser, &live.url(&table, 0)).await;
+    let page = slow(&browser, live.url(&table, 0)).await;
     let lotho = card("Lotho, Corrupt Shirriff");
     for name in ["Arcane Signet", "Lotho, Corrupt Shirriff"] {
         click_with(&page, centre(&page, &card(name)).await, META).await;
@@ -997,7 +1031,7 @@ async fn a_click_opens_the_menu_and_shift_click_taps() {
     let live = serve().await;
     let browser = live.browser().await;
     let table = live.table(dealt(4, false));
-    let page = slow(&browser, &live.url(&table, 0)).await;
+    let page = slow(&browser, live.url(&table, 0)).await;
     let lotho = card("Lotho, Corrupt Shirriff");
     let tapped = format!("{lotho}.tapped");
     let open = async || count(&page, "#bar button").await;
@@ -1111,7 +1145,7 @@ async fn each_card_of_a_spread_pile_is_handled_by_itself() {
     let live = serve().await;
     let browser = live.browser().await;
     let table = live.table(dealt(4, true));
-    let page = slow(&browser, &live.url(&table, 0)).await;
+    let page = slow(&browser, live.url(&table, 0)).await;
     let pile = |name: &str| format!("{}:not(.fanned):not(.tapped)", card(name));
     let at = async |css: &str| centre(&page, css).await;
     let sorted = async |css: &str| {
@@ -1197,10 +1231,10 @@ async fn a_second_seat_sees_the_same_arrangement() {
     let live = serve().await;
     let browser = live.browser().await;
     let table = live.table(dealt(2, false));
-    let page = slow(&browser, &live.url(&table, 0)).await;
+    let page = slow(&browser, live.url(&table, 0)).await;
     let other = serve().await;
     let other = other.browser().await;
-    let theirs = slow(&other, &live.url(&table, 1)).await;
+    let theirs = slow(&other, live.url(&table, 1)).await;
     let there = |name: &str| format!(".seat[data-seat=\"0\"] .tile[aria-label=\"{name}\"]");
     let turned = async |name: &str| {
         let wait = async {
@@ -1288,10 +1322,10 @@ async fn a_move_shows_at_once_and_goes_back_if_refused() {
     let live = serve().await;
     let browser = live.browser().await;
     let table = live.table(dealt(2, false));
-    let page = watching(&browser, &live.url(&table, 0), false).await;
+    let page = watching(&browser, live.url(&table, 0), false).await;
     let other = serve().await;
     let other = other.browser().await;
-    let theirs = slow(&other, &live.url(&table, 1)).await;
+    let theirs = slow(&other, live.url(&table, 1)).await;
     let lotho = card("Lotho, Corrupt Shirriff");
     let hold = async || {
         eval(&page, "window.__hold = true").await;
@@ -1355,8 +1389,8 @@ async fn cards_are_picked_with_a_box_drawn_and_dragged_between_zones() {
     }
     let table = live.table(state);
     // The other player is at the table, so their turn is not this one's to pass.
-    let _theirs = seated(&browser, &live.url(&table, 1)).await;
-    let page = slow(&browser, &live.url(&table, 0)).await;
+    let _theirs = seated(&browser, live.url(&table, 1)).await;
+    let page = slow(&browser, live.url(&table, 0)).await;
     let held = async || count(&page, "#hand .hc").await;
     let grave = async || {
         number(
@@ -1481,7 +1515,7 @@ const RECORD: &str = r#"(() => {
 })();"#;
 
 /// A slow page that records what moves, asking for less motion if `calm`.
-async fn watching(browser: &Browser, url: &str, calm: bool) -> Page {
+async fn watching(browser: &Browser, url: impl Into<Address>, calm: bool) -> Page {
     let page = browser.new_page("about:blank").await.unwrap();
     let screen = SetDeviceMetricsOverrideParams::new(SIZE[0], SIZE[1], 1.0, false);
     page.execute(screen).await.unwrap();
@@ -1492,7 +1526,7 @@ async fn watching(browser: &Browser, url: &str, calm: bool) -> Page {
     }
     page.evaluate_on_new_document(SLOW).await.unwrap();
     page.evaluate_on_new_document(RECORD).await.unwrap();
-    page.goto(url).await.unwrap();
+    visit(&page, url).await;
     until(&page, DRAWN).await;
     page
 }
@@ -1547,19 +1581,29 @@ fn near(what: &str, [x, y]: [f64; 2], goal: Point) {
 }
 
 /// Sends `action` for a seat over a socket of its own, as something the page has no control for.
-async fn send(page: &Page, table: &StartedTable, seat: Seat, action: Value) {
-    let secret = &table.seats[seat as usize].1;
-    let js = format!(
-        r#"(() => {{
-          const s = new WebSocket(`ws://${{location.host}}/api/tables/{join}/ws?secret={secret}`);
-          s.onmessage = ({{ data }}) => {{
-            const m = JSON.parse(data);
-            if (m.type === 'snapshot') s.send(JSON.stringify({{ type: 'act', id: 1, last_seq: m.seq, action: {action} }}));
-          }};
-        }})()"#,
-        join = table.join_id
-    );
-    eval(page, &js).await;
+async fn send(live: &Live, table: &StartedTable, seat: Seat, action: Value) {
+    let url = format!("ws://{}/api/tables/{}/ws", live.addr, table.join_id);
+    let mut request = url.into_client_request().unwrap();
+    let cookie = format!("{BROWSER_COOKIE}={}", table.seats[seat as usize].1);
+    let headers = request.headers_mut();
+    headers.insert("cookie", cookie.parse().unwrap());
+    let (mut socket, _) = async_tungstenite::tokio::connect_async(request)
+        .await
+        .unwrap();
+    let mut hear = async || {
+        let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let seq = hear().await["seq"].clone();
+    let act = json!({ "type": "act", "id": 1, "last_seq": seq, "action": action });
+    socket.send(act.to_string().into()).await.unwrap();
+    // Until the server has answered, so that the socket is not closed before it acts.
+    loop {
+        let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
+        if serde_json::from_str::<Value>(&text).unwrap()["type"] == "reply" {
+            break;
+        }
+    }
 }
 
 fn id_of(state: &State, seat: Seat, name: &str) -> record::ObjectId {
@@ -1578,10 +1622,10 @@ async fn a_draw_a_cast_and_a_death_fly_from_place_to_place_in_both_browsers() {
         add(&mut state, 0, Library, "Swamp");
     }
     let table = live.table(state);
-    let mine = watching(&browser, &live.url(&table, 0), false).await;
+    let mine = watching(&browser, live.url(&table, 0), false).await;
     let other = serve().await;
     let other = other.browser().await;
-    let theirs = watching(&other, &live.url(&table, 1), false).await;
+    let theirs = watching(&other, live.url(&table, 1), false).await;
     // Opening the page plays nothing.
     for page in [&mine, &theirs] {
         assert_eq!(eval(page, "window.__moves.length").await, json!(0));
@@ -1692,13 +1736,13 @@ async fn a_hidden_card_flies_from_the_backs_and_is_not_named() {
     let name = hidden.unwrap().looks.name.clone();
     let id = id_of(&state, 1, &name);
     let table = live.table(state);
-    let mine = watching(&browser, &live.url(&table, 0), false).await;
+    let mine = watching(&browser, live.url(&table, 0), false).await;
     let other = serve().await;
     let other = other.browser().await;
-    let theirs = watching(&other, &live.url(&table, 1), false).await;
+    let theirs = watching(&other, live.url(&table, 1), false).await;
     let hc = centre(&theirs, &format!("#hand .hc[aria-label=\"{name}\"]")).await;
     let play = json!({ "move": { "from": { "cards": [id] }, "to": { "seat": 1, "zone": "battlefield", "place": "top", "face_down": true } } });
-    send(&theirs, &table, 1, play).await;
+    send(&live, &table, 1, play).await;
 
     let down = |m: &Moved| m.label == "Face down";
     let seen = flight(&mine, "seen face down", down).await;
@@ -1726,10 +1770,10 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     let state = dealt(2, false);
     let sol = id_of(&state, 0, "Sol Ring");
     let table = live.table(state);
-    let mine = watching(&browser, &live.url(&table, 0), false).await;
+    let mine = watching(&browser, live.url(&table, 0), false).await;
     let other = serve().await;
     let other = other.browser().await;
-    let theirs = watching(&other, &live.url(&table, 1), false).await;
+    let theirs = watching(&other, live.url(&table, 1), false).await;
     let there = ".seat[data-seat=\"0\"] .tile[aria-label=\"Sol Ring\"]";
     let marked = |css: &str| {
         format!("(document.querySelector(`{css}.ping`)?.style.getPropertyValue('--p') ?? '')")
@@ -1742,7 +1786,7 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
         "Sound is off\nClick to turn it on"
     );
     send(
-        &mine,
+        &live,
         &table,
         1,
         json!({ "player": { "life": { "seat": 1, "delta": -3 } } }),
@@ -1764,7 +1808,7 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     );
     forget(&mine).await;
     send(
-        &mine,
+        &live,
         &table,
         1,
         json!({ "player": { "life": { "seat": 0, "delta": 2 } } }),
@@ -1783,7 +1827,7 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
 
     // What another does is marked in their colour, even a tap.
     let untap = json!({ "card": { "cards": [sol], "change": { "tap": false } } });
-    send(&mine, &table, 1, untap).await;
+    send(&live, &table, 1, untap).await;
     let sol_ring = marked(&card("Sol Ring"));
     until(&mine, &format!("{sol_ring} === '#6fb7ff'")).await;
     // A counter of your own is marked for you too, and in the other browser.
@@ -1804,7 +1848,7 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     eval(&mine, "window.__freeze = true").await;
     let to = json!({ "seat": 0, "zone": "battlefield", "place": "top" });
     send(
-        &mine,
+        &live,
         &table,
         0,
         json!({ "move": { "from": { "cards": [cast] }, "to": to } }),
@@ -1829,7 +1873,7 @@ async fn asked_for_less_motion_nothing_flies() {
     let live = serve().await;
     let browser = live.browser().await;
     let table = live.table(dealt(2, false));
-    let page = watching(&browser, &live.url(&table, 0), true).await;
+    let page = watching(&browser, live.url(&table, 0), true).await;
     tap_on(&page, "#sound").await;
     forget(&page).await;
     click(&page, reach(&page, "Mirror Entity").await, 2).await;
@@ -1841,14 +1885,14 @@ async fn asked_for_less_motion_nothing_flies() {
     press(&page, "g").await;
     settled(&page).await;
     send(
-        &page,
+        &live,
         &table,
         1,
         json!({ "player": { "life": { "seat": 0, "delta": -3 } } }),
     )
     .await;
     until(&page, "window.__heard.includes(140)").await;
-    send(&page, &table, 1, json!("next_turn")).await;
+    send(&live, &table, 1, json!("next_turn")).await;
     until(
         &page,
         "document.querySelector('#turn').textContent.includes('turn 8')",
@@ -1860,7 +1904,7 @@ async fn asked_for_less_motion_nothing_flies() {
     // The colour still shows, and does not move.
     let sol = id_of(&dealt(2, false), 0, "Sol Ring");
     let tap = json!({ "card": { "cards": [sol], "change": { "tap": true } } });
-    send(&page, &table, 1, tap).await;
+    send(&live, &table, 1, tap).await;
     let ring = format!("{}.ping.tapped", card("Sol Ring"));
     until(&page, &format!("!!document.querySelector(`{ring}`)")).await;
     let still =
@@ -1869,7 +1913,7 @@ async fn asked_for_less_motion_nothing_flies() {
 }
 
 /// A page of one seat that keeps all that it is sent.
-async fn listening(browser: &Browser, url: &str) -> Page {
+async fn listening(browser: &Browser, url: impl Into<Address>) -> Page {
     let page = browser.new_page("about:blank").await.unwrap();
     let screen = SetDeviceMetricsOverrideParams::new(SIZE[0], SIZE[1], 1.0, false);
     page.execute(screen).await.unwrap();
@@ -1879,7 +1923,7 @@ async fn listening(browser: &Browser, url: &str) -> Page {
     page.evaluate_on_new_document(format!("{SLOW}{keep}"))
         .await
         .unwrap();
-    page.goto(url).await.unwrap();
+    visit(&page, url).await;
     until(&page, DRAWN).await;
     page
 }
@@ -1887,8 +1931,8 @@ async fn listening(browser: &Browser, url: &str) -> Page {
 /// Both browsers of a table, the first in front.
 async fn pair(live: &Live, browser: &Browser, state: State, other: Seat) -> (Page, Page) {
     let table = live.table(state);
-    let theirs = listening(browser, &live.url(&table, other)).await;
-    let mine = listening(browser, &live.url(&table, 0)).await;
+    let theirs = listening(browser, live.url(&table, other)).await;
+    let mine = listening(browser, live.url(&table, 0)).await;
     (mine, theirs)
 }
 
@@ -2478,6 +2522,21 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     assert_eq!(library, "33");
 }
 
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_name_field_starts_with_the_accounts_name() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let page = browser.new_page("about:blank").await.unwrap();
+    // The kit's fake provider names nobody, so the server's answer is put in here.
+    let named = r#"const real = window.fetch; window.fetch = async (url, options) =>
+      url === '/api/me' ? Response.json({ name: 'Ann Account' }) : real(url, options);"#;
+    page.evaluate_on_new_document(named).await.unwrap();
+    visit(&page, &format!("http://{}/", live.addr)).await;
+    let filled = "document.querySelector('#lobby [name=who]')?.value === 'Ann Account'";
+    until(&page, filled).await;
+}
+
 /// Records every incoming WebSocket text frame in `window.__frames` and tracks unanswered sends.
 const WATCH: &str = r#"(() => {
   const Real = WebSocket;
@@ -2499,12 +2558,12 @@ const WATCH: &str = r#"(() => {
   };
 })();"#;
 
-async fn watched(browser: &Browser, url: &str) -> Page {
+async fn watched(browser: &Browser, url: impl Into<Address>) -> Page {
     let page = browser.new_page("about:blank").await.unwrap();
     let screen = SetDeviceMetricsOverrideParams::new(SIZE[0], SIZE[1], 1.0, false);
     page.execute(screen).await.unwrap();
     page.evaluate_on_new_document(WATCH).await.unwrap();
-    page.goto(url).await.unwrap();
+    visit(&page, url).await;
     until(&page, "!!document.querySelector('#me .piles')").await;
     page
 }
@@ -2627,8 +2686,8 @@ async fn scry_surveil_mill_and_search_keep_hidden_cards_from_the_other_browser()
     rebase_ids(&mut state, 100_000);
 
     let table = live.table(state);
-    let me = watched(&browser, &live.url(&table, 0)).await;
-    let theirs = watched(&other_browser, &live.url(&table, 1)).await;
+    let me = watched(&browser, live.url(&table, 0)).await;
+    let theirs = watched(&other_browser, live.url(&table, 1)).await;
 
     // 1. Scry 2 with L: top two are Boros Charm (top) and Sundown Pass (second).
     // First test Cancel leaves cards where they are.
@@ -2795,8 +2854,8 @@ async fn cascade_reveals_live_to_others_survives_reload_and_casts_spells_to_stac
     rebase_ids(&mut state, 100_000);
 
     let table = live.table(state);
-    let me = watched(&browser, &live.url(&table, 0)).await;
-    let theirs = watched(&other_browser, &live.url(&table, 1)).await;
+    let me = watched(&browser, live.url(&table, 0)).await;
+    let theirs = watched(&other_browser, live.url(&table, 1)).await;
 
     // Start reveal -> turns over top card (Plains).
     tap_on(&me, "[data-pile='library:0'] .img").await;
@@ -2920,8 +2979,8 @@ async fn digging_through_graveyard_exile_and_other_command_zones_covers_every_de
     rebase_ids(&mut state, 100_000);
 
     let table = live.table(state);
-    let me = watched(&browser, &live.url(&table, 0)).await;
-    let theirs = watched(&other_browser, &live.url(&table, 1)).await;
+    let me = watched(&browser, live.url(&table, 0)).await;
+    let theirs = watched(&other_browser, live.url(&table, 1)).await;
 
     // 1. Dig through graveyard to all 5 destinations: hand, battlefield, exile, lib top, lib bottom.
     tap_on(&me, "[data-pile='graveyard:0'] .img").await;
@@ -3084,9 +3143,9 @@ async fn showing_opens_live_for_recipients_alone_and_lets_them_search_a_shown_li
     rebase_ids(&mut state, 100_000);
 
     let table = live.table(state);
-    let ann = watched(&b0, &live.url(&table, 0)).await;
-    let cloud = watched(&b1, &live.url(&table, 1)).await;
-    let sauron = watched(&b2, &live.url(&table, 2)).await;
+    let ann = watched(&b0, live.url(&table, 0)).await;
+    let cloud = watched(&b1, live.url(&table, 1)).await;
+    let sauron = watched(&b2, live.url(&table, 2)).await;
 
     // 1. Ann shows ONE card in hand (Boros Charm) to Cloud (seat 1) ONLY.
     let charm = reach(&ann, "Boros Charm").await;
@@ -3301,8 +3360,8 @@ impl Proxy {
                         (near.into_split(), far.into_split());
                     let mut cut = watched.clone();
                     tokio::select! {
-                        () = pump(from_near, to_far, watched.clone()) => {}
-                        () = pump(from_far, to_near, watched) => {}
+                        () = pump(from_near, to_far, watched.clone(), Some((addr, server))) => {}
+                        () = pump(from_far, to_near, watched, None) => {}
                         () = async { drop(cut.wait_for(|w| *w == Wire::Cut).await) } => {}
                     }
                 });
@@ -3316,17 +3375,34 @@ impl Proxy {
     }
 
     /// The address of a seat's page, by way of this wire.
-    fn url(&self, table: &StartedTable, seat: Seat) -> String {
-        let secret = &table.seats[seat as usize].1;
-        format!("http://{}{}#{secret}", self.addr, table.join_link)
+    fn url(&self, table: &StartedTable, seat: Seat) -> Address {
+        Address {
+            url: format!("http://{}{}", self.addr, table.join_link),
+            cookie: Some(table.seats[seat as usize].1.clone()),
+        }
     }
 }
 
-async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, mut wire: watch::Receiver<Wire>) {
+/// Carries bytes one way. Towards the server, `origin` is the wire's address and the server's:
+/// the server refuses any origin but its own, so a request through the wire is renamed to it.
+async fn pump(
+    mut from: OwnedReadHalf,
+    mut to: OwnedWriteHalf,
+    mut wire: watch::Receiver<Wire>,
+    origin: Option<(SocketAddr, SocketAddr)>,
+) {
     let mut bytes = [0; 4096];
     while let Ok(n @ 1..) = from.read(&mut bytes).await {
+        let mut sent = bytes[..n].to_vec();
+        if let Some((wire, server)) = origin {
+            let line = |addr| format!("Origin: http://{addr}\r\n").into_bytes();
+            let (was, is) = (line(wire), line(server));
+            if let Some(at) = sent.windows(was.len()).position(|w| w == was) {
+                sent.splice(at..at + was.len(), is);
+            }
+        }
         let open = wire.wait_for(|w| *w != Wire::Silent).await.is_ok();
-        if !open || to.write_all(&bytes[..n]).await.is_err() {
+        if !open || to.write_all(&sent).await.is_err() {
             break;
         }
     }
@@ -3342,7 +3418,7 @@ fn says(css: &str, words: &str) -> String {
 }
 
 /// A tab holding a seat until it is closed.
-async fn seated(browser: &Browser, url: &str) -> Page {
+async fn seated(browser: &Browser, url: impl Into<Address>) -> Page {
     let page = open(browser, url, SIZE).await;
     until(&page, DRAWN).await;
     page
@@ -3368,8 +3444,8 @@ async fn a_line_of_the_log_is_put_back_after_a_later_one_in_every_browser() {
     let live = serve().await;
     let browser = live.browser().await;
     let table = live.table(dealt(2, false));
-    let theirs = listening(&browser, &live.url(&table, 1)).await;
-    let mine = listening(&browser, &live.url(&table, 0)).await;
+    let theirs = listening(&browser, live.url(&table, 1)).await;
+    let mine = listening(&browser, live.url(&table, 0)).await;
     mine.bring_to_front().await.unwrap();
 
     let (ring, lotho) = (card("Sol Ring"), card("Lotho, Corrupt Shirriff"));
@@ -3407,7 +3483,7 @@ async fn a_line_of_the_log_is_put_back_after_a_later_one_in_every_browser() {
     }
 
     // A shuffle can never be put back.
-    send(&mine, &table, 0, json!({ "shuffle": 0 })).await;
+    send(&live, &table, 0, json!({ "shuffle": 0 })).await;
     until(&mine, &says(&line(1), "shuffled")).await;
     assert_eq!(count(&mine, &format!("{} [data-back]", line(1))).await, 0);
 
@@ -3421,6 +3497,8 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
     use DispatchMouseEventType::{MouseMoved, MousePressed, MouseReleased};
     let live = serve().await;
     let browser = live.browser().await;
+    let other = serve().await;
+    let other = other.browser().await;
     let table = live.table(dealt(2, false));
     let proxy = Proxy::before(live.addr).await;
     let mine = browser.new_page("about:blank").await.unwrap();
@@ -3430,11 +3508,10 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
     mine.evaluate_on_new_document("window.t = 0; window.clock = () => window.t;")
         .await
         .unwrap();
-    mine.goto(proxy.url(&table, 0)).await.unwrap();
+    visit(&mine, proxy.url(&table, 0)).await;
     until(&mine, DRAWN).await;
-    let theirs = seated(&browser, &live.url(&table, 1)).await;
+    let theirs = seated(&other, live.url(&table, 1)).await;
     until(&theirs, &gone(".away")).await;
-    mine.bring_to_front().await.unwrap();
 
     let (ring, grave) = (card("Sol Ring"), "#me [data-pile=\"graveyard:0\"]");
     let buried = format!("+document.querySelector(`{grave} b`).textContent");
@@ -3453,7 +3530,7 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
     // The table stays in view, and another player goes on.
     assert_eq!(count(&mine, &ring).await, 1);
     let lose = json!({ "player": { "life": { "seat": 1, "delta": -3 } } });
-    send(&theirs, &table, 1, lose).await;
+    send(&live, &table, 1, lose).await;
     until(&theirs, &says("#me .lifeN", "23")).await;
     mouse(&mine, MouseReleased, to, false, 0).await;
     until(
@@ -3517,7 +3594,8 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
     })
     .unwrap();
     assert_eq!(report.loaded_tables, 1);
-    let listener = Server::bind(parse_listen_addr("127.0.0.1", 0).unwrap())
+    let listener = server
+        .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
         .await
         .unwrap();
     *proxy.to.lock().unwrap() = listener.local_addr().unwrap();
@@ -3544,8 +3622,8 @@ async fn an_absent_players_turn_can_be_passed_and_not_before() {
     let mut state = creatures(2);
     state.moment.active = Some(1);
     let table = live.table(state);
-    let theirs = seated(&browser, &live.url(&table, 1)).await;
-    let mine = seated(&browser, &live.url(&table, 0)).await;
+    let theirs = seated(&browser, live.url(&table, 1)).await;
+    let mine = seated(&browser, live.url(&table, 0)).await;
     mine.bring_to_front().await.unwrap();
 
     until(&mine, &gone(".away")).await;
@@ -3560,7 +3638,7 @@ async fn an_absent_players_turn_can_be_passed_and_not_before() {
     tap_on(&mine, "#turn").await;
     until(&mine, &says("#turn", "Next turnturn 8")).await;
 
-    let theirs = seated(&browser, &live.url(&table, 1)).await;
+    let theirs = seated(&browser, live.url(&table, 1)).await;
     until(&theirs, &says("#turn", "Ann's turnturn 8")).await;
     until(&mine, &gone(".away")).await;
 }
@@ -3586,7 +3664,7 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
     let browser = live.browser().await;
     let mut pages = Vec::new();
     for seat in 0..3 {
-        pages.push(seated(&browser, &live.url(&table, seat)).await);
+        pages.push(seated(&browser, live.url(&table, seat)).await);
     }
     let [ann, cloud, sauron] = &pages[..] else {
         unreachable!()
@@ -3639,14 +3717,16 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
 async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
     let live = serve().await;
     let browser = live.browser().await;
+    let third = serve().await;
+    let third = third.browser().await;
     let mut state = creatures(2);
     add(&mut state, 0, Graveyard, "Big Score");
     let table = live.table(state);
     let proxy = Proxy::before(live.addr).await;
-    let mine = seated(&browser, &live.url(&table, 0)).await;
-    let theirs = seated(&browser, &live.url(&table, 1)).await;
+    let mine = seated(&browser, live.url(&table, 0)).await;
+    let theirs = seated(&browser, live.url(&table, 1)).await;
     // A second screen of theirs, which will miss the ending.
-    let missed = seated(&browser, &proxy.url(&table, 1)).await;
+    let missed = seated(&third, proxy.url(&table, 1)).await;
 
     theirs.bring_to_front().await.unwrap();
     for page in [&mine, &theirs] {

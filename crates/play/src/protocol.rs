@@ -6,7 +6,7 @@ use record::{Fact, Moment, Object, ObjectId, Player, Seat, Seq, Unseen, View};
 use serde::{Deserialize, Deserializer, Serialize};
 use table::{Action, CardMove, CardShow, Pointed, Refusal};
 
-/// Public information about a seated player (never includes the seat's secret).
+/// Public information about a seated player (never includes who holds the seat).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeatPublic {
     pub seat: Seat,
@@ -58,7 +58,6 @@ pub struct CreateTableResp {
     pub table: String,
     pub join_link: String,
     pub seat: Seat,
-    pub secret: String,
     pub seats: Vec<SeatPublic>,
     pub started: bool,
 }
@@ -73,7 +72,6 @@ pub struct JoinTableResp {
     pub table: String,
     pub join_link: String,
     pub seat: Seat,
-    pub secret: String,
     pub seats: Vec<SeatPublic>,
     pub started: bool,
 }
@@ -84,12 +82,15 @@ pub struct TableInfoResp {
     pub life: i32,
     pub seats: Vec<SeatPublic>,
     pub started: bool,
+    /// The caller's own seat, if they have one here.
+    pub you: Option<Seat>,
 }
 
+/// What the page is told of the caller.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BeginTableReq {
-    #[serde(default)]
-    pub secret: Option<String>,
+pub struct MeResp {
+    /// The account's name, where sign-in is on and the account has one.
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

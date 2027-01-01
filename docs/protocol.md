@@ -1,8 +1,25 @@
 # Protocol
 
 `crates/play` serves the page, manages tables over HTTP, and exchanges live game state over a
-WebSocket. Raw record lines (`record::Line`), server seeds and other seats' secrets never leave the
-server.
+WebSocket. Raw record lines (`record::Line`), server seeds, and who holds another player's seat
+never leave the server.
+
+## Who is asking
+
+A seat belongs to a person, and no request, answer or address names one by a secret.
+
+- **With sign-in** (the `PLAY_OIDC_*` settings of `dumpster-kit-oidc`), the person is the signed-in
+  account's `sub`, carried by the kit's session cookie. The kit's `/auth/login`, `/auth/callback`,
+  `/auth/logout` and `/signed-out` are served, and everything else needs a session of an account in
+  the required group: without one, a `GET` is sent to sign in (`303`) and back again, and anything
+  else is `401`; outside the group, everything is `403` with the kit's "Access denied" page.
+- **Without sign-in**, the person is the browser, known by the `play_browser` cookie (`HttpOnly`,
+  `SameSite=Lax`) the server sets on a browser that has none. The server keeps only its hash, and
+  listens on this machine only.
+
+Either way, a request or socket whose `Origin` is not the server's own is `403` before anything
+else: the origin of `PLAY_OIDC_REDIRECT_URL` with sign-in, this machine's own addresses and port
+without.
 
 ## HTTP
 
@@ -13,9 +30,6 @@ All JSON bodies use UTF-8 `application/json`.
 - `GET /` and `GET /table/{join_id}` return the compiled-in HTML page.
 - `GET /page/{file}` returns a file of `crates/play/page/`. `features.js` is generated there: it
   imports every module in `page/features/`.
-
-The page takes its seat's secret from the address's `#` part (`/table/{join_id}#{secret}`), which
-is never sent to the server as part of the page's address, and remembers it in that browser.
 
 ### What a card carries for the page
 
@@ -33,6 +47,13 @@ The game's `commanders` fact, known to all, names the commanders everyone knew a
 `{ "<id>": { "name": "<name>", "owner": 0 } }`. A player's `commander_damage` and `commander_tax`
 facts count by those ids.
 
+### Who the page is for
+
+`GET /api/me`
+
+Response (`200 OK`): `{ "name": "Alice" }`, the account's name, or `null` without sign-in or where
+the account has none. The page starts the name field with it.
+
 ### Create a table
 
 `POST /api/tables`
@@ -49,14 +70,12 @@ Response (`201 Created`):
   "table": "<join_id>",
   "join_link": "/table/<join_id>",
   "seat": 0,
-  "secret": "<seat-0-secret>",
   "seats": [{ "seat": 0, "name": "Alice", "ready": false }],
   "started": false
 }
 ```
 
-Creates a lobby table seated with the creator at seat `0`. `join_link` holds only `join_id`, never
-any seat's secret.
+Creates a lobby table seated with the creator at seat `0`.
 
 ### Read lobby info
 
@@ -68,11 +87,13 @@ Response (`200 OK`):
   "table": "<join_id>",
   "life": 40,
   "seats": [{ "seat": 0, "name": "Alice", "ready": true }, { "seat": 1, "name": "Bob", "ready": false }],
-  "started": false
+  "started": false,
+  "you": null
 }
 ```
 
-Returns `404 Not Found` if the table does not exist or has ended. Never includes any secret.
+`you` is the caller's own seat, or `null`. Returns `404 Not Found` if the table does not exist or
+has ended. Never says who holds a seat.
 
 ### Join a table
 
@@ -89,13 +110,14 @@ Response (`200 OK`):
   "table": "<join_id>",
   "join_link": "/table/<join_id>",
   "seat": 1,
-  "secret": "<seat-1-secret>",
   "seats": [{ "seat": 0, "name": "Alice", "ready": false }, { "seat": 1, "name": "Bob", "ready": false }],
   "started": false
 }
 ```
 
-Seats the caller in seat order (`1`, `2`, `3`) up to four seats. Refused with `409 Conflict` if the
+Seats the caller in seat order (`1`, `2`, `3`) up to four seats. A person who already has a seat
+here is answered with it, and with the name they first took, also once the table is full or the game
+has begun. Otherwise refused with `409 Conflict` if the
 table already has four seats or has already begun, `400 Bad Request` for an empty name, and
 `404 Not Found` if no such table exists. Connected lobby sockets receive an updated `lobby` message.
 
@@ -103,7 +125,7 @@ table already has four seats or has already begun, `400 Bad Request` for an empt
 
 `POST /api/tables/{join_id}/deck`
 
-Authenticates with `Authorization: Bearer <secret>`.
+For the caller's own seat.
 
 Request: one or two pasted lists, played together as one deck.
 ```json
@@ -122,7 +144,7 @@ every wrong line of every list (`list` and `line` count from 0 and 1):
 ```
 
 Also `502 Bad Gateway` if Scryfall cannot be reached, `400 Bad Request` for no list or more than
-two, `401 Unauthorized`, `404 Not Found`, and `409 Conflict` once the game has begun or if the seat
+two, `403 Forbidden` without a seat here, `404 Not Found`, and `409 Conflict` once the game has begun or if the seat
 sent a newer list while this one was being looked up. A list asking for more than 2000 cards has
 a wrong line. A seat is
 `ready` while it holds a deck. The sideboard is left out of the game.
@@ -131,8 +153,7 @@ a wrong line. A seat is
 
 `POST /api/tables/{join_id}/begin`
 
-Authenticates with `Authorization: Bearer <secret>` or JSON `{ "secret": "<secret>" }`. Any seated
-player may begin once at least two players are seated and each has a deck. Commanders start in the
+No body. Any seated player may begin once at least two players are seated and each has a deck. Commanders start in the
 command zone, every other card in its owner's shuffled library; a random player is active on turn 1
 and each seat is dealt seven cards. Each seat's player fact `tokens`, the tokens its deck makes, is
 known only to that seat.
@@ -142,15 +163,15 @@ Response (`200 OK`):
 { "started": true }
 ```
 
-Returns `401 Unauthorized` for an unknown secret and `409 Conflict` if fewer than two players are
+Returns `403 Forbidden` without a seat here and `409 Conflict` if fewer than two players are
 seated, a seat has no deck, or the game has already begun. Connected sockets receive a `snapshot` message.
 
 ## WebSocket
 
-`GET /api/tables/{join_id}/ws?secret=<secret>` (or `Authorization: Bearer <secret>` header).
+`GET /api/tables/{join_id}/ws`, for the caller's own seat.
 
-Rejected before upgrade with `401 Unauthorized` for a missing or unknown secret, and `404 Not Found`
-if the table does not exist or has ended. One seat may hold several open connections at once; every
+Rejected before upgrade with `403 Forbidden` without a seat here, and `404 Not Found` if the table
+does not exist or has ended. One seat may hold several open connections at once; every
 connection for that seat receives its updates.
 
 All WebSocket frames are UTF-8 JSON text objects tagged by `"type"`.
