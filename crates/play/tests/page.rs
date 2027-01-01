@@ -3621,7 +3621,7 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
         |name: &str| format!("#pop [data-do=\"counter\"][data-v=\"1\"][data-name=\"{name}\"]");
     until(&mine, &there(&usual("+0/+1"))).await;
     does(&mine, &usual("+1/+0")).await;
-    let pumped = format!("{goblin} [data-tip=\"1 +1/+0 counter\"] ~ .pt");
+    let pumped = format!("{goblin}:has([data-tip=\"1 +1/+0 counter\"]) .pt");
     for page in [&mine, &theirs] {
         says(page, &pumped, "2/1").await;
     }
@@ -3641,7 +3641,7 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
     does(&mine, &usual("−1/−1")).await;
     type_into(&mine, "#pop #counter", "-1/-1").await;
     does(&mine, "#pop [data-do=\"named\"]").await;
-    let shrunk = format!("{goblin} [data-tip=\"2 −1/−1 counters\"] ~ .pt");
+    let shrunk = format!("{goblin}:has([data-tip=\"2 −1/−1 counters\"]) .pt");
     says(&theirs, &shrunk, "-1/-1").await;
     press(&mine, "Escape").await;
 
