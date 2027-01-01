@@ -171,8 +171,9 @@ async fn until(page: &Page, js: &str) {
     }
 }
 
-/// Nothing is flying.
-const STILL: &str = "document.getAnimations().every((a) => !a.id.startsWith('fly'))";
+/// Nothing is flying, and no menu is still growing into its place.
+const STILL: &str =
+    "document.getAnimations().every((a) => !a.id.startsWith('fly') && a.animationName !== 'in')";
 
 /// The middle of the first element `css` finds, once it has landed.
 async fn centre(page: &Page, css: &str) -> Point {
