@@ -832,7 +832,22 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                 },
                 7 => Change::Damage([-2, -1, 1, 3][dice.under(4)]),
                 8 => Change::TurnOver,
-                9 => Change::FaceDown(dice.chance(2)),
+                9 if dice.chance(2) => Change::FaceDown(true),
+                9 => {
+                    // A face-down card this seat knows, or there would rarely be one to turn up.
+                    let down = state.objects.iter().find(|(_, o)| {
+                        o.zone == Battlefield
+                            && board::face_down(o)
+                            && match &o.card_known {
+                                Known::All => true,
+                                Known::Only(s) => s.contains(&seat),
+                            }
+                    });
+                    return Action::Card(CardChange {
+                        cards: vec![down.map_or(0, |(id, _)| *id)],
+                        change: Change::FaceDown(false),
+                    });
+                }
                 10 => Change::Control(dice.under(seats as usize) as Seat),
                 _ => {
                     let bf: Vec<_> = state
