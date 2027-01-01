@@ -10,7 +10,7 @@ use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverridePar
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
 use play::{Config, Server, StartedTable, parse_listen_addr};
-use record::{Seat, State, ZoneKind::Battlefield};
+use record::{Link, Seat, State, Target, ZoneKind::Battlefield};
 use serde_json::{Value, json};
 use support::{add, attach, dealt, fact, players};
 use tempfile::TempDir;
@@ -185,6 +185,13 @@ async fn an_opponents_board_is_turned_to_face_you() {
         let at = spot.map_or([0.45, 0.8], |(_, at)| *at);
         o.facts.insert("position".into(), fact(json!(at)));
     }
+    // A card attached to a player has no position, and finds a free place.
+    let curse = add(&mut state, 1, Battlefield, "Arcane Signet");
+    let link = Link {
+        name: "attached_to".into(),
+        to: Target::Player(0),
+    };
+    state.objects.get_mut(&curse).unwrap().links.push(link);
     let arranged = live.table(state);
 
     for table in [&loose, &arranged] {
@@ -214,6 +221,7 @@ async fn an_opponents_board_is_turned_to_face_you() {
         assert_eq!(mine[1] < 0.5, y < 0.5, "{name} is at {mine:?}");
         assert_eq!(theirs[1] > 0.5, y < 0.5, "{name} is at {theirs:?}");
     }
+    assert_eq!(eval(&page, FAULTS).await, json!([]));
 }
 
 #[tokio::test]

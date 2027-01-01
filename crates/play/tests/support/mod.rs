@@ -244,6 +244,7 @@ pub fn dealt(seats: Seat, crowded: bool) -> State {
     attach(&mut state, sword, cloud);
     let o = state.objects.get_mut(&cloud).unwrap();
     o.looks.power = Some("7".into());
+    o.looks.toughness = Some("6".into());
     o.facts.insert("printed_pt".into(), fact(json!(["4", "4"])));
 
     if crowded {

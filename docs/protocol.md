@@ -11,6 +11,19 @@ All JSON bodies use UTF-8 `application/json`.
 ### Page
 
 - `GET /` and `GET /table/{join_id}` return the compiled-in HTML page.
+- `GET /page/{file}` returns a file of `crates/play/page/`. `features.js` is generated there: it
+  imports every module in `page/features/`.
+
+The page takes its seat's secret from the address's `#` part (`/table/{join_id}#{secret}`), which
+is never sent to the server as part of the page's address, and remembers it in that browser.
+
+### What a card carries for the page
+
+Two facts on a card, supplied in the starting state and kept with the card across zones, each known
+only to those who may know which card it is:
+
+- `pictures`: `{ "art": "<address>", "back_art": "<address>" }` (`back_art` only for two faces)
+- `makes`: the mana it can make, such as `["W", "B"]`
 
 ### Create a table
 

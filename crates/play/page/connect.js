@@ -34,7 +34,7 @@ export function connect(join, secret, { show, say }) {
     else if (message.type === "update") {
       apply(view, message.delta);
       show(view);
-    } else if (message.type === "reply" && message.view) show((view = message.view));
+    }
   };
   socket.onclose = () => {
     if (!heard) say("This table can't be opened from here.");
