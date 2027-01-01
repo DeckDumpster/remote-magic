@@ -5,7 +5,8 @@
 //! controller's board, as that player sees it), `face_down`, `printed` (the looks a face-down card
 //! gets back), `back_face`, `other_face`, `printed_pt`, `markers`, `note`, `boost`, `fresh`,
 //! `commander`, `commander_damage`, `commander_tax`, and on a card turned over in a reveal
-//! `revealed`. The value of `face_down` is the seat that put the card down.
+//! `revealed`. The value of `face_down` is the seat that put the card down. `pictures` and `makes`
+//! come with the starting state and stay with the card, known only to those who may know it.
 //!
 //! A line says who did it in its `by` fact, which cards it was about in `cards`, which it moved or
 //! changed in `moved`, who lost track of which in `lost`, and an undo which line it put back in
@@ -201,8 +202,9 @@ pub struct Table {
 impl Table {
     /// A table that starts at `start`, which the first line holds whole. None unless its seats are
     /// two to four, numbered from 0. All chance follows from `seed`.
-    pub fn new(start: State, seed: u64) -> Option<Table> {
+    pub fn new(mut start: State, seed: u64) -> Option<Table> {
         valid_seats(&start)?;
+        cards::hold_back(&mut start);
         let next = start.objects.keys().next_back().map_or(1, |id| id + 1);
         let what = What::State(Box::new(start.clone()));
         Some(Table {
@@ -214,8 +216,9 @@ impl Table {
     }
 
     /// A table with a record [`Header`] at line 0 and `start` at line 1.
-    pub fn with_header(header: Header, start: State, seed: u64) -> Option<Table> {
+    pub fn with_header(header: Header, mut start: State, seed: u64) -> Option<Table> {
         valid_seats(&start)?;
+        cards::hold_back(&mut start);
         let next = start.objects.keys().next_back().map_or(1, |id| id + 1);
         let lines = vec![
             Line {
@@ -489,6 +492,7 @@ impl Table {
         if let Err(refusal) = result {
             return Ok(Err(refusal));
         }
+        cards::hold_back(&mut after);
         let sets = self.state.until(&after);
         if sets.is_empty() && !did.always {
             return Ok(Ok(Vec::new()));

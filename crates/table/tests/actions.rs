@@ -1280,3 +1280,51 @@ fn chance_is_seeded_holds_no_seed_in_record_and_can_be_undone() {
     }
     assert!(results.len() > 1);
 }
+
+#[test]
+fn a_card_keeps_its_pictures_and_a_copy_takes_the_face_it_shows() {
+    let mut start = game(2);
+    let dfc = add_dfc(
+        &mut start,
+        0,
+        Hand,
+        "Delver",
+        "Aberration",
+        ["1", "1"],
+        ["3", "2"],
+    );
+    let pictures = serde_json::json!({ "art": "front", "back_art": "back" });
+    start.objects.get_mut(&dfc).unwrap().facts.insert(
+        cards::PICTURES.into(),
+        Fact {
+            value: pictures.clone(),
+            known: Known::All,
+        },
+    );
+    let mut table = Table::new(start, 1).unwrap();
+    let told = |table: &Table| {
+        let view = table.state().seen_by(1);
+        let mut found = view.objects.values();
+        found.any(|o| o.facts.contains_key(cards::PICTURES))
+    };
+    assert!(!told(&table), "a card in another's hand has no picture");
+
+    act(&mut table, 0, move_cards(&[dfc], 0, Battlefield));
+    let on_board = find(&table, "Delver");
+    assert!(told(&table));
+    act(&mut table, 0, change(&[on_board], Change::TurnOver));
+    let copy = Action::Make(Make::Copy {
+        seat: 0,
+        of: on_board,
+        count: 1,
+    });
+    act(&mut table, 0, copy);
+    let mut copies = table.state().objects.values();
+    let copy = copies.find(|o| o.kind == "copy").unwrap();
+    assert_eq!(copy.facts[cards::PICTURES].value["art"], "back");
+
+    act(&mut table, 0, move_cards(&[on_board], 0, Graveyard));
+    let mut left = table.state().objects.values();
+    let buried = left.find(|o| o.zone == Graveyard).unwrap();
+    assert_eq!(buried.facts[cards::PICTURES].value, pictures);
+}

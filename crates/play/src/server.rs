@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path as AxumPath, Query, Request, State as AxumState};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
@@ -31,7 +31,8 @@ use crate::store::{
 };
 use crate::ws::{self, ServerSocket};
 
-const PLACEHOLDER_HTML: &str = include_str!("../page/index.html");
+// `FILES`: every file in `page/`, by name.
+include!(concat!(env!("OUT_DIR"), "/page.rs"));
 
 /// Server configuration.
 pub struct Config {
@@ -197,6 +198,7 @@ impl Server {
         Router::new()
             .route("/", get(serve_page))
             .route("/table/{join_id}", get(serve_page))
+            .route("/page/{*file}", get(serve_file))
             .route("/api/tables", post(create_table))
             .route("/api/tables/{join_id}", get(get_table))
             .route("/api/tables/{join_id}/join", post(join_table))
@@ -233,8 +235,25 @@ impl Server {
     }
 }
 
-async fn serve_page() -> Html<&'static str> {
-    Html(PLACEHOLDER_HTML)
+async fn serve_page() -> Response {
+    page_file("index.html")
+}
+
+async fn serve_file(AxumPath(file): AxumPath<String>) -> Response {
+    page_file(&file)
+}
+
+fn page_file(name: &str) -> Response {
+    let Some((_, text)) = FILES.iter().find(|(file, _)| *file == name) else {
+        return (StatusCode::NOT_FOUND, "no such file").into_response();
+    };
+    let kind = match name.rsplit_once('.') {
+        Some((_, "js")) => "text/javascript",
+        Some((_, "css")) => "text/css",
+        _ => "text/html",
+    };
+    let kind = format!("{kind}; charset=utf-8");
+    ([(header::CONTENT_TYPE, kind)], *text).into_response()
 }
 
 async fn create_table(

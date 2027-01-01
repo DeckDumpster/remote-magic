@@ -260,7 +260,15 @@ fn add_card(
         damage: 0,
         counters: BTreeMap::new(),
         links: Vec::new(),
-        facts: BTreeMap::new(),
+        // Said to be for everyone, so the leak search sees that the table holds it back.
+        facts: [(
+            "pictures".to_string(),
+            record::Fact {
+                value: serde_json::json!({ "art": format!("/pictures/{name}") }),
+                known: Known::All,
+            },
+        )]
+        .into(),
     };
     state.objects.insert(id, object);
     id

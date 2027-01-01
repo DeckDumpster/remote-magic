@@ -240,6 +240,11 @@ fn fresh(old: Object, was: ObjectId, zone: ZoneKind) -> Object {
     {
         facts.insert(cards::OTHER_FACE.into(), fact(val, known.clone()));
     }
+    for name in [cards::PICTURES, cards::MAKES] {
+        if let Some(kept) = old.facts.get(name) {
+            facts.insert(name.into(), fact(kept.value.clone(), known.clone()));
+        }
+    }
     if zone == ZoneKind::Battlefield {
         facts.insert(cards::FRESH.into(), fact(true, Known::All));
     }
