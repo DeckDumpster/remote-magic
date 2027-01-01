@@ -12,9 +12,9 @@ const say = (text) => {
   line.hidden = !text;
 };
 
-const show = (view) => {
+const show = (view, news) => {
   say("");
-  draw(view);
+  draw(view, news);
 };
 addEventListener("resize", redraw);
 

@@ -11,6 +11,10 @@ A virtual table for playing Magic: The Gathering live with friends, two to four 
 | `crates/record` | the saved game's format, shared with commander-lab |
 | `mockup/` | the reference for the page; never shipped |
 
-`bash gate.sh` runs every check, in the image named in `.spira/testenv.toml`. Everything is Rust, except the page: plain HTML, CSS and JavaScript modules with no build step.
+`bash gate.sh` runs every check, in the image named in `.spira/testenv.toml`. Outside it,
+`PLAY_CHROMIUM=/path/to/chrome cargo run --release -p play --example speed` reports what one tap costs
+the page at four seats; the mock-up takes about 16 ms.
+
+Everything is Rust, except the page: plain HTML, CSS and JavaScript modules with no build step.
 
 Magic: The Gathering is property of Wizards of the Coast. This is an unofficial fan project, and card pictures load from Scryfall.

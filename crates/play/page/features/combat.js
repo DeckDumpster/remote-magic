@@ -97,18 +97,27 @@ addEventListener(
 );
 
 // ---- arrows ----
-const middle = (e) => {
+// Where a card comes to rest, though it is still in the air towards there.
+const rest = (e) => {
+  const flights = e.getAnimations().filter((a) => a.id.startsWith("fly")), was = flights.map((a) => a.currentTime);
+  // Just short of the end, so that none counts as finished.
+  for (const a of flights) a.currentTime = a.effect.getComputedTiming().endTime - 0.01;
   const r = e.getBoundingClientRect();
+  flights.forEach((a, n) => (a.currentTime = was[n]));
+  return r;
+};
+const middle = (e) => {
+  const r = rest(e);
   return [r.x + r.width / 2, r.y + r.height / 2];
 };
-const elementOf = (id) => $$("#table .tile, #stack .sc").find((e) => e.dataset.ids.split(",").includes(String(id)));
+const elementOf = (id) => $$("#table .tile[data-ids], #stack .sc").find((e) => e.dataset.ids.split(",").includes(String(id)));
 const portrait = (seat) => $(`#table [data-face="${seat}"]`);
 // A card's element, or its controller's portrait while their board is a strip.
 const cardEnd = (id) => elementOf(id) ?? (ui.view.objects[id] && portrait(ui.view.objects[id].controller));
 const targetEnd = (to) => (to.player === undefined ? elementOf(to.object) : portrait(to.player));
 const named = (to) => (to.player === undefined ? to.object : `player:${to.player}`);
 const edge = (e, [, y]) => {
-  const r = e.getBoundingClientRect();
+  const r = rest(e);
   return [r.x + r.width / 2, y < r.y + r.height / 2 ? r.y + 6 : r.bottom - 6];
 };
 const short = ([a, b], [c, d], by) => {
@@ -162,7 +171,7 @@ addEventListener("pointermove", (event) => {
 drawn.push(() => {
   const mode = ui.aiming?.mode;
   for (const face of $$("#table .face")) face.classList.toggle("aimable", (mode === "attack" && rivals().includes(Number(face.dataset.face))) || mode === "point");
-  for (const tile of $$("#table .tile")) {
+  for (const tile of $$("#table .tile[data-ids]")) {
     const id = Number(tile.dataset.ids.split(",").at(-1));
     tile.classList.toggle("aimable", mode === "point" || (mode === "attack" && walker(id)) || (mode === "block" && play.card(id).attacking));
   }

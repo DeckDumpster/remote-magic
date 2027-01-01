@@ -66,6 +66,9 @@ pub struct BeginTableResp {
 pub struct LogEntry {
     pub seq: Seq,
     pub text: String,
+    /// The seat that acted, for a line a seat made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Seat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undoes: Option<Seq>,
 }

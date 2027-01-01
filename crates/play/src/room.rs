@@ -395,6 +395,7 @@ impl Room {
                             log: LogEntry {
                                 seq: event_seq,
                                 text,
+                                by: table.by(event_seq),
                                 undoes,
                             },
                             moves,
@@ -692,6 +693,7 @@ fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
             log.push(LogEntry {
                 seq: line.seq,
                 text,
+                by: table.by(line.seq),
                 undoes: table.undoes(line.seq),
             });
         }

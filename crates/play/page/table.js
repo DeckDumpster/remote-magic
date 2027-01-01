@@ -5,6 +5,7 @@ import { field } from "./field.js";
 import { drawHand } from "./hand.js";
 import { hud, piles } from "./hud.js";
 import { drawn } from "./lists.js";
+import * as motion from "./motion.js";
 import { dress, lay, paint } from "./paint.js";
 import { picture } from "./text.js";
 
@@ -42,7 +43,8 @@ function boards(view) {
   return found;
 }
 
-export function draw(view) {
+export function draw(view, news = {}) {
+  const was = news.reset ? null : ui.view, before = motion.snapshot();
   ui.view = view;
   const seats = Object.keys(view.players).map(Number).sort((a, b) => a - b), you = view.you;
   const others = [...seats.slice(seats.indexOf(you) + 1), ...seats.slice(0, seats.indexOf(you))];
@@ -103,4 +105,5 @@ export function draw(view) {
   paint($("#mats"), places.map(([i, s]) => `<div style="${s}"><div class="mat" style="${picture(portraits[i])}"></div></div>`).join(""));
   drawHand(view, W);
   drawn.forEach((after) => after());
+  motion.play(before, was, view, news);
 }

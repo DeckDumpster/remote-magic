@@ -72,6 +72,15 @@ impl Table {
         event.facts.get(UNDOES)?.value.as_u64()
     }
 
+    /// The seat that made line `seq`, if it is an event a seat made.
+    pub fn by(&self, seq: Seq) -> Option<Seat> {
+        let line = self.lines().get(usize::try_from(seq).ok()?)?;
+        let What::Event(event) = &line.what else {
+            return None;
+        };
+        event.by()
+    }
+
     /// Resolves `id` for `seat`, given the last line `last_seq` the seat's page has heard.
     pub fn resolve_for_seat(&self, seat: Seat, last_seq: Seq, id: ObjectId) -> CardResolution {
         let start = (last_seq as usize).saturating_add(1);
