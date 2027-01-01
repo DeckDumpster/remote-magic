@@ -1679,7 +1679,7 @@ async fn a_planeswalker_is_attacked_and_one_opponent_is_attacked_at_once() {
     }
     tap_on(&mine, "[data-stand]").await;
     for page in [&mine, &theirs] {
-        until(page, &gone("#arrows path")).await;
+        until(page, &gone("#arrows g > *")).await;
     }
 }
 
@@ -1780,7 +1780,7 @@ async fn two_players_are_attacked_and_two_creatures_block_one() {
     for page in [&theirs, &mine] {
         until(
             page,
-            &gone("#arrows path, #arrows .clash, .tile.attack, .tile.block, [data-stand]"),
+            &gone("#arrows g > *, .tile.attack, .tile.block, [data-stand]"),
         )
         .await;
     }
