@@ -112,6 +112,8 @@ bar.addEventListener("click", (event) => {
 export function choose(title, choices, [x, y]) {
   pop.innerHTML = `<h4>${esc(title)}</h4><div class="row">${choices.map(([label], n) => `<button data-n="${n}">${esc(label)}</button>`).join("")}</div>`;
   pop.hidden = false;
+  // The close-up would cover what is being chosen from.
+  $("#peek").hidden = true;
   pop.style.left = `${play.within(x, 8, innerWidth - pop.offsetWidth - 8)}px`;
   pop.style.top = `${play.within(y, 8, innerHeight - pop.offsetHeight - 8)}px`;
   pop.onclick = (event) => {

@@ -42,7 +42,7 @@ addEventListener("click", (event) => {
   if (!cards.length) return;
   at = [event.clientX, event.clientY];
   if (zone === "command" && cards.length === 1) return cast(cards[0].id);
-  const whose = owner === ui.view.you ? "Your" : `${who(ui.view, owner)}'s`;
+  const whose = owner === ui.view.you ? "your" : `${who(ui.view, owner)}'s`;
   choose(`Cast from ${whose} ${zone === "command" ? "command zone" : zone}`, cards.map((c) => [c.name, () => cast(c.id)]), at);
 });
 
