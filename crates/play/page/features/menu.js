@@ -205,7 +205,7 @@ export function choose(title, choices, spot) {
 }
 
 function drawTable(view) {
-  const yours = view.moment.active === view.you, turn = $("#me .turn");
+  const yours = view.moment.active === view.you, turn = $("#turnplace");
   const links = Object.values(view.objects).flatMap((o) => (o.links ?? []).map((l) => [o, l]));
   const attacks = links.filter(([, l]) => l.name === "attacks");
   const onMe = attacks.some(([, l]) => l.to.player === view.you || view.objects[l.to.object]?.controller === view.you);
