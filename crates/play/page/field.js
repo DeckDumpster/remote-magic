@@ -126,10 +126,16 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan, whe
   }
 
   const spare = Math.max(0, H - p.tall), fh = p.w / WIDE, sh = p.s / WIDE;
+  // Where a row `total` wide starts: in the middle of the board, moved aside only as far as what
+  // stands at the sides of its `room` makes it.
+  const ends = (total, x0, room) => [x0, x0 + room - total].sort((a, b) => a - b);
+  const starts = (total, x0, room) => {
+    const [low, high] = ends(total, x0, room);
+    return Math.max(low, Math.min(high, (W - total) / 2));
+  };
   const line = (gs, w, cy, x0, room) => {
     const gap = w * 0.1, wide = (g) => (g ? units(g) * w : w * 0.25), total = gs.reduce((n, g) => n + wide(g) + gap, -gap);
-    // In the middle of the board, moved aside only as far as what stands at the sides makes it.
-    const [low, high] = [x0, x0 + room - total].sort((a, b) => a - b), start = Math.max(low, Math.min(high, (W - total) / 2));
+    const [low, high] = ends(total, x0, room), start = starts(total, x0, room);
     let x = start;
     const xs = gs.map((g) => {
       const middle = x + w / 2;
@@ -147,7 +153,8 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan, whe
   if (foes.length && p.a.length) {
     const len = p.a[0].length, free = front.filter((g) => !foes.includes(g));
     const head = [...foes.slice(0, len), ...free.splice(0, Math.max(0, len - foes.length))];
-    const places = head.map((_, n) => fl + FW / 2 + (n - (head.length - 1) / 2) * p.w * 1.1), order = Array(head.length);
+    const step = p.w * 1.1, first = starts(head.length * step, fl, FW) + step / 2;
+    const places = head.map((_, n) => first + n * step), order = Array(head.length);
     const met = head.filter((g) => foes.includes(g)).sort((a, b) => to(a) - to(b));
     for (const g of met) {
       const [nearest] = places.map((_, n) => n).filter((n) => !order[n]).sort((a, b) => Math.abs(places[a] - to(g)) - Math.abs(places[b] - to(g)));

@@ -75,7 +75,7 @@ export function draw(view, news = {}) {
   }
 
   const opps = $("#opps");
-  if (opps.children.length !== others.length) opps.innerHTML = others.map(() => `<section><div class="field"></div><div class="hud"></div><div class="piles"></div><div class="theirs"></div></section>`).join("");
+  if (opps.children.length !== others.length) opps.innerHTML = others.map(() => `<section><div class="field"></div><div class="hud"></div><div class="piles"></div><div class="top-hand"></div></section>`).join("");
   const places = others.map((i, n) => {
     const section = opps.children[n], [f, h, p, b] = section.children;
     const { x, w, slim } = spans[i];
