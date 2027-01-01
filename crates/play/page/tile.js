@@ -40,18 +40,19 @@ function ptTip(c, pt) {
   return tip(`${pt.now[0]} power, ${pt.now[1]} toughness`, why.filter(Boolean).join(". "));
 }
 
-export function tile(ids, c, { x, y, w, z, cls = "", lean, portraits, names }) {
+export function tile(ids, c, { x, y, w, z, cls = "", lean, portraits, names, sel }) {
+  const picked = sel ? ids.filter((i) => sel.has(i)).length : 0;
   const [a, b] = frame(c), pt = size(c), coins = Object.entries(c.counters);
   const making = tip(`Makes ${c.makes.map(mana).join(" or ")} mana`);
   const makes = c.makes.length > 3 ? `<i class="any" ${making}></i>` : c.makes.map((m) => `<i style="${picture(symbol(m))}" ${tip(`Makes ${mana(m)} mana`)}></i>`).join("");
   const hurt = pt && c.damage ? `<s>${Math.max(0, pt.now[1] - c.damage)}</s>` : esc(pt?.text[1] ?? "");
-  const classes = ["tile", c.tapped && "tapped", c.token && "token", c.down && "down", c.creature && "big", c.attacking && "attack", c.blocking && "block", cls].filter(Boolean).join(" ");
-  const style = `left:${x}px;top:${y}px;width:${w}px;height:${w / 1.12}px;z-index:${z};${lean ? `rotate:9deg;transform-origin:calc(50% - ${lean[0]}px) calc(50% + ${lean[1]}px);` : ""}--w:${w};--k:${w / 120};--a:${a};--b:${b};--t:${light(a) ? "#17130c" : "#fff"}`;
+  const classes = ["tile", c.tapped && "tapped", c.token && "token", c.down && "down", c.creature && "big", c.attacking && "attack", c.blocking && "block", picked && "sel", cls].filter(Boolean).join(" ");
+  const style = `left:${x}px;top:${y}px;width:${w}px;height:${w / 1.12}px;z-index:${z};--z:${z};${lean ? `rotate:9deg;transform-origin:calc(50% - ${lean[0]}px) calc(50% + ${lean[1]}px);` : ""}--w:${w};--k:${w / 120};--a:${a};--b:${b};--t:${light(a) ? "#17130c" : "#fff"}`;
   const deep = [10, 5].filter((_, i) => ids.length > 2 - i).map((by) => `<div class="deep" style="translate:calc(${by}px*var(--k)) calc(-${by}px*var(--k))"></div>`).join("");
   return `<div class="${classes}" data-ids="${ids.join(",")}" role="img" aria-label="${esc(c.name)}" style="${style}">
     ${deep}<div class="in"><h6>${esc(c.name)}</h6><div class="art" style="${picture(c.art)}"></div></div>
     ${rail(c)}${coins.length ? `<div class="coins">${coins.map(([name, n]) => `<span class="coin" ${tip(`${n} ${name} counter${n === 1 ? "" : "s"}`, meaning(name))} style="--c:${COUNTERS[name]?.[0] ?? "#ddd"}">${COUNTERS[name]?.[1] ?? "✷"}${n}</span>`).join("")}</div>` : ""}
     ${makes && !c.creature ? `<div class="mana">${makes}</div>` : ""}${c.tapped ? `<div class="tapmark" ${tip("Tapped")} style="${picture(symbol("T"))}"></div>` : ""}
     ${c.note ? `<div class="note">${esc(c.note)}</div>` : ""}${pt ? `<div class="pt ${pt.way > 0 ? "up" : pt.way < 0 ? "dn" : ""}" ${ptTip(c, pt)}>${esc(pt.text[0])}<u>/</u>${hurt}</div>` : ""}
-    ${c.owner !== c.controller ? `<div class="from" ${tip(`${names[c.owner]} own${c.owner === names.you ? "" : "s"} this`, "It goes to its owner when it leaves")} style="--p:${PLAYER[c.owner]};${picture(portraits[c.owner])}"></div>` : ""}${ids.length > 1 ? `<div class="qty" ${tip(`${ids.length} together`)}>×${ids.length}</div>` : ""}</div>`;
+    ${c.owner !== c.controller ? `<div class="from" ${tip(`${names[c.owner]} own${c.owner === names.you ? "" : "s"} this`, "It goes to its owner when it leaves")} style="--p:${PLAYER[c.owner]};${picture(portraits[c.owner])}"></div>` : ""}${ids.length > 1 ? `<div class="qty" ${tip(`${ids.length} together`, "Click to spread them out. Shift-click to tap one")}>${picked && picked < ids.length ? `${picked} of ${ids.length}` : `×${ids.length}`}</div>` : ""}</div>`;
 }

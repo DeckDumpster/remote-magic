@@ -145,7 +145,7 @@ Begins the game from the lobby once at least two seats are filled.
 - `last_seq`: the latest line number (`seq`) this page has heard.
 - `action`: a serialized `table::Action` (`snake_case` variants):
   - `{ "move": { "from": { "cards": [...] } | { "top": { "seat": 0, "count": 1 } }, "to": { "seat": 0, "zone": "battlefield", "place": "top" | "bottom" | { "nth": 0 } | { "spot": { "at": [0.5, 0.5], "others": [] } }, "tapped": false, "face_down": false } } }`
-  - `{ "card": { "cards": [...], "change": { "tap": true } | { "counter": { "name": "+1/+1", "delta": 1 } } | { "mark": { "name": "Flying", "until_end_of_turn": false } } | { "unmark": { "name": "Flying" } } | { "note": "text" } | { "set_pt": ["3", "3"] } | { "boost": { "power": 2, "toughness": 2 } } | { "damage": 2 } | "turn_over" | { "face_down": true } | { "control": 1 } | { "attach": { "object": 5 } | { "player": 1 } | null } } }`
+  - `{ "card": { "cards": [...], "change": { "tap": true } | { "counter": { "name": "+1/+1", "delta": 1 } } | { "mark": { "name": "Flying", "until_end_of_turn": false } } | { "unmark": { "name": "Flying" } } | { "note": "text" } | { "set_pt": ["3", "3"] } | { "boost": { "power": 2, "toughness": 2 } } | { "damage": 2 } | "turn_over" | { "face_down": true } | { "control": 1 } | { "attach": { "object": 5 } | { "player": 1 } | null } | { "take_off": [0.5, 0.5] } } }`
   - `{ "combat": { "attack": { "cards": [...], "target": { "player": 1 } | { "object": 5 } } } | { "block": { "cards": [...], "attacker": 5 } } | "end" }`
   - `{ "make": { "token": { "seat": 0, "looks": { ... }, "count": 1 } } | { "copy": { "seat": 0, "of": 5, "count": 1 } } | { "emblem": { "seat": 0, "name": "...", "text": "...", "count": 1 } } }`
   - `{ "player": { "life": { "seat": 0, "delta": -3 } } | { "counter": { "seat": 0, "name": "poison", "delta": 1 } } | { "commander_damage": { "seat": 1, "commander": 5, "delta": 3 } } | { "commander_tax": { "commander": 5, "delta": 2 } } | { "out": { "seat": 1 } } }`
@@ -158,6 +158,8 @@ Begins the game from the lobby once at least two seats are filled.
   - `{ "stop": "battlefield" | "hand" | "rest" }`
   - `{ "show": { "what": "hand" | "library" | { "cards": [...] }, "to": 1 } }` (`to` optional / `null` for everyone)
   - `{ "shuffle": 0 }`
+  - `{ "slide": { "seat": 0, "cards": [[5, [0.2, 0.4]]], "others": [[6, [0.5, 0.5]]] } }`: cards of `seat`'s board, each to its own spot, which lie on top. `others` is where that board's other cards are drawn, kept if it is not yet arranged
+  - `{ "tidy": 0 }`: takes every card of that seat's board off its spot
 
 **Clashes and own quick actions:**
 - If the acting seat's own earlier actions after `last_seq` gave a card a new object id, and the

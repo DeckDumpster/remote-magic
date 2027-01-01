@@ -1,4 +1,5 @@
-// The seat this browser holds, and the view the server keeps up to date for it.
+// The seat this browser holds, the view the server keeps up to date for it, and what this page has
+// asked for that the server has not answered yet.
 
 // The address's # part holds the secret, and the browser remembers it for the table.
 export function seat() {
@@ -22,21 +23,85 @@ function apply(view, delta) {
   }
 }
 
-export function connect(join, secret, { show, say }) {
+// Lines that did not undo another, newest last; what `undo the last thing` works back through.
+export const log = [];
+let socket = null, base = null, seq = 0, asked = 0, on = null;
+// By request id: what a sent action should show before the answer, and who waits for the answer.
+const waiting = new Map();
+// A card that changed zones has a new id, and what is still waiting goes by the old one.
+const renamed = new Map();
+export const now = (id) => (renamed.has(id) ? now(renamed.get(id)) : id);
+
+// The server's view with this page's unanswered actions done to it. Each says what should be, not
+// what to add, so doing one again to a view that already has it changes nothing.
+function show() {
+  const guesses = [...waiting.values()].filter((w) => w.guess);
+  let view = base;
+  if (guesses.length) {
+    view = structuredClone(base);
+    for (const w of guesses) w.guess(view, now);
+  }
+  on.show(view);
+}
+
+const entry = (line) => line.undoes === undefined && log.push(line.seq);
+
+function send(message, wait) {
+  const id = ++asked;
+  return new Promise((answer) => {
+    waiting.set(id, { ...wait, answer });
+    // The action may be worked out from the table as it will look.
+    if (wait.guess) show();
+    socket.send(JSON.stringify({ ...message(), id }));
+  });
+}
+
+// Does `action`, showing at once what `guess` does to the view. `action` may be a function, asked
+// once the guess is on the screen. Gives the server's reply; a refusal is said unless `quiet` holds
+// its reason.
+export const act = (action, guess, quiet = []) =>
+  send(() => ({ type: "act", last_seq: seq, action: typeof action === "function" ? action() : action }), { guess, quiet });
+
+// What Undo would put back on a card.
+export const ask = (card) => send(() => ({ type: "undo_info", card }), {});
+
+export function connect(join, secret, page) {
+  on = page;
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  const socket = new WebSocket(`${scheme}://${location.host}/api/tables/${join}/ws?secret=${encodeURIComponent(secret)}`);
-  let view = null, heard = false;
+  socket = new WebSocket(`${scheme}://${location.host}/api/tables/${join}/ws?secret=${encodeURIComponent(secret)}`);
+  let heard = false;
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     heard = true;
-    if (message.type === "lobby") say("The game has not begun yet.");
-    else if (message.type === "snapshot") show((view = message.view));
-    else if (message.type === "update") {
-      apply(view, message.delta);
-      show(view);
+    if (message.type === "lobby") on.say("The game has not begun yet.");
+    else if (message.type === "snapshot") {
+      [base, seq] = [message.view, message.seq];
+      log.length = 0;
+      message.log.forEach(entry);
+      show();
+    } else if (message.type === "update") {
+      apply(base, message.delta);
+      seq = message.seq;
+      entry(message.log);
+      for (const { from_id, to_id } of message.moves ?? []) {
+        if (from_id === undefined || to_id === undefined || from_id === to_id) continue;
+        renamed.set(from_id, to_id);
+        on.renamed(from_id, to_id);
+      }
+      show();
+    } else {
+      const wait = waiting.get(message.id);
+      waiting.delete(message.id);
+      if (message.type === "reply" && message.ok) seq = Math.max(seq, message.seq ?? 0);
+      else if (message.type === "reply") {
+        if (message.view) [base, seq] = [message.view, message.seq];
+        if (!wait?.quiet.includes(message.reason)) on.hint(message.message);
+      }
+      if (message.type === "reply") show();
+      wait?.answer(message);
     }
   };
   socket.onclose = () => {
-    if (!heard) say("This table can't be opened from here.");
+    if (!heard) on.say("This table can't be opened from here.");
   };
 }

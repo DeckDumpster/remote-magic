@@ -48,6 +48,28 @@ pub(crate) fn arranged(state: &State, seat: Seat) -> bool {
     on.any(|o| o.facts.contains_key(POSITION))
 }
 
+/// Whether a spot is on a board.
+pub(crate) fn on_board(at: &[f64; 2]) -> bool {
+    at.iter().all(|v| (0.0..=1.0).contains(v))
+}
+
+/// Keeps the cards of `seat`'s board, all but `moving`, where `drawn` says they are.
+pub(crate) fn hold(
+    state: &mut State,
+    seat: Seat,
+    drawn: &[(ObjectId, [f64; 2])],
+    moving: &[ObjectId],
+) {
+    for (id, at) in drawn {
+        let there = state.objects.get(id).is_some_and(|o| {
+            o.zone == ZoneKind::Battlefield && o.controller == seat && !attached(o)
+        });
+        if there && !moving.contains(id) {
+            put(state, *id, *at);
+        }
+    }
+}
+
 pub(crate) fn put(state: &mut State, id: ObjectId, at: [f64; 2]) {
     if let Some(o) = state.objects.get_mut(&id) {
         o.facts

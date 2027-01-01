@@ -1,0 +1,106 @@
+// What an action does to the view, as far as this seat can tell before the server answers. Each is
+// safe to do again: it says what should be, and passes over a card that has gone.
+
+const put = (o, name, value) => {
+  if (value === undefined) delete o.facts?.[name];
+  else (o.facts ??= {})[name] = { value };
+};
+const pileOf = (view, zone, seat) => Object.values(view.objects).filter((o) => o.zone === zone && o.controller === seat);
+const unseen = (view, zone, seat) => view.unseen.find((u) => u.zone === zone && u.owner === seat);
+const count = (view, zone, seat) => pileOf(view, zone, seat).length + (unseen(view, zone, seat)?.count ?? 0);
+function addUnseen(view, zone, seat, by) {
+  const found = unseen(view, zone, seat);
+  if (found) found.count += by;
+  else view.unseen.push({ zone, owner: seat, count: by });
+}
+// Lifts a card out of its pile, which closes up.
+function lift(view, o) {
+  for (const other of pileOf(view, o.zone, o.controller)) if (other.place > o.place) other.place--;
+}
+const untie = (view, id) => {
+  for (const o of Object.values(view.objects)) if (o.links) o.links = o.links.filter((l) => l.to?.object !== id);
+};
+
+// `to` is as the action has it; `spots` are where each card lands on an arranged board.
+export const move = (ids, to, spots = []) => (view, now) => {
+  ids.map(now).forEach((id, n) => {
+    const o = view.objects[id];
+    if (!o) return;
+    const shared = to.zone === "battlefield" || to.zone === "stack", seat = shared ? to.seat : o.owner;
+    const changed = o.zone !== to.zone;
+    if (changed || o.controller !== seat) {
+      lift(view, o);
+      delete o.facts?.position;
+      if (changed) {
+        untie(view, id);
+        if (o.zone === "battlefield" && o.kind !== "card") return delete view.objects[id];
+        Object.assign(o, { tapped: false, damage: 0, counters: {}, links: [] });
+        for (const name of ["markers", "note", "boost", "fresh", "face_down"]) delete o.facts?.[name];
+        if (to.zone === "battlefield") put(o, "fresh", true);
+      }
+      if (to.zone === "library") {
+        delete view.objects[id];
+        return addUnseen(view, "library", o.owner, 1);
+      }
+      // Out of the count while its new place is found.
+      delete view.objects[id];
+      o.place = to.place === "bottom" ? 0 : count(view, to.zone, seat);
+      if (to.place === "bottom") for (const other of pileOf(view, to.zone, seat)) other.place++;
+      Object.assign(o, { zone: to.zone, controller: seat });
+      view.objects[id] = o;
+    }
+    if (spots[n]) put(o, "position", spots[n]);
+  });
+};
+
+// Draws until `left` cards are in your library, each a back until the server says which it is.
+export const draw = (left) => (view) => {
+  const library = unseen(view, "library", view.you), by = (library?.count ?? 0) - left;
+  if (by <= 0) return;
+  library.count -= by;
+  addUnseen(view, "hand", view.you, by);
+};
+
+const each = (ids, change) => (view, now) => ids.map(now).forEach((id, n) => view.objects[id] && change(view.objects[id], n, view));
+
+export const tap = (ids, tapped) => each(ids, (o) => (o.tapped = tapped));
+
+// `to` is what each card's counter comes to.
+export const counter = (ids, name, to) =>
+  each(ids, (o, n) => {
+    o.counters = { ...o.counters, [name]: to[n] };
+    if (!to[n]) delete o.counters[name];
+  });
+
+const loose = (o) => (o.links = (o.links ?? []).filter((l) => l.name !== "attached_to"));
+
+export const attach = (ids, host) => (view, now) =>
+  each(ids, (o) => {
+    loose(o).push({ name: "attached_to", to: { object: now(host) } });
+    delete o.facts?.position;
+  })(view, now);
+
+export const takeOff = (ids, at) =>
+  each(ids, (o, _, view) => {
+    loose(o);
+    if (pileOf(view, "battlefield", o.controller).some((c) => c.facts?.position)) put(o, "position", at);
+  });
+
+export const slide = (seat, cards, others) => (view, now) => {
+  const board = pileOf(view, "battlefield", seat);
+  if (!board.some((o) => o.facts?.position)) for (const [id, at] of others) if (view.objects[now(id)]) put(view.objects[now(id)], "position", at);
+  for (const [id, at] of cards) {
+    const o = view.objects[now(id)];
+    if (!o) continue;
+    lift(view, o);
+    o.place = board.length - 1;
+    put(o, "position", at);
+  }
+};
+
+export const tidy = (seat) => (view) => pileOf(view, "battlefield", seat).forEach((o) => delete o.facts?.position);
+
+export const nextTurn = (turn, active) => (view) => {
+  view.moment = { ...view.moment, turn, active };
+  for (const o of pileOf(view, "battlefield", active)) if (!o.facts?.markers?.value?.["Doesn't untap"]) o.tapped = false;
+};

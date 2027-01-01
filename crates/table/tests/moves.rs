@@ -10,7 +10,7 @@ use table::board::{self, FACE_DOWN, POSITION};
 use table::cards::{DOES_NOT_UNTAP, OTHER_FACE};
 use table::{
     Action, CardChange, Chance, Change, Combat, Dest, Last, Look, Make, Move, Place, PlayerChange,
-    Refusal, Send, Show, Shown, Source, Table, To,
+    Refusal, Send, Show, Shown, Slide, Source, Table, To,
 };
 
 use ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library, Stack};
@@ -531,6 +531,68 @@ fn several_cards_put_on_one_spot_fan_out_but_twins_pile() {
     assert_eq!(at(&table, ids[2]), Some([0.52, 0.52]));
 }
 
+#[test]
+fn an_attachment_taken_off_an_arranged_board_lands_where_it_was_let_go() {
+    let mut start = game(2);
+    let host = add(&mut start, 0, Battlefield, "Ape", "Creature");
+    let sword = add(&mut start, 0, Battlefield, "Sword", "Artifact");
+    tie(&mut start, sword, "attached_to", host);
+    let mut table = Table::new(start, 1).unwrap();
+    let take_off = || {
+        Action::Card(CardChange {
+            cards: vec![sword],
+            change: Change::TakeOff([0.7, 0.2]),
+        })
+    };
+    let mut loose = table.clone();
+    act(&mut loose, 0, take_off());
+    assert_eq!(at(&loose, sword), None);
+
+    let slide = Slide {
+        seat: 0,
+        cards: vec![(host, [0.2, 0.3])],
+        others: Vec::new(),
+    };
+    act(&mut table, 0, Action::Slide(slide));
+    act(&mut table, 0, take_off());
+    assert_eq!(at(&table, sword), Some([0.7, 0.2]));
+}
+
+#[test]
+fn cards_slid_together_are_one_line_and_so_is_tidying_them() {
+    let mut start = game(2);
+    let ids: Vec<_> = ["Ape", "Bat", "Cat"]
+        .iter()
+        .map(|name| add(&mut start, 0, Battlefield, name, "Creature"))
+        .collect();
+    let [a, b, c] = ids[..] else { unreachable!() };
+    let mut table = Table::new(start, 1).unwrap();
+    let slide = Slide {
+        seat: 0,
+        cards: vec![(a, [0.2, 0.3]), (b, [0.4, 0.3])],
+        others: vec![(a, [0.9, 0.9]), (c, [0.6, 0.6])],
+    };
+    // Another seat may slide them too.
+    act(&mut table, 1, Action::Slide(slide));
+    let spots = |table: &Table| [a, b, c].map(|id| at(table, id));
+    let slid = [Some([0.2, 0.3]), Some([0.4, 0.3]), Some([0.6, 0.6])];
+    assert_eq!(spots(&table), slid);
+    assert_eq!(pile(&table, Battlefield, 0), ["Cat", "Ape", "Bat"]);
+    let line = table.lines().len() as u64 - 1;
+    assert_eq!(table.text_for(0, line).unwrap(), "p1 slid Ape and Bat");
+
+    act(&mut table, 0, Action::Tidy(0));
+    assert_eq!(spots(&table), [None; 3]);
+    let tidied = table.lines().len() as u64 - 1;
+    assert_eq!(table.text_for(0, tidied).unwrap(), "You tidied your side");
+    table.undo(0, tidied, None).unwrap();
+    assert_eq!(spots(&table), slid);
+    table.undo(0, line, None).unwrap();
+    assert_eq!(spots(&table), [None; 3]);
+    assert_eq!(pile(&table, Battlefield, 0), ["Ape", "Bat", "Cat"]);
+    rebuilds(&table);
+}
+
 /// A seeded source of chance, so a run repeats exactly.
 struct Dice(u64);
 
@@ -692,6 +754,8 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
         8 => show(Shown::Cards(some_of(dice, &seen(None)))),
         9 if dice.chance(4) => Action::Shuffle(dice.under(seats as usize) as Seat),
         9..=17 => random_move(dice, state, seats, seat),
+        18 => random_slide(dice, state, seats, seat),
+        19 if dice.chance(2) => Action::Tidy(dice.under(seats as usize) as Seat),
         _ => random_change(dice, state, seats, seat),
     };
     (seat, action)
@@ -764,7 +828,10 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                         1 => Some(Target::Player(dice.under(seats as usize) as Seat)),
                         _ => None,
                     };
-                    Change::Attach(target)
+                    match target {
+                        None if dice.chance(2) => Change::TakeOff(dice.spot()),
+                        target => Change::Attach(target),
+                    }
                 }
             };
             Action::Card(CardChange { cards, change })
@@ -893,6 +960,28 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
             Action::Chance(action)
         }
     }
+}
+
+/// Some of one board's cards, each to a spot of its own.
+fn random_slide(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Action {
+    let whose = dice.under(seats as usize) as Seat;
+    let board: Vec<_> = state
+        .objects
+        .iter()
+        .filter(|(_, o)| o.zone == Battlefield && o.controller == whose && sees(&o.seen, seat))
+        .filter(|(_, o)| !o.links.iter().any(|l| l.name == "attached_to"))
+        .map(|(id, _)| *id)
+        .collect();
+    let cards: Vec<_> = some_of(dice, &board)
+        .into_iter()
+        .map(|id| (id, dice.spot()))
+        .collect();
+    let others = board.iter().map(|id| (*id, dice.spot())).collect();
+    Action::Slide(Slide {
+        seat: whose,
+        cards,
+        others,
+    })
 }
 
 fn random_move(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Action {
@@ -1413,7 +1502,9 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
                     })
                 };
                 // A board arranged since gives a place to a card that had none.
-                let free = b.is_some_and(|o| !o.facts.contains_key(POSITION));
+                let free = [b, s]
+                    .iter()
+                    .any(|o| o.is_none_or(|o| !o.facts.contains_key(POSITION)));
                 assert_card(now.get(card), expected.as_ref(), free, &what);
             }
             if touches_player_or_turn {
@@ -1855,6 +1946,8 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         "die_roll",
         "coin_flip",
         "random_card",
+        "slide",
+        "tidy",
     ];
     for name in every
         .iter()

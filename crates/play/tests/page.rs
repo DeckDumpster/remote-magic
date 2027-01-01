@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use chromiumoxide::layout::Point;
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
 use play::{Config, Server, StartedTable, parse_listen_addr};
-use record::ZoneKind::{Battlefield, Command, Exile, Graveyard};
+use record::ZoneKind::{Battlefield, Command, Exile, Graveyard, Library};
 use record::{Known, Link, Seat, State, Target};
 use serde_json::{Value, json};
 use support::{add, attach, dealt, fact, players};
@@ -419,7 +420,10 @@ async fn a_card_shows_all_that_is_going_on_with_it() {
             ".from",
             "Cloud owns this\nIt goes to its owner when it leaves",
         ),
-        (".qty", "3 together"),
+        (
+            ".qty",
+            "3 together\nClick to spread them out. Shift-click to tap one",
+        ),
         (".mana i", "Makes black mana"),
     ] {
         let found = meaning(&page, &format!("#me {part}")).await;
@@ -662,6 +666,650 @@ async fn your_seat_is_at_the_bottom_and_without_one_a_line_says_so() {
     )
     .await;
     until(&page, &says("The game has not begun yet.")).await;
+}
+
+/// Delays every message 150 ms, both ways, and holds back what the server says while told to.
+/// `__asked` counts the requests not yet answered.
+const SLOW: &str = r#"(() => {
+  const Real = WebSocket, held = [];
+  window.__asked = 0;
+  window.__hold = false;
+  window.__release = () => { window.__hold = false; held.splice(0).forEach((f) => f()); };
+  window.WebSocket = class extends Real {
+    send(data) {
+      window.__asked++;
+      setTimeout(() => super.send(data), 150);
+    }
+    set onmessage(f) {
+      const hear = (e) => {
+        f(e);
+        if (['reply', 'undo_info'].includes(JSON.parse(e.data).type)) window.__asked--;
+      };
+      super.onmessage = (e) => setTimeout(() => (window.__hold ? held.push(() => hear(e)) : hear(e)), 150);
+    }
+  };
+})();"#;
+
+const SIZE: [u32; 2] = [1166, 784];
+const ALT: i64 = 1;
+const META: i64 = 4;
+const SHIFT: i64 = 8;
+
+/// A page whose messages are slow.
+async fn slow(browser: &Browser, url: &str) -> Page {
+    let page = browser.new_page("about:blank").await.unwrap();
+    let screen = SetDeviceMetricsOverrideParams::new(SIZE[0], SIZE[1], 1.0, false);
+    page.execute(screen).await.unwrap();
+    page.evaluate_on_new_document(SLOW).await.unwrap();
+    page.goto(url).await.unwrap();
+    until(&page, DRAWN).await;
+    page
+}
+
+/// Waits until the server has answered all that was asked of it.
+async fn settled(page: &Page) {
+    until(page, "window.__asked === 0").await;
+}
+
+async fn mouse(page: &Page, kind: DispatchMouseEventType, at: Point, held: bool, modifiers: i64) {
+    let mut event = DispatchMouseEventParams::builder()
+        .r#type(kind.clone())
+        .x(at.x)
+        .y(at.y)
+        .modifiers(modifiers);
+    if held || kind != DispatchMouseEventType::MouseMoved {
+        event = event.button(MouseButton::Left).buttons(i64::from(held));
+        event = event.click_count(1);
+    }
+    page.execute(event.build().unwrap()).await.unwrap();
+}
+
+async fn click_with(page: &Page, at: Point, modifiers: i64) {
+    use DispatchMouseEventType::{MouseMoved, MousePressed, MouseReleased};
+    mouse(page, MouseMoved, at, false, modifiers).await;
+    mouse(page, MousePressed, at, true, modifiers).await;
+    mouse(page, MouseReleased, at, false, modifiers).await;
+}
+
+async fn tap_on(page: &Page, css: &str) {
+    until(page, &format!("!!document.querySelector(`{css}`)")).await;
+    click_with(page, centre(page, css).await, 0).await;
+}
+
+async fn drag(page: &Page, from: Point, to: Point, modifiers: i64) {
+    use DispatchMouseEventType::{MouseMoved, MousePressed, MouseReleased};
+    mouse(page, MouseMoved, from, false, modifiers).await;
+    mouse(page, MousePressed, from, true, modifiers).await;
+    let half = Point {
+        x: (from.x + to.x) / 2.0,
+        y: (from.y + to.y) / 2.0,
+    };
+    mouse(page, MouseMoved, half, true, modifiers).await;
+    mouse(page, MouseMoved, to, true, modifiers).await;
+    mouse(page, MouseReleased, to, false, modifiers).await;
+    // Away, so that no close-up is left open.
+    let away = Point { x: 583.0, y: 20.0 };
+    mouse(page, MouseMoved, away, false, 0).await;
+}
+
+fn by(at: Point, dx: f64, dy: f64) -> Point {
+    Point {
+        x: at.x + dx,
+        y: at.y + dy,
+    }
+}
+
+fn card(name: &str) -> String {
+    format!("#me .tile[aria-label=\"{name}\"]")
+}
+
+async fn number(page: &Page, js: &str) -> i64 {
+    eval(page, js).await.as_i64().unwrap()
+}
+
+async fn count(page: &Page, css: &str) -> i64 {
+    number(page, &format!("document.querySelectorAll(`{css}`).length")).await
+}
+
+/// The ids of each element `css` finds, as its `data-ids` has them.
+async fn ids(page: &Page, css: &str) -> Vec<String> {
+    let js = format!("[...document.querySelectorAll(`{css}`)].map((e) => e.dataset.ids)");
+    serde_json::from_value(eval(page, &js).await).unwrap()
+}
+
+/// A point near the left edge of the `n`th card of a spread pile, clear of the card over it.
+async fn fanned(page: &Page, n: usize) -> Point {
+    let js = format!(
+        "(() => {{ const r = document.querySelectorAll('#me .tile.fanned')[{n}].getBoundingClientRect(); return [r.x + 12, r.y + 40]; }})()"
+    );
+    let [x, y]: [f64; 2] = serde_json::from_value(eval(page, &js).await).unwrap();
+    Point { x, y }
+}
+
+type Places = BTreeMap<String, [f64; 2]>;
+
+/// Where each card of your board lies, by its ids.
+async fn places(page: &Page) -> Places {
+    let js = "Object.fromEntries([...document.querySelectorAll('#me .tile')].map((e) => [e.dataset.ids, [e.offsetLeft, e.offsetTop]]))";
+    serde_json::from_value(eval(page, js).await).unwrap()
+}
+
+/// Every card that was there, but those named, is where it was.
+fn stayed(before: &Places, after: &Places, but: &[&str]) {
+    for (card, at) in before {
+        if !but.contains(&card.as_str()) {
+            let now = after.get(card).unwrap_or_else(|| panic!("no {card}"));
+            assert!(
+                (now[0] - at[0]).abs() <= 2.0 && (now[1] - at[1]).abs() <= 2.0,
+                "{card} moved from {at:?} to {now:?}"
+            );
+        }
+    }
+}
+
+fn moved(before: &Places, after: &Places, card: &str, [dx, dy]: [f64; 2]) {
+    let (was, now) = (before[card], after[card]);
+    assert!(
+        (now[0] - was[0] - dx).abs() <= 2.0 && (now[1] - was[1] - dy).abs() <= 2.0,
+        "{card} went from {was:?} to {now:?}, not by {dx},{dy}"
+    );
+}
+
+/// Reaches for the hand until the card in it holds still under the pointer, and says where.
+async fn reach(page: &Page, name: &str) -> Point {
+    let low = Point {
+        x: f64::from(SIZE[0]) / 2.0,
+        y: f64::from(SIZE[1]) - 20.0,
+    };
+    mouse(page, DispatchMouseEventType::MouseMoved, low, false, 0).await;
+    let slot = format!("#hand .slot:has([aria-label=\"{name}\"])");
+    let mut was = Point { x: 0.0, y: 0.0 };
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let at = centre(page, &slot).await;
+        mouse(page, DispatchMouseEventType::MouseMoved, at, false, 0).await;
+        if (at.x - was.x).abs() < 0.5 && (at.y - was.y).abs() < 0.5 {
+            return at;
+        }
+        was = at;
+    }
+    panic!("{name} never held still");
+}
+
+/// Drags one of your cards by what is given.
+async fn slide(page: &Page, css: &str, dx: f64, dy: f64) {
+    let from = by(centre(page, css).await, 0.0, 8.0);
+    drag(page, from, by(from, dx, dy), 0).await;
+}
+
+/// The `slides` part of `mockup/check-feel.mjs`: a card stays where it is put, and nothing else
+/// moves.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_slid_card_stays_where_it_is_put_and_nothing_else_moves() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(dealt(4, true));
+    let page = slow(&browser, &live.url(&table, 0)).await;
+    let one = async |name: &str| ids(&page, &card(name)).await.remove(0);
+
+    let before = places(&page).await;
+    let ring = one("Sol Ring").await;
+    slide(&page, &card("Sol Ring"), -260.0, -95.0).await;
+    let after = places(&page).await;
+    moved(&before, &after, &ring, [-260.0, -95.0]);
+    stayed(&before, &after, &[&ring]);
+    settled(&page).await;
+    stayed(&after, &places(&page).await, &[]);
+
+    let before = places(&page).await;
+    let swamps = one("Swamp").await;
+    slide(&page, &card("Swamp"), 40.0, -110.0).await;
+    settled(&page).await;
+    let after = places(&page).await;
+    moved(&before, &after, &swamps, [40.0, -110.0]);
+    stayed(&before, &after, &[&swamps]);
+
+    let before = after;
+    for name in ["Lotho, Corrupt Shirriff", "Captain Lannery Storm"] {
+        click_with(&page, centre(&page, &card(name)).await, META).await;
+    }
+    let picked = ids(&page, "#me .tile.sel").await;
+    assert_eq!(picked.len(), 2);
+    slide(&page, &card("Lotho, Corrupt Shirriff"), 12.0, 40.0).await;
+    settled(&page).await;
+    let after = places(&page).await;
+    for one in &picked {
+        moved(&before, &after, one, [12.0, 40.0]);
+    }
+    stayed(&before, &after, &[&picked[0], &picked[1]]);
+    press(&page, "Escape").await;
+
+    let before = after;
+    click(&page, reach(&page, "Mirror Entity").await, 2).await;
+    assert_eq!(count(&page, &card("Mirror Entity")).await, 1);
+    let shown = places(&page).await;
+    stayed(&before, &shown, &[]);
+    assert_eq!(shown.len(), before.len() + 1);
+    let put = shown[&one("Mirror Entity").await];
+    settled(&page).await;
+    let after = places(&page).await;
+    stayed(&before, &after, &[]);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after[&one("Mirror Entity").await], put, "it did not jump");
+
+    tap_on(&page, "[data-tidy]").await;
+    settled(&page).await;
+    assert_eq!(count(&page, "[data-tidy]").await, 0);
+}
+
+/// The `menus` part of `mockup/check-feel.mjs`: click opens the card's menu, shift-click taps.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_click_opens_the_menu_and_shift_click_taps() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(dealt(4, false));
+    let page = slow(&browser, &live.url(&table, 0)).await;
+    let lotho = card("Lotho, Corrupt Shirriff");
+    let tapped = format!("{lotho}.tapped");
+    let open = async || count(&page, "#bar button").await;
+    let at = async |css: &str| centre(&page, css).await;
+
+    click_with(&page, at(&lotho).await, 0).await;
+    assert!(open().await > 6);
+    assert_eq!(count(&page, &tapped).await, 0);
+    let clear = format!(
+        "(() => {{ const a = document.querySelector('#bar').getBoundingClientRect(), b = document.querySelector(`{lotho}`).getBoundingClientRect(); return a.bottom <= b.top + 2 || b.bottom <= a.top + 2; }})()"
+    );
+    assert_eq!(
+        eval(&page, &clear).await,
+        json!(true),
+        "the card stays in view"
+    );
+    // Nothing has been done to it yet.
+    settled(&page).await;
+    assert_eq!(count(&page, "#bar [data-do=undo]:disabled").await, 1);
+    click_with(&page, at(&lotho).await, 0).await;
+    assert_eq!(open().await, 0);
+
+    click_with(&page, at(&lotho).await, SHIFT).await;
+    assert_eq!(count(&page, &tapped).await, 1);
+    assert_eq!(open().await, 0);
+    settled(&page).await;
+    click_with(&page, at(&lotho).await, SHIFT).await;
+    assert_eq!(count(&page, &tapped).await, 0);
+    settled(&page).await;
+
+    // Undo says what it would put back, and puts that back.
+    click_with(&page, at(&lotho).await, SHIFT).await;
+    settled(&page).await;
+    click_with(&page, at(&lotho).await, 0).await;
+    let undo = "#bar [data-do=undo]";
+    until(
+        &page,
+        &format!("!document.querySelector('{undo}').disabled"),
+    )
+    .await;
+    assert_eq!(
+        meaning(&page, undo).await,
+        "Undo\nYou tapped Lotho, Corrupt Shirriff"
+    );
+    tap_on(&page, undo).await;
+    until(&page, &format!("!document.querySelector(`{tapped}`)")).await;
+    settled(&page).await;
+
+    click_with(&page, at(&card("Swamp")).await, 0).await;
+    tap_on(&page, "#bar [data-do=tap]").await;
+    assert_eq!(count(&page, &format!("{}.tapped", card("Swamp"))).await, 1);
+    assert_eq!(open().await, 0);
+    settled(&page).await;
+
+    tap_on(&page, "#opps .tile[aria-label=\"Sol Ring\"]").await;
+    assert!(open().await > 6, "an opponent's card has its menu too");
+    press(&page, "Escape").await;
+    assert_eq!(open().await, 0);
+
+    // Keys work on the card under the pointer.
+    point(&page, &lotho).await;
+    press(&page, "+").await;
+    assert_eq!(count(&page, &format!("{lotho} .coin")).await, 1);
+    press(&page, "t").await;
+    assert_eq!(count(&page, &tapped).await, 1);
+    settled(&page).await;
+
+    let held = reach(&page, "Mirror Entity").await;
+    click_with(&page, held, 0).await;
+    tap_on(&page, "#bar [data-do=play]").await;
+    assert_eq!(count(&page, &card("Mirror Entity")).await, 1);
+    assert_eq!(open().await, 0);
+}
+
+/// The `piles` part of `mockup/check-feel.mjs`: each card in a pile can be handled by itself.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn each_card_of_a_spread_pile_is_handled_by_itself() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(dealt(4, true));
+    let page = slow(&browser, &live.url(&table, 0)).await;
+    let pile = |name: &str| format!("{}:not(.fanned):not(.tapped)", card(name));
+    let at = async |css: &str| centre(&page, css).await;
+    let sorted = async |css: &str| {
+        let mut all = ids(&page, css).await;
+        all.sort();
+        all
+    };
+    let tapped = async || {
+        let all = sorted(&format!("{}.tapped", card("Swamp"))).await;
+        let mut all: Vec<String> = all
+            .iter()
+            .flat_map(|ids| ids.split(','))
+            .map(str::to_string)
+            .collect();
+        all.sort();
+        all
+    };
+
+    click_with(&page, at(&pile("Swamp")).await, 0).await;
+    let all = ids(&page, "#me .tile.fanned").await;
+    assert_eq!(all.len(), 5);
+    assert_eq!(count(&page, "#me .tile.fanned.sel").await, 1);
+
+    click_with(&page, fanned(&page, 1).await, 0).await;
+    assert_eq!(ids(&page, "#me .tile.sel").await, [all[1].clone()]);
+    click_with(&page, fanned(&page, 3).await, META).await;
+    assert_eq!(
+        ids(&page, "#me .tile.sel").await,
+        [all[1].clone(), all[3].clone()]
+    );
+    let clear = "(() => { const r = document.querySelector('#bar').getBoundingClientRect(); return [0.1, 0.5, 0.9].every((f) => !!document.elementFromPoint(r.x + r.width * f, r.y + r.height / 2)?.closest('#bar')); })()";
+    assert_eq!(
+        eval(&page, clear).await,
+        json!(true),
+        "no preview covers it"
+    );
+
+    tap_on(&page, "#bar [data-do=tap]").await;
+    let mut two = vec![all[1].clone(), all[3].clone()];
+    two.sort();
+    assert_eq!(tapped().await, two);
+    assert_eq!(count(&page, "#me .tile.fanned").await, 0);
+    settled(&page).await;
+
+    click_with(&page, at(&pile("Swamp")).await, 0).await;
+    let left = ids(&page, "#me .tile.fanned").await;
+    click_with(&page, fanned(&page, 0).await, SHIFT).await;
+    assert!(tapped().await.contains(&left[0]));
+    assert_eq!(count(&page, "#me .tile.fanned").await, 3);
+    press(&page, "Escape").await;
+    assert_eq!(count(&page, "#me .tile.fanned").await, 0);
+    settled(&page).await;
+
+    click_with(&page, at(&pile("Plains")).await, 0).await;
+    tap_on(&page, "#bar [data-do=all]").await;
+    assert_eq!(count(&page, "#me .tile.fanned.sel").await, 4);
+    click_with(&page, fanned(&page, 3).await, 0).await;
+    click_with(&page, fanned(&page, 1).await, META).await;
+    let two = sorted("#me .tile.sel").await;
+    let from = fanned(&page, 1).await;
+    drag(&page, from, by(from, 52.0, -70.0), 0).await;
+    settled(&page).await;
+    let plains = ids(&page, &card("Plains")).await;
+    assert_eq!(plains.len(), 2, "two dragged off land as their own pile");
+    assert!(
+        plains.iter().any(|pile| {
+            let mut pile: Vec<&str> = pile.split(',').collect();
+            pile.sort();
+            pile == two
+        }),
+        "{plains:?} has no {two:?}"
+    );
+    press(&page, "Escape").await;
+
+    tap_on(&page, "#opps .tile:has(.qty)").await;
+    assert!(count(&page, "#opps .tile.fanned").await > 1);
+}
+
+/// A second browser, in the other seat, sees the same table, turned.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_second_seat_sees_the_same_arrangement() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(dealt(2, false));
+    let page = slow(&browser, &live.url(&table, 0)).await;
+    let other = serve().await;
+    let other = other.browser().await;
+    let theirs = slow(&other, &live.url(&table, 1)).await;
+    let there = |name: &str| format!(".seat[data-seat=\"0\"] .tile[aria-label=\"{name}\"]");
+    let turned = async |name: &str| {
+        let wait = async {
+            loop {
+                let mine = middle(&page, 0, name).await;
+                let seen = middle(&theirs, 0, name).await;
+                if (mine[0] + seen[0] - 1.0).abs() < 0.02 && (mine[1] + seen[1] - 1.0).abs() < 0.02
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .unwrap_or_else(|_| panic!("{name} lies elsewhere in the other seat"));
+    };
+
+    slide(&page, &card("Sol Ring"), -100.0, -80.0).await;
+    settled(&page).await;
+    turned("Sol Ring").await;
+
+    // Alt takes one card off a pile.
+    let from = centre(&page, &card("Plains")).await;
+    drag(&page, from, by(from, 60.0, -100.0), ALT).await;
+    settled(&page).await;
+    assert_eq!(count(&page, &card("Plains")).await, 2);
+    let two = format!(
+        "document.querySelectorAll(`{}`).length === 2",
+        there("Plains")
+    );
+    until(&theirs, &two).await;
+
+    let held = reach(&page, "Lightning Greaves").await;
+    click(&page, held, 2).await;
+    settled(&page).await;
+    let from = centre(&page, &card("Lightning Greaves")).await;
+    let host = centre(&page, &card("Lotho, Corrupt Shirriff")).await;
+    drag(&page, from, host, 0).await;
+    let worn = "#me .tile.worn[aria-label=\"Lightning Greaves\"]";
+    assert_eq!(count(&page, worn).await, 1);
+    settled(&page).await;
+    let worn = format!(
+        "!!document.querySelector(`{}.worn`)",
+        there("Lightning Greaves")
+    );
+    until(&theirs, &worn).await;
+
+    // Dragged to an open place on an arranged board, it comes off and lands there.
+    let from = centre(&page, "#me .tile.worn h6").await;
+    let open = bare(&page, "#me .field").await;
+    let lands = by(open, 60.0, 60.0);
+    drag(&page, from, lands, 0).await;
+    assert_eq!(count(&page, "#me .tile.worn").await, 0);
+    let came = places(&page).await;
+    settled(&page).await;
+    stayed(&came, &places(&page).await, &[]);
+    turned("Lightning Greaves").await;
+    let from = centre(&page, &card("Lightning Greaves")).await;
+    let host = centre(&page, &card("Lotho, Corrupt Shirriff")).await;
+    drag(&page, from, host, 0).await;
+    settled(&page).await;
+
+    tap_on(&page, "[data-tidy]").await;
+    settled(&page).await;
+    let one = format!(
+        "document.querySelectorAll(`{}`).length === 1",
+        there("Plains")
+    );
+    until(&theirs, &one).await;
+    assert_eq!(count(&page, &card("Plains")).await, 1);
+
+    // Off a loose board too.
+    let from = centre(&page, "#me .tile.worn h6").await;
+    let open = bare(&page, "#me .field").await;
+    drag(&page, from, open, 0).await;
+    assert_eq!(count(&page, "#me .tile.worn").await, 0);
+    settled(&page).await;
+}
+
+/// What a move does shows before the server answers, and is taken back if it refuses.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_move_shows_at_once_and_goes_back_if_refused() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(dealt(2, false));
+    let page = slow(&browser, &live.url(&table, 0)).await;
+    let other = serve().await;
+    let other = other.browser().await;
+    let theirs = slow(&other, &live.url(&table, 1)).await;
+    let lotho = card("Lotho, Corrupt Shirriff");
+    let hold = async || {
+        eval(&page, "window.__hold = true").await;
+    };
+    let release = async || {
+        eval(&page, "window.__release()").await;
+        settled(&page).await;
+    };
+
+    hold().await;
+    click_with(&page, centre(&page, &card("Sol Ring")).await, SHIFT).await;
+    assert_eq!(
+        count(&page, &format!("{}.tapped", card("Sol Ring"))).await,
+        1
+    );
+    let before = places(&page).await;
+    let ring = ids(&page, &card("Sol Ring")).await.remove(0);
+    slide(&page, &card("Sol Ring"), -100.0, -80.0).await;
+    let slid = places(&page).await;
+    moved(&before, &slid, &ring, [-100.0, -80.0]);
+    click(&page, reach(&page, "Mirror Entity").await, 2).await;
+    assert_eq!(count(&page, &card("Mirror Entity")).await, 1);
+    let played = places(&page).await;
+    release().await;
+    stayed(&slid, &places(&page).await, &[]);
+    assert_eq!(places(&page).await.len(), played.len());
+
+    // The other seat taps a card this one has not heard of yet.
+    hold().await;
+    tap_on(
+        &theirs,
+        ".seat[data-seat=\"0\"] .tile[aria-label=\"Lotho, Corrupt Shirriff\"]",
+    )
+    .await;
+    tap_on(&theirs, "#bar [data-do=tap]").await;
+    settled(&theirs).await;
+    click_with(&page, centre(&page, &lotho).await, 0).await;
+    tap_on(&page, "#bar [data-do=graveyard]").await;
+    assert_eq!(count(&page, &lotho).await, 0);
+    release().await;
+    assert_eq!(count(&page, &format!("{lotho}.tapped")).await, 1);
+    assert_eq!(
+        eval(&page, &shown("#toast.on")).await,
+        json!("another player changed that card")
+    );
+}
+
+/// A box, the library, the stack, the piles, the keys and the turn.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn cards_are_picked_with_a_box_drawn_and_dragged_between_zones() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = dealt(2, false);
+    for _ in 0..10 {
+        add(&mut state, 0, Library, "Swamp");
+    }
+    let table = live.table(state);
+    let page = slow(&browser, &live.url(&table, 0)).await;
+    let held = async || count(&page, "#hand .hc").await;
+    let grave = async || {
+        number(
+            &page,
+            "+document.querySelector('[data-pile=\"graveyard:0\"] b').textContent",
+        )
+        .await
+    };
+    let pile = async |zone: &str| centre(&page, &format!("[data-pile=\"{zone}:0\"] .img")).await;
+
+    let from = bare(&page, "#me .field").await;
+    let corner = "(() => { const r = document.querySelector('#me .field').getBoundingClientRect(); return [r.right - 5, r.bottom - 5]; })()";
+    let [x, y]: [f64; 2] = serde_json::from_value(eval(&page, corner).await).unwrap();
+    drag(&page, from, Point { x, y }, 0).await;
+    assert_eq!(
+        count(&page, "#me .tile.sel").await,
+        count(&page, "#me .tile").await
+    );
+    press(&page, "Escape").await;
+    assert_eq!(count(&page, ".tile.sel").await, 0);
+
+    // A drawn card is a back until the server says which it is.
+    let six = held().await;
+    eval(&page, "window.__hold = true").await;
+    press(&page, "d").await;
+    assert_eq!(held().await, six + 1);
+    assert_eq!(count(&page, "#hand .hc .b").await, 1);
+    eval(&page, "window.__release()").await;
+    settled(&page).await;
+    assert_eq!(held().await, six + 1);
+    assert_eq!(count(&page, "#hand .hc .b").await, 0);
+    click_with(&page, pile("library").await, 0).await;
+    tap_on(&page, "#pop button:nth-child(2)").await;
+    settled(&page).await;
+    assert_eq!(held().await, six + 8);
+
+    let two = grave().await;
+    let charm = reach(&page, "Boros Charm").await;
+    click(&page, charm, 2).await;
+    assert_eq!(count(&page, "#stack .sc").await, 1);
+    settled(&page).await;
+    let from = centre(&page, "#stack .sc").await;
+    drag(&page, from, pile("graveyard").await, 0).await;
+    assert_eq!(count(&page, "#stack .sc").await, 0);
+    assert_eq!(grave().await, two + 1);
+    settled(&page).await;
+
+    let ring = card("Sol Ring");
+    let from = centre(&page, &ring).await;
+    drag(&page, from, pile("library").await, 0).await;
+    tap_on(&page, "#pop button:nth-child(2)").await;
+    assert_eq!(count(&page, &ring).await, 0);
+    settled(&page).await;
+    // With nothing picked, Z puts back the newest line, then the one before it.
+    press(&page, "z").await;
+    until(&page, &format!("!!document.querySelector(`{ring}`)")).await;
+    settled(&page).await;
+    press(&page, "z").await;
+    until(
+        &page,
+        &format!(
+            "{} === {two}",
+            "+document.querySelector('[data-pile=\"graveyard:0\"] b').textContent"
+        ),
+    )
+    .await;
+    settled(&page).await;
+
+    let turn = shown("#turn");
+    tap_on(&page, "#turn").await;
+    assert_eq!(eval(&page, &turn).await, json!("Cloud's turn\nturn 8"));
+    settled(&page).await;
+    press(&page, "n").await;
+    assert_eq!(
+        eval(&page, &shown("#toast.on")).await,
+        json!("It is Cloud's turn.")
+    );
+    assert_eq!(eval(&page, &turn).await, json!("Cloud's turn\nturn 8"));
 }
 
 #[tokio::test]
