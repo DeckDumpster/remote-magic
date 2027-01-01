@@ -1119,9 +1119,11 @@ async fn damaged_running_file_is_left_untouched_and_other_games_start() {
     live2.stop();
 }
 
+type CutFn = Box<dyn Fn(&[u8]) -> usize + Send + Sync>;
+
 struct KillAtWrite {
     armed: AtomicBool,
-    cut_fn: Box<dyn Fn(&[u8]) -> usize + Send + Sync>,
+    cut_fn: CutFn,
 }
 
 impl DiskHooks for KillAtWrite {
@@ -1139,7 +1141,7 @@ async fn kill_inside_two_line_next_turn_recovers_no_id_reuse_and_new_seed() {
     // Test every cut point inside a two-line `next_turn` unit:
     // 0: mid-line 1, 1: right after line 1 `\n` (between the two lines!),
     // 2: mid-line 2 (`What::State`), 3: right after line 2 `\n` before the blank line.
-    let cuts: Vec<(&str, Box<dyn Fn(&[u8]) -> usize + Send + Sync>)> = vec![
+    let cuts: Vec<(&str, CutFn)> = vec![
         ("mid-line-1", Box::new(|b| 25.min(b.len()))),
         (
             "between-line-1-and-line-2",

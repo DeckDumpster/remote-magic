@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use record::{Fact, Moment, Object, ObjectId, Player, Seat, Seq, Unseen, View};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use table::{Action, CardMove, Refusal};
 
 /// Public information about a seated player (never includes the seat's secret).
@@ -182,7 +182,7 @@ pub enum ClientMsg {
 }
 
 /// Messages sent by the server over the WebSocket.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
     Lobby {
@@ -232,6 +232,134 @@ pub enum ServerMsg {
         seq: Seq,
         how: String,
     },
+}
+
+// Custom Deserialize avoids serde's internally-tagged `Content` buffer, which rejects integer map
+// keys (`BTreeMap<Seat, Player>`, `BTreeMap<ObjectId, Object>`) encoded as JSON strings.
+impl<'de> Deserialize<'de> for ServerMsg {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let kind = value
+            .get("type")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| D::Error::missing_field("type"))?
+            .to_string();
+        match kind.as_str() {
+            "lobby" => {
+                #[derive(Deserialize)]
+                struct Body {
+                    table: String,
+                    you: Seat,
+                    seats: Vec<SeatPublic>,
+                    started: bool,
+                }
+                let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
+                Ok(ServerMsg::Lobby {
+                    table: b.table,
+                    you: b.you,
+                    seats: b.seats,
+                    started: b.started,
+                })
+            }
+            "snapshot" => {
+                #[derive(Deserialize)]
+                struct Body {
+                    seq: Seq,
+                    view: Box<View>,
+                    log: Vec<LogEntry>,
+                }
+                let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
+                Ok(ServerMsg::Snapshot {
+                    seq: b.seq,
+                    view: b.view,
+                    log: b.log,
+                })
+            }
+            "update" => {
+                #[derive(Deserialize)]
+                struct Body {
+                    seq: Seq,
+                    delta: ViewDelta,
+                    log: LogEntry,
+                    #[serde(default)]
+                    moves: Vec<CardMove>,
+                }
+                let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
+                Ok(ServerMsg::Update {
+                    seq: b.seq,
+                    delta: b.delta,
+                    log: b.log,
+                    moves: b.moves,
+                })
+            }
+            "reply" => {
+                #[derive(Deserialize)]
+                struct Body {
+                    #[serde(default)]
+                    id: Option<u64>,
+                    ok: bool,
+                    #[serde(default)]
+                    seq: Option<Seq>,
+                    #[serde(default)]
+                    reason: Option<String>,
+                    #[serde(default)]
+                    message: Option<String>,
+                    #[serde(default)]
+                    view: Option<Box<View>>,
+                }
+                let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
+                Ok(ServerMsg::Reply {
+                    id: b.id,
+                    ok: b.ok,
+                    seq: b.seq,
+                    reason: b.reason,
+                    message: b.message,
+                    view: b.view,
+                })
+            }
+            "undo_info" => {
+                #[derive(Deserialize)]
+                struct Body {
+                    id: u64,
+                    ok: bool,
+                    #[serde(default)]
+                    line: Option<Seq>,
+                    #[serde(default)]
+                    text: Option<String>,
+                    #[serde(default)]
+                    reason: Option<String>,
+                    #[serde(default)]
+                    message: Option<String>,
+                }
+                let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
+                Ok(ServerMsg::UndoInfo {
+                    id: b.id,
+                    ok: b.ok,
+                    line: b.line,
+                    text: b.text,
+                    reason: b.reason,
+                    message: b.message,
+                })
+            }
+            "ended" => {
+                #[derive(Deserialize)]
+                struct Body {
+                    seq: Seq,
+                    how: String,
+                }
+                let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
+                Ok(ServerMsg::Ended {
+                    seq: b.seq,
+                    how: b.how,
+                })
+            }
+            other => Err(D::Error::unknown_variant(
+                other,
+                &["lobby", "snapshot", "update", "reply", "undo_info", "ended"],
+            )),
+        }
+    }
 }
 
 /// Fixed wire code and human message for a table [`Refusal`].
