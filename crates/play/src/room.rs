@@ -228,7 +228,9 @@ impl Room {
             .iter()
             .any(|o| o.person == s.person && o.seat < seat);
         let name = if further {
-            let number = s.name.rsplit_once(' ').and_then(|(_, n)| n.parse().ok());
+            // The digit of a seat called by its place is not its number.
+            let numbered = (s.name != place_name(seat)).then_some(&s.name);
+            let number = numbered.and_then(|n| n.rsplit_once(' ')?.1.parse().ok());
             self.numbered(name, number.unwrap_or(2), seat)
         } else {
             name.to_string()

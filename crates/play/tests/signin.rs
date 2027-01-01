@@ -675,3 +675,22 @@ async fn the_check_needs_no_account_and_fails_when_games_cannot_be_saved() {
     std::fs::write(&games, "").unwrap();
     assert_eq!(get(site.addr, "/healthz", &[]).await.status, 503);
 }
+
+#[tokio::test]
+async fn a_further_seat_called_by_its_place_is_numbered_from_2_when_it_is_named() {
+    let dir = TempDir::new().unwrap();
+    let site = Site::start(dir.path()).await;
+    let bo = site.sign_in("bo").await;
+    let table = create(&site, &bo, "Bo").await;
+    let first = site.sign_in("dee").await;
+    let second = site.sign_in("dee").await;
+    assert_eq!(seat(&site, &first, &table, json!({})).await, 1);
+    assert_eq!(seat(&site, &second, &table, json!({})).await, 2);
+    assert_eq!(info(&site, &bo, &table).await.seats[2].name, "Player 3");
+
+    let path = format!("/api/tables/{table}/name");
+    let headers = [("cookie", second.as_str())];
+    let named = post(site.addr, &path, &headers, json!({ "name": "Dee" })).await;
+    assert_eq!(named.status, 204, "{}", named.body);
+    assert_eq!(info(&site, &bo, &table).await.seats[2].name, "Dee 2");
+}

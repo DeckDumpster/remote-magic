@@ -5253,11 +5253,10 @@ async fn signing_in_to_deckdumpster_brings_the_decks_without_a_reload() {
 #[ignore = "needs Chrome: gate.sh runs it"]
 async fn without_decks_from_deckdumpster_a_line_says_why_and_pasting_works() {
     let dd = deckdumpster::StandIn::start().await;
-    // A port nothing listens on.
-    let gone = {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", closed.local_addr().unwrap())
-    };
+    // An address that answers nothing: its port is held, and each connection closed as it arrives.
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gone = format!("http://{}", closed.local_addr().unwrap());
+    tokio::spawn(async move { while closed.accept().await.is_ok() {} });
     let cases = [
         (gone, None, "deckdumpster can't be reached."),
         (
