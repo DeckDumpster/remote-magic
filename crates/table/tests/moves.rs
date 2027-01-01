@@ -946,8 +946,9 @@ fn the_lines_rebuild_the_state_after_thousands_of_random_moves() {
         for o in start.objects.values().filter(|o| o.kind == "card") {
             *cards_by_owner.entry(o.owner).or_default() += 1;
         }
-        let mut table = Table::new(start.clone(), 100 + seats as u64).unwrap();
-        let mut built = start;
+        let mut table = Table::new(start, 100 + seats as u64).unwrap();
+        // The first line holds the start, with what the table adds to it.
+        let mut built = table.state().clone();
         let mut done = 0;
         while done < 2500 {
             let (seat, action) = random_action(&mut dice, table.state(), seats);
