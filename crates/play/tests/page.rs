@@ -2771,10 +2771,14 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
     tap_on(page, "#pop [data-do=out]").await;
     until(page, &holds("#firsthand h2", "You play first")).await;
     // Another's keep neither moves nor replaces a button, so that a press on one is not lost.
-    for (seat, watching, button) in [(next, third, KEEP), (third, next, "#firsthand [data-mulligan]")] {
+    for (seat, watching, button) in [
+        (next, third, KEEP),
+        (third, next, "#firsthand [data-mulligan]"),
+    ] {
         let (page, other) = (&pages[seat], &pages[watching]);
         until(other, STILL).await;
-        let place = format!("JSON.stringify(document.querySelector(`{button}`).getBoundingClientRect())");
+        let place =
+            format!("JSON.stringify(document.querySelector(`{button}`).getBoundingClientRect())");
         let held = format!("(window.__button = document.querySelector(`{button}`), {place})");
         let was = eval(other, &held).await;
         page.bring_to_front().await.unwrap();
