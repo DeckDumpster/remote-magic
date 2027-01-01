@@ -68,6 +68,8 @@ pub enum Action {
     Combat(Combat),
     Make(Make),
     Player(PlayerChange),
+    /// Changes the name of the seat that asks.
+    Rename(String),
     NextTurn,
     Chance(Chance),
     Undo(Undo),
@@ -83,7 +85,7 @@ pub enum Action {
     /// Shuffles your hand into your library and deals you seven.
     Mulligan,
     /// Says who goes first, which shuffles the libraries and deals the opening hands. Nothing else
-    /// can be done in a game from [`Table::open`] until then.
+    /// but a change of name can be done in a game from [`Table::open`] until then.
     First(Seat),
     Slide(Slide),
     /// Groups the cards of this seat's board by kind again.
@@ -168,6 +170,7 @@ pub enum Refusal {
     NoSuchToken,
     ChooseFirst,
     AlreadyChosen,
+    EmptyName,
 }
 
 impl fmt::Display for Refusal {
@@ -203,6 +206,7 @@ impl fmt::Display for Refusal {
             Refusal::NoSuchToken => "your deck makes no such token",
             Refusal::ChooseFirst => "who goes first has not been chosen yet",
             Refusal::AlreadyChosen => "who goes first has been chosen already",
+            Refusal::EmptyName => "a name can't be empty",
         })
     }
 }
@@ -398,7 +402,16 @@ impl Table {
             ..Did::default()
         };
         let result: Result<(), Refusal> = (|| {
-            if first::waiting(&after) && !matches!(action, Action::First(_)) {
+            // A name is not the game's, so it changes, and is put back, while the choice waits.
+            let of_a_name = match &action {
+                Action::First(_) | Action::Rename(_) => true,
+                Action::Undo(undo) => matches!(
+                    self.lines.get(undo.line as usize).map(|l| &l.what),
+                    Some(What::Event(e)) if e.name == "rename"
+                ),
+                _ => false,
+            };
+            if first::waiting(&after) && !of_a_name {
                 return Err(Refusal::ChooseFirst);
             }
             match action {
@@ -461,6 +474,18 @@ impl Table {
                     did.cards = same(action.commander().into_iter().collect());
                     did.to.push(Target::Player(target));
                     did.whole = passed;
+                }
+                Action::Rename(name) => {
+                    let name = name.trim();
+                    if name.is_empty() {
+                        return Err(Refusal::EmptyName);
+                    }
+                    did.name = "rename";
+                    if let Some(player) = after.players.get_mut(&seat) {
+                        player.name = name.into();
+                    }
+                    did.changed(Vec::new());
+                    did.to.push(Target::Player(seat));
                 }
                 Action::NextTurn => {
                     let Some(next_seat) = turn::advance(&mut after) else {
@@ -589,9 +614,11 @@ impl Table {
         Ok(Ok(added))
     }
 
-    /// Appends a final state snapshot and an `end` event line if `save` succeeds.
+    /// Appends a final state snapshot and an `end` event line, saying `seat` ended it, if `save`
+    /// succeeds.
     pub fn end_if_saved<E>(
         &mut self,
+        seat: Seat,
         how: &str,
         save: impl FnOnce(&[Line]) -> Result<(), E>,
     ) -> Result<Vec<Line>, E> {
@@ -607,7 +634,11 @@ impl Table {
                 because: None,
                 to: Vec::new(),
                 amount: None,
-                facts: [("how".to_string(), fact(how, Known::All))].into(),
+                facts: [
+                    ("by".to_string(), fact(seat, Known::All)),
+                    ("how".to_string(), fact(how, Known::All)),
+                ]
+                .into(),
                 sets: Vec::new(),
             }),
         };

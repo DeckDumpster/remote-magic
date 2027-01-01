@@ -380,6 +380,7 @@ addEventListener("click", (event) => {
 // ---- keys and live sync ----
 keys.push({
   key: "l",
+  says: "Look at the top two cards of your library",
   run: (event) => {
     if (!ui.view || event.ctrlKey || event.metaKey || event.altKey) return;
     event.preventDefault();
@@ -390,6 +391,7 @@ keys.push({
 
 keys.push({
   key: "Escape",
+  says: "Close or let go",
   run: () => {
     if (dlg.open) return false;
     const last = [...wins.keys()].at(-1);

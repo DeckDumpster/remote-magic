@@ -98,6 +98,13 @@ pub struct BeginTableResp {
     pub started: bool,
 }
 
+/// Who ended a game.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndedBy {
+    pub seat: Seat,
+    pub name: String,
+}
+
 /// One log entry as seen by a seat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
@@ -304,6 +311,7 @@ pub enum ServerMsg {
     Ended {
         seq: Seq,
         how: String,
+        by: EndedBy,
     },
     /// The seats with no connection.
     Away {
@@ -448,11 +456,13 @@ impl<'de> Deserialize<'de> for ServerMsg {
                 struct Body {
                     seq: Seq,
                     how: String,
+                    by: EndedBy,
                 }
                 let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
                 Ok(ServerMsg::Ended {
                     seq: b.seq,
                     how: b.how,
+                    by: b.by,
                 })
             }
             "away" => {
@@ -514,5 +524,6 @@ pub fn refusal_code(r: Refusal) -> &'static str {
         Refusal::NoSuchToken => "no_such_token",
         Refusal::ChooseFirst => "choose_first",
         Refusal::AlreadyChosen => "already_chosen",
+        Refusal::EmptyName => "empty_name",
     }
 }

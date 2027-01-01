@@ -252,6 +252,9 @@ export function leave() {
   act({ player: { out: { seat: ui.view.you } } });
 }
 
+// Changes your own name, at the table or while it waits for the game.
+export const setName = (name) => act({ rename: name });
+
 // Puts back a whole line of the log.
 export const undoLine = (line) => act({ undo: { line } });
 

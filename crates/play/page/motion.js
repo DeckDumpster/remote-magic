@@ -283,7 +283,10 @@ export function play(old, was, view, news) {
   for (const [key, f] of flights) {
     f.anim.cancel();
     f.el.classList.remove("flying");
-    if (!here.has(key) || clock() - f.start >= f.duration) flights.delete(key);
+    const over = clock() - f.start >= f.duration;
+    // One whose time is up has landed, though a busy browser may not yet have shown it moving.
+    if (over && !old.get(key)?.dropped) old.set(key, f.pose);
+    if (over || !here.has(key)) flights.delete(key);
   }
   if (!calm()) for (const e of keys.keys()) poses.set(e, pose(e));
   const carried = new Set();

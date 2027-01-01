@@ -118,8 +118,9 @@ Response (`200 OK`):
 }
 ```
 
-`you` is the caller's own seat, or `null`. Returns `404 Not Found` if the table does not exist, and
-`410 Gone` if it has ended while this server has run. Never says who holds a seat.
+`you` is the caller's own seat, or `null`. The names are those the seats go by now. Returns
+`404 Not Found` if the table does not exist, and `410 Gone` if it has ended while this server has
+run, with who ended it: `{ "seat": 1, "name": "Bob" }`. Never says who holds a seat.
 
 ### Join a table
 
@@ -142,7 +143,7 @@ Response (`200 OK`):
 ```
 
 Seats the caller in seat order (`1`, `2`, `3`) up to four seats. A person who already has a seat
-here is answered with it, and with the name they first took, also once the table is full or the game
+here is answered with it, and with the name it goes by now, also once the table is full or the game
 has begun. Otherwise refused with `409 Conflict` if the
 table already has four seats or has already begun, `400 Bad Request` for an empty name, and
 `404 Not Found` if no such table exists. Connected lobby sockets receive an updated `lobby` message.
@@ -194,7 +195,7 @@ The choice is the action `{ "first": <seat> }`: libraries are shuffled, each sea
 cards, turn 1 begins with that seat active, and the fact is gone. With two seats the page offers it as
 **Play first** (the winner's own seat) or **Draw first** (the other). The winner chooses; any other
 seat may only while the winner has no connection, and is otherwise refused `not_yours_to_choose`.
-Every other action before it is refused `choose_first`, and a second choice `already_chosen`. Neither
+A `rename`, and putting one back, works before it as at any time. Every other action before it is refused `choose_first`, and a second choice `already_chosen`. Neither
 a roll nor the choice can be put back.
 
 Response (`200 OK`):
@@ -241,6 +242,11 @@ Begins the game from the lobby once at least two seats are filled and each has a
   - `{ "combat": { "attack": { "cards": [...], "target": { "player": 1 } | { "object": 5 } } } | { "block": { "cards": [...], "attacker": 5 } } | { "unblock": { "cards": [...] } } | "end" }`
   - `{ "make": { "token": { "seat": 0, "looks": { ... }, "count": 1 } } | { "deck_token": { "seat": 0, "token": "<id from your tokens>", "count": 1 } } | { "copy": { "seat": 0, "of": 5, "count": 1 } } | { "emblem": { "seat": 0, "name": "...", "text": "...", "count": 1 } } }`
   - `{ "player": { "life": { "seat": 0, "delta": -3 } } | { "counter": { "seat": 0, "name": "poison", "delta": 1 } } | { "commander_damage": { "seat": 1, "commander": 5, "delta": 3 } } | { "commander_tax": { "commander": 5, "delta": 2 } } | { "out": { "seat": 1 } } }`
+  - `{ "rename": "Bobby" }`: changes the acting seat's own name. Spaces around it are cut off; an empty
+    name is refused as `empty_name`, and the name already held changes and logs nothing. It can be
+    put back like a player change, and is refused then as `changed_again` if the name has changed
+    since. Lines from before it keep the name used then. This one action is also taken in the lobby,
+    where it is saved with the table, gets no log line and is told to all in `lobby`
   - `"next_turn"`
   - `{ "chance": { "die": { "sides": 20 } } | "coin" | { "random_card": { "seat": 0, "zone": "hand" } } }`
   - `{ "undo": { "line": 3, "only": [5] } }` (`only` optional / `null` for the whole line)
@@ -282,9 +288,9 @@ cannot be undone.
 ```json
 { "type": "end", "id": 4, "how": "conceded" }
 ```
-(`how` is optional and defaults to `"finished"`.) Allowed only when at most one player is still in
-the game (and when one player remains, only that player may end it). Appends a final state snapshot
-and an `end` event line, compresses the record to `{id:05}.game.gz` via a temporary file and
+(`how` is optional and defaults to `"finished"`.) Any player still in the game may end it at any
+time; a player who is out may only once nobody is still in. Appends a final state snapshot and an
+`end` event line whose facts say `how` and `by` which seat, compresses the record to `{id:05}.game.gz` via a temporary file and
 rename, removes the running and seat files, and notifies every connected seat.
 
 #### `pong`
@@ -297,7 +303,7 @@ Answers a `ping`. It carries no `id` and gets no reply.
 
 The server sends each connection a `ping` every 5 seconds, and closes one it has heard nothing from
 for 15. A page that has heard nothing for 15 seconds takes its connection as lost, and opens another
-a second later, asking `GET /api/tables/{join_id}` first: `410` means the game has ended, and `404` that the server does
+a second later, asking `GET /api/tables/{join_id}` first: `410` means the game has ended, and says who ended it; `404` that the server does
 not have the table, which the page says while it goes on trying. What was
 sent and not answered is not sent again; the `snapshot` on return shows whether it counted.
 
@@ -437,8 +443,7 @@ Fixed server refusal reasons (in addition to `table::Refusal` snake_case codes):
 - `already_started`: `"the game has already begun"`
 - `not_enough_players`: `"at least two players are needed to begin"`
 - `not_ready`: `"every player needs a deck before the game begins"`
-- `game_not_over`: `"at least two players are still in the game"`
-- `not_in_game`: `"only the last player still in may end the game"`
+- `not_in_game`: `"a player who is out may not end the game while others play"`
 - `game_ended`: `"the game has ended"`
 - `not_yours_to_choose`: `"the winner of the roll chooses who goes first"`
 
@@ -462,8 +467,9 @@ Not undoable:
 ```
 
 #### `ended`
-Broadcast to every connected seat once the game has ended and been compressed to `.game.gz`.
+Broadcast to every connected seat once the game has ended and been compressed to `.game.gz`. `by`
+is the seat that ended it and the name it had then.
 ```json
-{ "type": "ended", "seq": 10, "how": "finished" }
+{ "type": "ended", "seq": 10, "how": "finished", "by": { "seat": 1, "name": "Bob" } }
 ```
 Any subsequent action on an open connection is refused with `game_ended`.

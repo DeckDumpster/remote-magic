@@ -70,6 +70,7 @@ fn is_whole_only_name(name: &str) -> bool {
             | "commander_damage"
             | "commander_tax"
             | "out"
+            | "rename"
             | "next_turn"
             | "die_roll"
             | "coin_flip"
@@ -277,6 +278,7 @@ struct Since {
 struct PlayerChanged {
     life: i32,
     out: bool,
+    name: bool,
     counters: BTreeMap<String, i32>,
     commander_damage: BTreeMap<ObjectId, i32>,
     commander_tax: BTreeMap<ObjectId, i32>,
@@ -313,6 +315,7 @@ impl PlayerChanged {
         PlayerChanged {
             life: a.life - b.life,
             out: a.out != b.out,
+            name: a.name != b.name,
             counters,
             commander_damage,
             commander_tax,
@@ -322,6 +325,7 @@ impl PlayerChanged {
     fn any(&self) -> bool {
         self.life != 0
             || self.out
+            || self.name
             || !self.counters.is_empty()
             || !self.commander_damage.is_empty()
             || !self.commander_tax.is_empty()
@@ -709,6 +713,10 @@ impl Undo {
                 {
                     return Err(Refusal::ChangedAgain);
                 }
+                let name = |of: &State| of.players.get(s).map(|p| p.name.clone());
+                if pc.name && name(state) != name(&after) {
+                    return Err(Refusal::ChangedAgain);
+                }
             }
             let cards = done.moved.keys().copied().collect();
             return Ok(Plan {
@@ -857,6 +865,11 @@ impl Plan<'_> {
                 && let Some(before_p) = self.before.players.get(seat)
             {
                 p.out = before_p.out;
+            }
+            if pc.name
+                && let Some(before_p) = self.before.players.get(seat)
+            {
+                p.name.clone_from(&before_p.name);
             }
             for (name, delta) in &pc.counters {
                 let cur = p.counters.get(name).copied().unwrap_or(0);
