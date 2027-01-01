@@ -2,7 +2,7 @@
 // name, sound, the keys, leaving and ending the game.
 import { end } from "../connect.js";
 import { drawn, keys } from "../lists.js";
-import { myName } from "../lobby.js";
+import { leave as leaveTable, myName } from "../lobby.js";
 import * as play from "../play.js";
 import * as sound from "../sound.js";
 import { ui } from "../table.js";
@@ -36,7 +36,9 @@ function html() {
   const on = sound.isOn();
   const own = ui.over ? "" : `<div class="row"><em>Your name</em><input id="myname" aria-label="Your name" autocomplete="nickname" value="${esc(name())}"><button data-do="name" data-enter>Change</button></div>`;
   const noise = `<div class="row"><em>Sound</em><button id="sound" data-do="sound" aria-label="Sound is ${on ? "on" : "off"}" aria-pressed="${on}">${on ? "On" : "Off"}</button></div>`;
-  return `<h4>Settings</h4>${own}${noise}${keyList()}${ui.view && !ui.over ? ways() : ""}`;
+  // While the table waits there is a seat to give up, and no game to end.
+  const out = !ui.view ? `<div class="row"><button data-do="leave">Leave the table</button></div>` : ui.over ? "" : ways();
+  return `<h4>Settings</h4>${own}${noise}${keyList()}${out}`;
 }
 
 // Asks once before doing `run`.
@@ -71,7 +73,8 @@ function open(spot) {
       else if (chosen === "sound") {
         sound.toggle();
         repaint(html());
-      } else if (chosen === "leave") sure(spot, "Leave the game?", "Your cards leave the table.", "Leave", play.leave);
+      } else if (chosen === "leave" && !ui.view) sure(spot, "Leave the table?", "Your seat is free for someone else.", "Leave", leaveTable);
+      else if (chosen === "leave") sure(spot, "Leave the game?", "Your cards leave the table.", "Leave", play.leave);
       else if (chosen === "end") sure(spot, "End the game?", "It ends for everyone and can't be put back.", "End the game", end);
     },
     () => repaint(html()),

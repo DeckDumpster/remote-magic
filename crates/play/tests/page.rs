@@ -744,7 +744,7 @@ async fn your_seat_is_at_the_bottom_and_without_one_a_line_says_so() {
     let gone = format!("http://{}/table/nowhere", live.addr);
     let stranger = live.browser_keeping("other").await;
     let page = open(&stranger, &gone, size).await;
-    until(&page, &says("There is no such table.")).await;
+    until(&page, &holds("#lobby", "There is no such table.")).await;
 }
 
 /// Delays every message 150 ms, both ways, and holds back what the server says while told to.
@@ -4506,8 +4506,8 @@ async fn a_name_changed_at_the_table_and_mid_game_reaches_everyone_and_lasts_res
 
     mine.bring_to_front().await.unwrap();
     settings(&mine).await;
-    // No game yet, so nothing to leave or end.
-    assert_eq!(count(&mine, WAYS).await, 0);
+    // No game yet, so a seat to leave and nothing to end.
+    assert_eq!(texts(&mine, WAYS).await, ["Leave the table"]);
     assert_eq!(count(&mine, "#pop .keys").await, 1);
     call_yourself(&mine, "   ").await;
     until(&mine, &holds("#toast.on", "a name can't be empty")).await;
@@ -4632,6 +4632,76 @@ async fn at_four_seats_the_settings_menu_fits() {
     assert_eq!(eval(&page, fits).await, json!(true));
     let reached = "[...document.querySelectorAll('#pop input, #pop button')].every((e) => { const r = e.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e; })";
     assert_eq!(eval(&page, reached).await, json!(true));
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_table_left_is_gone_and_play_this_deck_starts_anew() {
+    let live = serve().await;
+    let ann = live.browser().await;
+    let bo = live.browser_keeping("other").await;
+    let home = format!("http://{}/", live.addr);
+    let mine = open(&ann, &home, SIZE).await;
+    let link = start_table(&mine, 40).await;
+    // Another tab at the same seat, and a friend.
+    let tab = open(&ann, link.as_str(), SIZE).await;
+    until(&tab, &there("[data-settings]")).await;
+    let theirs = open(&bo, link.as_str(), SIZE).await;
+    until(&theirs, &holds("#lobby .seats", "Player 2 (you)")).await;
+
+    // Asked once, and then at the start page.
+    mine.bring_to_front().await.unwrap();
+    settings(&mine).await;
+    tap_on(&mine, "#pop [data-do=leave]").await;
+    until(&mine, &holds("#pop", "Leave the table?")).await;
+    tap_on(&mine, "#pop [data-yes]").await;
+    until(&mine, "location.pathname === '/'").await;
+    until(&mine, &there("#lobby [data-life]")).await;
+
+    // The other tab says so and takes no seat, and the friend sees it free.
+    until(&tab, &holds("#lobby", "You left this table.")).await;
+    let one = "document.querySelectorAll('#lobby .seats li').length === 1";
+    until(&theirs, one).await;
+    assert_eq!(listed(&theirs).await, json!(["Player 2"]));
+    send_deck(&mine, live.addr, "Shocks", "1 Shock").await;
+    assert_eq!(count(&mine, "#lobby [data-life]").await, 2);
+
+    // The friend leaves too, and the link says there is nothing there.
+    theirs.bring_to_front().await.unwrap();
+    settings(&theirs).await;
+    tap_on(&theirs, "#pop [data-do=leave]").await;
+    tap_on(&theirs, "#pop [data-yes]").await;
+    until(&theirs, "location.pathname === '/'").await;
+    visit(&theirs, link.as_str()).await;
+    until(&theirs, &holds("#lobby", "There is no such table.")).await;
+    tap_on(&theirs, "#lobby [data-new]").await;
+    until(&theirs, &there("#lobby [data-life]")).await;
+
+    // So a new table is where the deck goes.
+    mine.bring_to_front().await.unwrap();
+    let new = start_table(&mine, 40).await;
+    assert_ne!(new, link);
+    until(&mine, &holds("#lobby .mine", "Ready: 1 cards")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_waiting_table_gone_while_the_connection_was_lost_says_so() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let proxy = Proxy::before(live.addr).await;
+    let page = open(&browser, &format!("http://{}/", proxy.addr), SIZE).await;
+    start_table(&page, 40).await;
+
+    proxy.set(Wire::Cut);
+    until(&page, LOST).await;
+    // A server with none of the tables takes the old one's place.
+    let other = serve().await;
+    *proxy.to.lock().unwrap() = other.addr;
+    proxy.set(Wire::Carries);
+    until(&page, &holds("#lobby", "There is no such table.")).await;
+    assert_eq!(count(&page, "#lobby [data-new]").await, 1);
+    until(&page, "document.querySelector('#line').hidden").await;
 }
 
 const SECOND: &str = "#lobby .list:nth-child(2)";
