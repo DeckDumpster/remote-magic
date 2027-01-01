@@ -254,6 +254,17 @@ async fn meaning(page: &Page, css: &str) -> String {
         .to_string()
 }
 
+/// Opens the Settings menu.
+async fn settings(page: &Page) {
+    tap_on(page, "[data-settings]").await;
+    until(page, &there("#pop #sound")).await;
+}
+
+/// What the menu's sound switch says of itself.
+async fn sound(page: &Page) -> Value {
+    eval(page, "document.querySelector('#sound').ariaLabel").await
+}
+
 const DRAWN: &str = "!!document.querySelector('#me .tile')";
 
 /// What is wrong with how the cards lie: pairs that overlap, names and numbers that are covered or
@@ -1781,10 +1792,9 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     let heard = "window.__heard";
 
     // Off each time the page opens.
-    assert_eq!(
-        meaning(&mine, "#sound").await,
-        "Sound is off\nClick to turn it on"
-    );
+    settings(&mine).await;
+    assert_eq!(sound(&mine).await, "Sound is off");
+    press(&mine, "Escape").await;
     send(
         &live,
         &table,
@@ -1801,11 +1811,10 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     assert!(shook.iter().any(|m| m.face == "1" && m.duration == 380.0));
     assert_eq!(eval(&mine, heard).await, json!([]));
 
+    settings(&mine).await;
     tap_on(&mine, "#sound").await;
-    assert_eq!(
-        meaning(&mine, "#sound").await,
-        "Sound is on\nClick to turn it off"
-    );
+    assert_eq!(sound(&mine).await, "Sound is on");
+    press(&mine, "Escape").await;
     forget(&mine).await;
     send(
         &live,
@@ -1837,7 +1846,9 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     until(&theirs, &format!("{theirs_marked} === '#f0c565'")).await;
     settled(&mine).await;
 
+    settings(&mine).await;
     tap_on(&mine, "#sound").await;
+    press(&mine, "Escape").await;
     forget(&mine).await;
     press(&mine, "t").await;
     assert_eq!(eval(&mine, heard).await, json!([]));
@@ -1874,7 +1885,9 @@ async fn asked_for_less_motion_nothing_flies() {
     let browser = live.browser().await;
     let table = live.table(dealt(2, false));
     let page = watching(&browser, live.url(&table, 0), true).await;
+    settings(&page).await;
     tap_on(&page, "#sound").await;
+    press(&page, "Escape").await;
     forget(&page).await;
     click(&page, reach(&page, "Mirror Entity").await, 2).await;
     assert_eq!(count(&page, &card("Mirror Entity")).await, 1);
@@ -2368,9 +2381,9 @@ const HELD: &str = "[...document.querySelectorAll('#hand .hc')].map((c) => c.dat
 const FIRST: &str = "#lobby .list:nth-child(1)";
 
 /// Starts a table at `life` in `ann` and seats `bo` at its link, both waiting.
-async fn sit_down(live: &Live, ann: &Browser, bo: &Browser, life: u32) -> (Page, Page) {
+async fn sit_down(at: SocketAddr, ann: &Browser, bo: &Browser, life: u32) -> (Page, Page) {
     let size = [1440, 800];
-    let mine = open(ann, &format!("http://{}/", live.addr), size).await;
+    let mine = open(ann, &format!("http://{at}/"), size).await;
     until(&mine, "!!document.querySelector('#lobby [name=who]')").await;
     paste(&mine, "#lobby [name=who]", "Ann").await;
     tap_on(&mine, &format!("#lobby [value=\"{life}\"]")).await;
@@ -2457,7 +2470,7 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     let ann = live.browser().await;
     let bo = live.browser_keeping("other").await;
 
-    let (mine, theirs) = sit_down(&live, &ann, &bo, 40).await;
+    let (mine, theirs) = sit_down(live.addr, &ann, &bo, 40).await;
     // Both wrong lines are named beside their box, and the player is not ready.
     let wrong = "1 Shock\nshock\n1 No Such Card";
     paste(&mine, &format!("{FIRST} textarea"), wrong).await;
@@ -2509,7 +2522,7 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     mine.reload().await.unwrap();
     until(&mine, &format!("JSON.stringify({HELD}) === '{held}'")).await;
 
-    let (mine, theirs) = sit_down(&live, &ann, &bo, 20).await;
+    let (mine, theirs) = sit_down(live.addr, &ann, &bo, 20).await;
     send_lists(&mine, &packs).await;
     send_lists(&theirs, &packs).await;
     // Two packs of twenty make one deck.
@@ -3661,6 +3674,24 @@ impl Proxy {
     }
 }
 
+/// A new server on the same games, behind the wire, which carries again.
+async fn restart(live: &Live, proxy: &Proxy) {
+    let (server, report) = Server::open(Config {
+        dir: live.dir.path().join("games"),
+        scryfall: scryfall::saved(&live.dir.path().join("cards")),
+        ..Config::default()
+    })
+    .unwrap();
+    assert_eq!(report.loaded_tables, 1);
+    let listener = server
+        .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
+        .await
+        .unwrap();
+    *proxy.to.lock().unwrap() = listener.local_addr().unwrap();
+    tokio::spawn(server.serve(listener));
+    proxy.set(Wire::Carries);
+}
+
 /// Carries bytes one way. Towards the server, `origin` is the wire's address and the server's:
 /// the server refuses any origin but its own, so a request through the wire is renamed to it.
 async fn pump(
@@ -3693,7 +3724,10 @@ async fn pump(
 const LOST: &str =
     "document.querySelector('#line').textContent === 'Connection lost. Trying again…'";
 const CAUGHT_UP: &str = "document.querySelector('#line').hidden";
-const ENDED: &str = "document.querySelector('#line').textContent === 'The game has ended.'";
+/// The line that says the game has ended, and who ended it.
+fn ended_by(who: &str) -> String {
+    format!("document.querySelector('#line').textContent === 'The game has ended. {who} ended it.'")
+}
 
 fn holds(css: &str, words: &str) -> String {
     format!("!!document.querySelector(`{css}`)?.textContent.includes(`{words}`)")
@@ -3906,19 +3940,7 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
     // The server restarts, and the page finds the new one.
     proxy.set(Wire::Cut);
     until(&mine, LOST).await;
-    let (server, report) = Server::open(Config {
-        dir: live.dir.path().join("games"),
-        ..Config::default()
-    })
-    .unwrap();
-    assert_eq!(report.loaded_tables, 1);
-    let listener = server
-        .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
-        .await
-        .unwrap();
-    *proxy.to.lock().unwrap() = listener.local_addr().unwrap();
-    tokio::spawn(server.serve(listener));
-    proxy.set(Wire::Carries);
+    restart(&live, &proxy).await;
     until(&mine, CAUGHT_UP).await;
 
     // A drag still held when the connection returns can be finished.
@@ -3998,7 +4020,8 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
     let theirs = ".seat[data-seat=\"1\"] .tile";
     let leave = async || {
         cloud.bring_to_front().await.unwrap();
-        tap_on(cloud, "[data-leave]").await;
+        settings(cloud).await;
+        tap_on(cloud, "#pop [data-do=leave]").await;
         tap_on(cloud, "#pop [data-yes]").await;
         for page in &pages {
             until(page, &gone(theirs)).await;
@@ -4007,8 +4030,10 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
         }
     };
     leave().await;
-    // Watching still, with no way to leave twice.
-    assert_eq!(count(cloud, "[data-leave], [data-end]").await, 0);
+    // Watching still, with no way to leave twice, and no ending it for those who play on.
+    settings(cloud).await;
+    assert_eq!(count(cloud, WAYS).await, 0);
+    press(cloud, "Escape").await;
     assert_eq!(count(cloud, ".seat[data-seat=\"0\"] .tile").await, 1);
 
     // Leaving is a line like any other.
@@ -4028,11 +4053,22 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
         until(page, &there(".seat.active[data-seat=\"0\"]")).await;
     }
     until(ann, &holds("#turn", "Next turn")).await;
+
+    // The last one in may end the game, and has nobody to leave it to.
+    settings(sauron).await;
+    tap_on(sauron, "#pop [data-do=leave]").await;
+    tap_on(sauron, "#pop [data-yes]").await;
+    ann.bring_to_front().await.unwrap();
+    settings(ann).await;
+    until(ann, &gone("#pop [data-do=leave]")).await;
+    assert_eq!(count(ann, "#pop [data-do=end]").await, 1);
 }
+
+const WAYS: &str = "#pop [data-do=leave], #pop [data-do=end]";
 
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
-async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
+async fn a_player_ends_the_game_while_both_are_in_and_every_page_says_who() {
     let live = serve().await;
     let browser = live.browser().await;
     let third = serve().await;
@@ -4041,34 +4077,31 @@ async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
     add(&mut state, 0, Graveyard, "Big Score");
     let table = live.table(state);
     let proxy = Proxy::before(live.addr).await;
-    let mine = seated(&browser, live.url(&table, 0)).await;
     let theirs = seated(&browser, live.url(&table, 1)).await;
+    let mine = seated(&browser, live.url(&table, 0)).await;
     // A second screen of theirs, which will miss the ending.
     let missed = seated(&third, proxy.url(&table, 1)).await;
 
     theirs.bring_to_front().await.unwrap();
-    for page in [&mine, &theirs] {
-        until(page, &there("[data-leave]")).await;
-        assert_eq!(count(page, "[data-end]").await, 0);
-    }
-    tap_on(&theirs, "[data-leave]").await;
-    tap_on(&theirs, "#pop [data-yes]").await;
-    until(&mine, &there("[data-end]")).await;
-    assert_eq!(count(&mine, "[data-leave]").await, 0);
-    until(&theirs, &gone("[data-leave], [data-end]")).await;
-    until(&missed, &gone(".seat[data-seat=\"1\"] .tile")).await;
+    settings(&theirs).await;
+    assert_eq!(count(&theirs, WAYS).await, 2);
+    press(&theirs, "Escape").await;
 
     proxy.set(Wire::Cut);
     until(&missed, LOST).await;
     mine.bring_to_front().await.unwrap();
-    tap_on(&mine, "[data-end]").await;
+    settings(&mine).await;
+    tap_on(&mine, "#pop [data-do=end]").await;
+    let asked = "It ends for everyone and can't be put back.";
+    until(&mine, &holds("#pop", asked)).await;
     tap_on(&mine, "#pop [data-yes]").await;
+    until(&mine, &ended_by("You")).await;
     proxy.set(Wire::Carries);
-    for page in [&mine, &theirs, &missed] {
-        until(page, ENDED).await;
+    for (page, who) in [(&mine, "You"), (&theirs, "Ann"), (&missed, "Ann")] {
+        until(page, &ended_by(who)).await;
         // The table stays, and nothing offers to change it.
         assert_eq!(count(page, ".seat[data-seat=\"0\"] .tile").await, 1);
-        let offered = "[...document.querySelectorAll('#turn, [data-end], [data-leave], [data-quick], #make, #chance')].some((b) => b.checkVisibility())";
+        let offered = "[...document.querySelectorAll('#turn, [data-quick], #make, #chance')].some((b) => b.checkVisibility())";
         assert_eq!(eval(page, offered).await, json!(false));
         // A pile can still be looked through, and a card picked, with nothing to do to them.
         page.bring_to_front().await.unwrap();
@@ -4085,5 +4118,180 @@ async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
         until(page, &there("#side .line")).await;
         assert_eq!(count(page, "#side [data-back]").await, 0);
         tap_on(page, "[data-log]").await;
+        // The menu keeps what is this screen's alone.
+        settings(page).await;
+        assert_eq!(count(page, "#pop .keys").await, 1);
+        assert_eq!(count(page, "#myname").await, 0);
+        assert_eq!(count(page, WAYS).await, 0);
+        press(page, "Escape").await;
     }
+
+    let saved = record::load(&record::file(&live.dir.path().join("games"), table.id)).unwrap();
+    let end = record::ending(&saved).unwrap();
+    assert_eq!(end["by"].value, json!(0));
+    assert!(record::check(&saved).unwrap() >= 1);
+}
+
+/// The text of each element `css` finds.
+async fn texts(page: &Page, css: &str) -> Vec<String> {
+    let js = format!("[...document.querySelectorAll(`{css}`)].map((e) => e.textContent)");
+    serde_json::from_value(eval(page, &js).await).unwrap()
+}
+
+/// Writes `name` in the open menu and presses Change.
+async fn call_yourself(page: &Page, name: &str) {
+    paste(page, "#myname", name).await;
+    tap_on(page, "#pop [data-do=name]").await;
+}
+
+/// The names the server gives for the table `page` is at.
+async fn listed(page: &Page) -> Value {
+    let js = "fetch(location.pathname.replace('/table/', '/api/tables/')).then((a) => a.json()).then((t) => t.seats.map((s) => s.name))";
+    eval(page, js).await
+}
+
+fn named(who: &str) -> String {
+    format!("document.querySelector('#myname')?.value === '{who}'")
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_name_changed_at_the_table_and_mid_game_reaches_everyone_and_lasts_restarts() {
+    let packs = [
+        include_str!("../../deck/tests/lists/goblins.txt"),
+        include_str!("../../deck/tests/lists/soldiers.txt"),
+    ];
+    let live = serve().await;
+    let ann = live.browser().await;
+    let bo = live.browser_keeping("other").await;
+    let proxy = Proxy::before(live.addr).await;
+    let (mine, theirs) = sit_down(proxy.addr, &ann, &bo, 40).await;
+    let their_list = "#lobby .seats li b";
+
+    mine.bring_to_front().await.unwrap();
+    settings(&mine).await;
+    // No game yet, so nothing to leave or end.
+    assert_eq!(count(&mine, WAYS).await, 0);
+    assert_eq!(count(&mine, "#pop .keys").await, 1);
+    call_yourself(&mine, "   ").await;
+    until(&mine, &holds("#toast.on", "a name can't be empty")).await;
+    until(&mine, &named("Ann")).await;
+    call_yourself(&mine, " Annie ").await;
+    until(&mine, &holds(their_list, "Annie (you)")).await;
+    until(&theirs, &holds(their_list, "Annie")).await;
+    assert_eq!(listed(&theirs).await, json!(["Annie", "Bo"]));
+
+    proxy.set(Wire::Cut);
+    until(&mine, LOST).await;
+    until(&theirs, LOST).await;
+    restart(&live, &proxy).await;
+    until(&mine, CAUGHT_UP).await;
+    until(&theirs, CAUGHT_UP).await;
+    theirs.reload().await.unwrap();
+    until(&theirs, &holds(their_list, "Annie")).await;
+    press(&mine, "Escape").await;
+
+    theirs.bring_to_front().await.unwrap();
+    send_lists(&theirs, &[packs[1]]).await;
+    mine.bring_to_front().await.unwrap();
+    send_lists(&mine, &[packs[0]]).await;
+    begin_and_compare(&mine, &theirs, 40, 0).await;
+    let (their_view, line) = ("#opps .who", "#side .line span");
+    assert!(texts(&theirs, their_view).await[0].contains("Annie"));
+    // The log begins with the game.
+    tap_on(&theirs, "[data-log]").await;
+    assert_eq!(count(&theirs, line).await, 0);
+
+    settings(&mine).await;
+    call_yourself(&mine, "Annabel").await;
+    until(&theirs, &holds(their_view, "Annabel")).await;
+    until(&theirs, &holds(line, "Annie changed their name to Annabel")).await;
+    until(&mine, &named("Annabel")).await;
+    assert_eq!(listed(&mine).await, json!(["Annabel", "Bo"]));
+    // The same name again says nothing, and an empty one is refused.
+    call_yourself(&mine, "Annabel").await;
+    call_yourself(&mine, "").await;
+    until(&mine, &holds("#toast.on", "a name can't be empty")).await;
+    until(&mine, &named("Annabel")).await;
+    press(&mine, "Escape").await;
+    assert_eq!(count(&theirs, line).await, 1);
+
+    tap_on(&mine, "[data-log]").await;
+    assert_eq!(
+        texts(&mine, line).await,
+        ["You changed your name to Annabel"]
+    );
+    tap_on(&mine, "#side .line:first-child [data-back]").await;
+    until(&theirs, &holds(their_view, "Annie")).await;
+    tap_on(&mine, "[data-log]").await;
+    settings(&mine).await;
+    until(&mine, &named("Annie")).await;
+    assert_eq!(listed(&mine).await, json!(["Annie", "Bo"]));
+    call_yourself(&mine, "Anouk").await;
+    until(&theirs, &holds(their_view, "Anouk")).await;
+
+    proxy.set(Wire::Cut);
+    until(&mine, LOST).await;
+    until(&theirs, LOST).await;
+    restart(&live, &proxy).await;
+    until(&mine, CAUGHT_UP).await;
+    until(&theirs, CAUGHT_UP).await;
+    until(&theirs, &holds(their_view, "Anouk")).await;
+    assert_eq!(listed(&theirs).await, json!(["Anouk", "Bo"]));
+    mine.reload().await.unwrap();
+    until(&mine, &there("[data-settings]")).await;
+    settings(&mine).await;
+    until(&mine, &named("Anouk")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn n_passes_the_turn_and_the_menu_lists_every_key() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(creatures(2));
+    let mine = seated(&browser, live.url(&table, 0)).await;
+    assert!(meaning(&mine, "#turn").await.contains("Key N"));
+
+    settings(&mine).await;
+    // Every key the page answers to, and what it does.
+    let every = "import('/page/lists.js').then(({ keys, same }) => [...new Set([...keys.map((k) => k.key), ...Object.keys(same)])].sort())";
+    let listed =
+        "[...document.querySelectorAll('#pop .keys kbd')].map((k) => k.dataset.key).sort()";
+    let keys = eval(&mine, every).await;
+    for key in ["n", "d", "z", "a", "l", "k", "1", "Escape", "="] {
+        assert!(keys.as_array().unwrap().contains(&json!(key)), "{key}");
+    }
+    assert_eq!(eval(&mine, listed).await, keys);
+    let said = "[...document.querySelectorAll('#pop .keys dd')].every((d) => !['', 'undefined'].includes(d.textContent))";
+    assert_eq!(eval(&mine, said).await, json!(true));
+
+    // Typing in the name box is only typing.
+    paste(&mine, "#myname", "").await;
+    type_into(&mine, "#myname", "Ann n").await;
+    assert_eq!(
+        text(&mine, "#turn").await.replace('\n', ""),
+        "Next turnturn 7"
+    );
+    press(&mine, "Escape").await;
+    until(&mine, "document.querySelector('#pop').hidden").await;
+    press(&mine, "n").await;
+    // Cloud has no page open, so the button offers to pass that turn too.
+    until(&mine, &holds("#turn", "Pass Cloud's turnturn 8")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn at_four_seats_the_settings_menu_fits() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(creatures(4));
+    let page = open(&browser, live.url(&table, 0), [1440, 800]).await;
+    until(&page, DRAWN).await;
+    settings(&page).await;
+    // The whole menu is in the window, with nothing of it to scroll to but the keys.
+    let fits = "(() => { const pop = document.querySelector('#pop'), r = pop.getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && pop.scrollHeight <= pop.clientHeight; })()";
+    assert_eq!(eval(&page, fits).await, json!(true));
+    let reached = "[...document.querySelectorAll('#pop input, #pop button')].every((e) => { const r = e.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e; })";
+    assert_eq!(eval(&page, reached).await, json!(true));
 }

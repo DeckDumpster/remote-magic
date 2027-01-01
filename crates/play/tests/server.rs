@@ -1504,27 +1504,12 @@ async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
     assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
     assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
 
-    // Ending refused while 2 players are still in.
-    c0.send_msg(&ClientMsg::End {
-        id: 1,
-        how: Some("early".into()),
-    })
-    .await;
-    assert!(matches!(
-        c0.wait_reply(1).await,
-        ServerMsg::Reply {
-            ok: false,
-            reason: Some(ref r),
-            ..
-        } if r == "game_not_over"
-    ));
-
     // Seat 1 goes out.
     c1.act_ok(Action::Player(PlayerChange::Out { seat: 1 }))
         .await;
     let _ = c0.recv().await;
 
-    // Seat 1 (who is out!) cannot end the game; only seat 0 (last player still in) may!
+    // Seat 1, who is out, cannot end the game while seat 0 plays on.
     c1.send_msg(&ClientMsg::End {
         id: 2,
         how: Some("conceded".into()),
@@ -1559,7 +1544,8 @@ async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
     ));
     assert!(matches!(
         c1.recv().await,
-        ServerMsg::Ended { ref how, .. } if how == "conceded"
+        ServerMsg::Ended { ref how, ref by, .. }
+            if how == "conceded" && by.seat == 0 && by.name == "Ann"
     ));
 
     // Later actions on open sockets are refused!
@@ -1578,10 +1564,14 @@ async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
         format!("http://{}", live.addr),
         format!("/api/tables/{}", started.join_id),
     );
-    let (status, _) = tokio::task::spawn_blocking(move || get_via_http(&base, &path))
+    let (status, body) = tokio::task::spawn_blocking(move || get_via_http(&base, &path))
         .await
         .unwrap();
     assert_eq!(status, 410);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({ "seat": 0, "name": "Ann" })
+    );
 
     // Verify `.game.gz` opens with `record::load`, has our Header, ends with `end` event,
     // passes `record::check` with >= 1 state compared, and running/seats files are gone!

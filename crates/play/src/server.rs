@@ -417,9 +417,10 @@ async fn get_table(
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
     let room = room.lock().await;
-    if room.is_ended() {
-        // Told apart from a table that is only missing, so that a page may say it has ended.
-        return (StatusCode::GONE, "the game has ended").into_response();
+    if let Some(by) = room.ended_by() {
+        // Told apart from a table that is only missing, so that a page may say it has ended, and
+        // who ended it.
+        return (StatusCode::GONE, Json(by)).into_response();
     }
     Json(TableInfoResp {
         table: room.join_id.clone(),

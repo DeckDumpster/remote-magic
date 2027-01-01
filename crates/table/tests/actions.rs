@@ -1463,3 +1463,33 @@ fn a_log_marks_what_stays_what_was_put_back_and_only_the_cards_a_seat_saw() {
     undo(&mut t, 0, again, None);
     assert_eq!(t.marks().put_back(), [turn, again]);
 }
+
+#[test]
+fn a_name_is_changed_by_its_own_seat_and_put_back_until_it_changes_again() {
+    let mut table = Table::new(game(2), 1).unwrap();
+    let name = |table: &Table| table.state().players[&0].name.clone();
+    let was = name(&table);
+
+    let refused = table.act(0, Action::Rename("  ".into()));
+    assert_eq!(refused.unwrap_err(), Refusal::EmptyName);
+    let first = act(&mut table, 0, Action::Rename("  Annie ".into()));
+    assert_eq!(name(&table), "Annie");
+    let said = |seat, line| table.text_for(seat, line).unwrap();
+    assert_eq!(said(0, first), "You changed your name to Annie");
+    assert_eq!(said(1, first), format!("{was} changed their name to Annie"));
+    let same = table.act(0, Action::Rename("Annie".into()));
+    assert!(same.unwrap().is_empty());
+
+    let second = act(&mut table, 0, Action::Rename("Annabel".into()));
+    assert_eq!(table.can_undo(1, first, None), Err(Refusal::ChangedAgain));
+    // Any seat may put it back, as with a life total.
+    undo(&mut table, 1, second, None);
+    assert_eq!(name(&table), "Annie");
+    undo(&mut table, 0, first, None);
+    assert_eq!(name(&table), was);
+    // The words of an old line stay as they were.
+    assert_eq!(
+        table.text_for(1, first).unwrap(),
+        format!("{was} changed their name to Annie")
+    );
+}

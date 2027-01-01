@@ -18,3 +18,4 @@ Decided by the owner on the mock-up, 2026-12-31. `mockup/` shows each of these w
 - **Zooming in on a player** gives them the whole top area; the others shrink to strips with portrait, hand count and piles.
 - **Every icon explains itself** on pointing.
 - **Every dialog and menu** looks like the rest of the table.
+- **Settings holds what concerns the whole table.** One button on your side of the table, and beside your name while the table waits, opens a menu: your name, sound, every key and what it does, **Leave the game** and **End the game**. Leaving and ending each ask once, and the page says who ended a game. Card actions stay on the cards.
