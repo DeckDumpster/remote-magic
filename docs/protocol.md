@@ -32,6 +32,17 @@ Either way, a request or socket whose `Origin` is not the server's own is `403` 
 else: the origin of `PLAY_OIDC_REDIRECT_URL` with sign-in, this machine's own addresses and port
 without.
 
+## What may be kept
+
+A file of the page (`/`, `/table/{join_id}`, `/deck`, `/page/{file}` and `/page/open/{file}`) is sent
+with `Cache-Control: private, no-cache`: nothing between the server and the browser keeps a copy, and
+the browser asks again before it uses its own. It has an `ETag`, and a request whose `If-None-Match`
+names it is `304 Not Modified`, with the same two headers and no body.
+
+Every other answer is `Cache-Control: no-store`, kept by nobody: all under `/api/`, `/healthz`, the
+kit's routes, a redirect to sign in, every refusal and "no such file". The server hands out no card
+pictures.
+
 ## Receiving a deck
 
 Another site, such as deckdumpster, sends a player's deck by opening
