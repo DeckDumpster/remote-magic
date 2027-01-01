@@ -1655,9 +1655,12 @@ async fn a_draw_a_cast_and_a_death_fly_from_place_to_place_in_both_browsers() {
     let backs = ".seat[data-seat=\"0\"] .backs";
 
     // A draw: from the library to the hand, which in the other browser is that player's backs.
+    // Held at its start, as by a browser too busy to paint, until the answer has come.
+    eval(&mine, "window.__freeze = true").await;
     press(&mine, "d").await;
     let drawn = flight(&mine, "my draw", |m| m.cls.starts_with("hc")).await;
     settled(&mine).await;
+    eval(&mine, "window.__freeze = false").await;
     near("draw from", drawn.from, centre(&mine, library).await);
     let last = "#hand .slot:last-child .hc";
     near("draw to", drawn.to, centre(&mine, last).await);
