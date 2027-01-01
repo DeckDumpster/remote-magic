@@ -4491,9 +4491,10 @@ async fn a_name_changed_at_the_table_and_mid_game_reaches_everyone_and_lasts_res
     begin_and_compare(&mine, &theirs, 40, 0).await;
     let (their_view, line) = ("#opps .who", "#side .line span");
     assert!(texts(&theirs, their_view).await[0].contains("Annie"));
-    // The log begins with the game.
+    // The log begins with the game: the rolls and the choice, and no line for the lobby's rename.
     tap_on(&theirs, "[data-log]").await;
-    assert_eq!(count(&theirs, line).await, 0);
+    let begun = texts(&theirs, line).await;
+    assert!(!begun.is_empty() && !begun.iter().any(|l| l.contains("name")));
 
     settings(&mine).await;
     call_yourself(&mine, "Annabel").await;
@@ -4509,12 +4510,12 @@ async fn a_name_changed_at_the_table_and_mid_game_reaches_everyone_and_lasts_res
     until(&mine, &holds("#toast.on", "a name can't be empty")).await;
     until(&mine, &named("Annabel")).await;
     press(&mine, "Escape").await;
-    assert_eq!(count(&theirs, line).await, 1);
+    assert_eq!(count(&theirs, line).await, begun.len() + 1);
 
     tap_on(&mine, "[data-log]").await;
     assert_eq!(
-        texts(&mine, line).await,
-        ["You changed your name to Annabel"]
+        texts(&mine, line).await[0],
+        "You changed your name to Annabel"
     );
     tap_on(&mine, "#side .line:first-child [data-back]").await;
     until(&theirs, &holds(their_view, "Annie")).await;
