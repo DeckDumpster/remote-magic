@@ -2593,7 +2593,7 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
         live.browser_keeping("cy").await,
         live.browser_keeping("dee").await,
     ];
-    let (mine, theirs) = sit_down(&live, &browsers[0], &browsers[1], 40).await;
+    let (mine, theirs) = sit_down(live.addr, &browsers[0], &browsers[1], 40).await;
     let link = eval(&mine, "location.href").await;
     let mut pages = vec![mine, theirs];
     for (browser, name) in browsers[2..].iter().zip(["Cy", "Dee"]) {

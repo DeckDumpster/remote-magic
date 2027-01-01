@@ -2516,9 +2516,8 @@ fn every_seat_rolls_and_those_tied_for_highest_roll_again() {
 fn a_name_changes_and_is_put_back_while_the_choice_waits_and_after_it() {
     let mut table = Table::open(header(), libraries(), 1).unwrap();
     let before = table.state().players[&0].name.clone();
-    let rename = |table: &mut Table, to: &str| {
-        table.act(0, Action::Rename(to.into())).unwrap()[0].seq
-    };
+    let rename =
+        |table: &mut Table, to: &str| table.act(0, Action::Rename(to.into())).unwrap()[0].seq;
     let undo = |line| Action::Undo(table::Undo { line, only: None });
     let first = rename(&mut table, "Annie");
     table.act(0, undo(first)).unwrap();
