@@ -59,7 +59,7 @@ impl Move {
         by: Seat,
         state: &mut State,
         next: &mut ObjectId,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Vec<(ObjectId, Option<ObjectId>)>, Refusal> {
         let to = &self.to;
         if !state.players.contains_key(&to.seat) {
             return Err(Refusal::NoSuchSeat);
@@ -81,10 +81,11 @@ impl Move {
             }
         }
         let arranged = board::arranged(state, to.seat);
-        let moved: Vec<_> = ids
+        let named: Vec<_> = ids
             .iter()
-            .filter_map(|id| place(state, next, by, *id, to))
+            .map(|id| (*id, place(state, next, by, *id, to)))
             .collect();
+        let moved: Vec<_> = named.iter().filter_map(|(_, now)| *now).collect();
         if let Place::Spot { at, others } = &to.place {
             for (id, at) in others.iter().filter(|_| !arranged) {
                 let there = state.objects.get(id).is_some_and(|o| {
@@ -106,7 +107,7 @@ impl Move {
             }
         }
         board::settle(state);
-        Ok(())
+        Ok(named)
     }
 
     fn cards(&self, by: Seat, state: &State) -> Result<Vec<ObjectId>, Refusal> {
@@ -137,7 +138,7 @@ impl Move {
 }
 
 /// The cards of one pile from the bottom up: a seat's zone, or the one stack all seats share.
-fn stack_of(state: &State, zone: ZoneKind, seat: Seat) -> Vec<ObjectId> {
+pub(crate) fn stack_of(state: &State, zone: ZoneKind, seat: Seat) -> Vec<ObjectId> {
     let mut found: Vec<_> = state
         .objects
         .iter()
@@ -148,7 +149,7 @@ fn stack_of(state: &State, zone: ZoneKind, seat: Seat) -> Vec<ObjectId> {
     found.into_iter().map(|(_, id)| id).collect()
 }
 
-fn renumber(state: &mut State, pile: &[ObjectId]) {
+pub(crate) fn renumber(state: &mut State, pile: &[ObjectId]) {
     for (place, id) in pile.iter().enumerate() {
         if let Some(o) = state.objects.get_mut(id) {
             o.place = place as u32;
@@ -238,7 +239,7 @@ fn fresh(old: Object, was: ObjectId, zone: ZoneKind) -> Object {
     }
 }
 
-const PRINTED: &str = "printed";
+pub(crate) const PRINTED: &str = "printed";
 
 /// Hides which card it is from everyone but `by`.
 fn turn_down(card: &mut Object, by: Seat) {

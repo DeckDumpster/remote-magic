@@ -698,3 +698,463 @@ fn the_lines_rebuild_the_state_after_thousands_of_random_moves() {
         rebuilds(&table);
     }
 }
+
+/// Which card an object is: the first id it had, following `was`.
+fn cards_of(table: &Table) -> BTreeMap<ObjectId, ObjectId> {
+    let mut found = BTreeMap::new();
+    for line in table.lines() {
+        let objects: Vec<(ObjectId, &Object)> = match &line.what {
+            What::State(whole) => whole.objects.iter().map(|(id, o)| (*id, o)).collect(),
+            What::Event(event) => event
+                .sets
+                .iter()
+                .filter_map(|s| match s {
+                    record::Set::Object { id, now } => Some((*id, &**now)),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (id, o) in objects {
+            let was = o.links.iter().find_map(|l| match l.to {
+                Target::Object(was) if l.name == "was" => Some(was),
+                _ => None,
+            });
+            let card = was.map_or(id, |was| *found.get(&was).unwrap_or(&was));
+            found.entry(id).or_insert(card);
+        }
+    }
+    found
+}
+
+/// The state by card and not by object: no ids, no `was`, and nothing about who knows which card.
+fn by_card(table: &Table) -> BTreeMap<ObjectId, Object> {
+    let cards = cards_of(table);
+    let objects = table.state().objects.iter();
+    objects
+        .map(|(id, o)| {
+            let mut o = o.clone();
+            o.links.retain(|l| l.name != "was");
+            for link in &mut o.links {
+                if let Target::Object(to) = link.to {
+                    link.to = Target::Object(cards[&to]);
+                }
+            }
+            o.card_known = Known::All;
+            o.facts.values_mut().for_each(|f| f.known = Known::All);
+            (cards[id], o)
+        })
+        .collect()
+}
+
+fn union(a: &Known, b: &Known) -> Known {
+    match (a, b) {
+        (Known::Only(a), Known::Only(b)) => Known::Only(a | b),
+        _ => Known::All,
+    }
+}
+
+/// Who knows each card now.
+fn knowers(table: &Table) -> BTreeMap<ObjectId, Known> {
+    let cards = cards_of(table);
+    let objects = table.state().objects.iter();
+    objects
+        .map(|(id, o)| (cards[id], o.card_known.clone()))
+        .collect()
+}
+
+/// The cards a line says it moved.
+fn moved(table: &Table, line: u64) -> Vec<ObjectId> {
+    let What::Event(event) = &table.lines()[line as usize].what else {
+        panic!("line {line}");
+    };
+    let cards = cards_of(table);
+    let ids: Vec<ObjectId> = serde_json::from_value(event.facts["moved"].value.clone()).unwrap();
+    ids.iter().map(|id| cards[id]).collect()
+}
+
+/// Who can put back a line that `seat` made with `action`.
+fn undoer(seat: Seat, action: &Action) -> Seat {
+    match action {
+        Action::Move(Move {
+            from: Source::Top { seat, .. },
+            ..
+        }) => *seat,
+        _ => seat,
+    }
+}
+
+fn undo(table: &mut Table, seat: Seat, line: u64, only: Option<Vec<ObjectId>>) {
+    let can = table.can_undo(seat, line, only.clone());
+    let done = table.undo(seat, line, only);
+    assert_eq!((can, done.as_ref().err()), (Ok(()), None), "line {line}");
+    rebuilds(table);
+    record::leaks(table.state()).unwrap();
+}
+
+/// A random action that changes something, done. Says the line it made and who can put it back.
+fn random_line(dice: &mut Dice, table: &mut Table, seats: Seat) -> (u64, Seat) {
+    loop {
+        let (seat, action) = random_action(dice, table.state(), seats);
+        let by = undoer(seat, &action);
+        if table.act(seat, action).is_ok_and(|lines| !lines.is_empty()) {
+            return (table.lines().len() as u64 - 1, by);
+        }
+    }
+}
+
+/// Puts one card of a group back, if the line moved several, and then the rest.
+fn undo_by_parts(dice: &mut Dice, table: &mut Table, seat: Seat, line: u64) {
+    let group = moved(table, line);
+    let cards = cards_of(table);
+    let mut now = table.state().objects.keys();
+    let first = group[dice.under(group.len())];
+    if let Some(id) = now.find(|id| cards[id] == first).copied()
+        && group.len() > 1
+        && table.can_undo(seat, line, Some(vec![id])).is_ok()
+    {
+        let before = by_card(table);
+        undo(table, seat, line, Some(vec![id]));
+        let after = by_card(table);
+        for other in group.iter().filter(|card| **card != first) {
+            let zone =
+                |s: &BTreeMap<ObjectId, Object>| s.get(other).map(|o| (o.zone, o.controller));
+            assert_eq!(zone(&before), zone(&after), "line {line}: left alone");
+        }
+    }
+    undo(table, seat, line, None);
+}
+
+/// Everything about a card but its place in its pile and, on a board arranged since, its position.
+fn assert_card(now: Option<&Object>, expected: Option<&Object>, unplaced: bool, what: &str) {
+    let plain = |o: &Object| {
+        let mut o = o.clone();
+        o.place = 0;
+        if unplaced {
+            o.facts.remove(POSITION);
+        }
+        o.links.sort_by_key(|l| format!("{l:?}"));
+        o
+    };
+    assert_eq!(now.map(plain), expected.map(plain), "{what}");
+}
+
+#[test]
+fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
+    for game_number in 0..60 {
+        let seats = 2 + (game_number % 3) as Seat;
+        let mut dice = Dice(1000 + game_number);
+        let mut table = Table::new(full_game(seats)).unwrap();
+        for step in 0..12 {
+            let what = format!("game {game_number} step {step}");
+            let before = by_card(&table);
+            let (line, seat) = random_line(&mut dice, &mut table, seats);
+            let after = by_card(&table);
+
+            // At once: as it was. Put that back, and it is as the line left it.
+            let mut at_once = table.clone();
+            undo_by_parts(&mut dice, &mut at_once, seat, line);
+            let back = by_card(&at_once);
+            if moved(&table, line).len() == 1 {
+                assert_eq!(back, before, "{what}");
+            } else {
+                // A card put back alone may be given a place on a board that is still arranged.
+                assert_eq!(back.len(), before.len(), "{what}");
+                for (card, o) in &before {
+                    let free = !o.facts.contains_key(POSITION);
+                    assert_card(back.get(card), Some(o), free, &what);
+                    assert_eq!(back[card].place, o.place, "{what}");
+                }
+            }
+            assert_eq!(at_once.state().players, table.state().players);
+            let mut again = table.clone();
+            undo(&mut again, seat, line, None);
+            let undone = again.lines().len() as u64 - 1;
+            undo(&mut again, seat, undone, None);
+            assert_eq!(by_card(&again), after, "{what}: undo put back");
+            assert_eq!(again.can_undo(seat, line, None), Ok(()), "{what}");
+
+            // Later: after lines that keep away from what this one changed and was tied to.
+            let mut related = BTreeSet::new();
+            for card in before.keys().chain(after.keys()) {
+                let plain = |s: &BTreeMap<ObjectId, Object>| {
+                    s.get(card).map(|o| {
+                        let mut o = o.clone();
+                        o.place = 0;
+                        o
+                    })
+                };
+                if plain(&before) != plain(&after) || moved(&table, line).contains(card) {
+                    related.insert(*card);
+                    let links = before.get(card).into_iter().flat_map(|o| &o.links);
+                    related.extend(links.filter_map(|l| match l.to {
+                        Target::Object(to) => Some(to),
+                        Target::Player(_) => None,
+                    }));
+                }
+            }
+            let mut later = table.clone();
+            let mut made = 0;
+            while made < 3 {
+                let mut tried = later.clone();
+                let (next, _) = random_line(&mut dice, &mut tried, seats);
+                if moved(&tried, next).iter().all(|c| !related.contains(c)) {
+                    later = tried;
+                    made += 1;
+                }
+            }
+            let stood = by_card(&later);
+            let knew = knowers(&later);
+            let known_before = knowers(&{
+                let mut t = table.clone();
+                undo(&mut t, seat, line, None);
+                t
+            });
+            undo(&mut later, seat, line, None);
+            let now = by_card(&later);
+            let all: BTreeSet<_> = now
+                .keys()
+                .chain(stood.keys())
+                .chain(before.keys())
+                .collect();
+            for card in all {
+                let (b, a, s) = (before.get(card), after.get(card), stood.get(card));
+                let zone = |o: Option<&Object>| o.map(|o| o.zone);
+                let expected = if zone(b) != zone(a) {
+                    b.cloned()
+                } else {
+                    s.cloned().map(|mut o| {
+                        let (Some(b), Some(a)) = (b, a) else {
+                            return o;
+                        };
+                        if b.controller != a.controller {
+                            o.controller = b.controller;
+                        }
+                        if b.tapped != a.tapped {
+                            o.tapped = b.tapped;
+                        }
+                        if b.links != a.links {
+                            o.links = b.links.clone();
+                        }
+                        if b.facts != a.facts {
+                            o.facts = b.facts.clone();
+                            o.looks = b.looks.clone();
+                        }
+                        o
+                    })
+                };
+                // A board arranged since gives a place to a card that had none.
+                let free = b.is_some_and(|o| !o.facts.contains_key(POSITION));
+                assert_card(now.get(card), expected.as_ref(), free, &what);
+            }
+            // The cards the line did not move lie in the order they did.
+            let others = |s: &BTreeMap<ObjectId, Object>, zone, seat| {
+                let mut pile: Vec<_> = s
+                    .iter()
+                    .filter(|(c, o)| !related.contains(c) && o.zone == zone && o.controller == seat)
+                    .map(|(c, o)| (o.place, *c))
+                    .collect();
+                pile.sort_unstable();
+                pile.into_iter().map(|(_, c)| c).collect::<Vec<_>>()
+            };
+            for zone in ZONES {
+                for s in 0..seats {
+                    assert_eq!(others(&now, zone, s), others(&stood, zone, s), "{what}");
+                    drop(pile(&later, zone, s));
+                }
+            }
+            // Nobody has forgotten a card, and putting it back showed nobody a new one.
+            let group = moved(&table, line);
+            for (card, known) in knowers(&later) {
+                let mut expected = knew.get(&card).cloned();
+                if group.contains(&card) {
+                    let had = [expected, known_before.get(&card).cloned()];
+                    expected = had.into_iter().flatten().reduce(|a, b| union(&a, &b));
+                }
+                assert_eq!(Some(known), expected, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_slip_to_the_bottom_of_a_library_is_put_back_after_a_draw() {
+    let mut start = game(2);
+    for name in ["c1", "c2", "c3", "c4"] {
+        add(&mut start, 0, Library, name, "Land");
+    }
+    let slip = add(&mut start, 0, Hand, "slip", "Land");
+    let mut table = Table::new(start).unwrap();
+    let bottom = To {
+        place: Place::Bottom,
+        ..to(0, Library)
+    };
+    act(&mut table, 0, cards(&[slip], bottom));
+    act(&mut table, 0, top(0, 1, to(0, Hand)));
+    undo(&mut table, 0, 1, None);
+    assert_eq!(pile(&table, Library, 0), ["c1", "c2", "c3"]);
+    // It was alone in the hand, with nothing to lie on.
+    assert_eq!(pile(&table, Hand, 0), ["slip", "c4"]);
+}
+
+#[test]
+fn a_card_returns_between_its_neighbours_and_nobody_forgets_it() {
+    let mut start = game(2);
+    for name in ["a", "b", "c", "d"] {
+        add(&mut start, 0, Library, name, "Land");
+    }
+    let mut table = Table::new(start).unwrap();
+    act(&mut table, 0, top(0, 2, to(0, Hand)));
+    let c = find(&table, "c").0;
+    act(&mut table, 0, cards(&[c], to(0, Graveyard)));
+    // Line 1 drew d and c; c has since left the hand, d has not.
+    let d = find(&table, "d").0;
+    undo(&mut table, 0, 1, Some(vec![d]));
+    assert_eq!(pile(&table, Library, 0), ["a", "b", "d"]);
+    assert_eq!(table.undo(0, 1, None), Err(Refusal::MovedAgain));
+    // With c back in hand, undoing the line undoes the rest.
+    undo(&mut table, 0, 2, None);
+    undo(&mut table, 0, 1, None);
+    assert_eq!(pile(&table, Library, 0), ["a", "b", "c", "d"]);
+    assert_eq!(table.undo(0, 1, None), Err(Refusal::AlreadyUndone));
+    let c = find(&table, "c").1;
+    assert_eq!((&c.seen, &c.card_known), (&only(&[]), &Known::All));
+    let d = find(&table, "d").1;
+    assert_eq!((&d.seen, &d.card_known), (&only(&[]), &only(&[0])));
+}
+
+#[test]
+fn one_card_of_two_and_attachments_tie_again_in_either_order() {
+    for first in ["Bear", "Sword"] {
+        let mut start = game(2);
+        let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");
+        let sword = add(&mut start, 0, Battlefield, "Sword", "Artifact");
+        tie(&mut start, sword, "attached_to", bear);
+        let mut table = Table::new(start).unwrap();
+        act(&mut table, 0, cards(&[bear, sword], to(0, Graveyard)));
+
+        let (id, _) = find(&table, first);
+        undo(&mut table, 0, 1, Some(vec![id]));
+        let second = if first == "Bear" { "Sword" } else { "Bear" };
+        assert_eq!(pile(&table, Graveyard, 0), [second]);
+        let links = &find(&table, "Sword").1.links;
+        assert!(links.iter().all(|l| l.name == "was"), "{links:?}");
+
+        let (id, _) = find(&table, second);
+        undo(&mut table, 0, 1, Some(vec![id]));
+        let bear = find(&table, "Bear").0;
+        let links = &find(&table, "Sword").1.links;
+        let tied = Link {
+            name: "attached_to".into(),
+            to: Target::Object(bear),
+        };
+        assert!(links.contains(&tied), "{first} first: {links:?}");
+    }
+}
+
+#[test]
+fn a_card_returns_though_its_attachment_has_gone_and_a_token_comes_back() {
+    let mut start = game(2);
+    let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");
+    let sword = add(&mut start, 0, Battlefield, "Sword", "Artifact");
+    let treasure = token(&mut start, 0, "Treasure");
+    tie(&mut start, sword, "attached_to", bear);
+    let mut table = Table::new(start).unwrap();
+    act(&mut table, 0, cards(&[bear], to(0, Exile)));
+    act(&mut table, 0, cards(&[sword], to(0, Hand)));
+    undo(&mut table, 0, 1, None);
+    assert_eq!(pile(&table, Battlefield, 0), ["Bear", "Treasure"]);
+    assert_eq!(pile(&table, Hand, 0), ["Sword"]);
+
+    act(&mut table, 0, cards(&[treasure], to(0, Graveyard)));
+    let line = table.lines().len() as u64 - 1;
+    undo(&mut table, 0, line, None);
+    assert_eq!(pile(&table, Battlefield, 0), ["Bear", "Treasure"]);
+}
+
+#[test]
+fn only_the_same_thing_changing_again_is_in_the_way() {
+    let mut start = game(2);
+    let id = add(&mut start, 0, Hand, "Bear", "Creature");
+    let mut table = Table::new(start).unwrap();
+    let tapped = || To {
+        tapped: true,
+        ..to(0, Battlefield)
+    };
+    act(&mut table, 0, cards(&[id], to(0, Battlefield))); // 1, play
+    let bear = find(&table, "Bear").0;
+    assert_eq!(table.last_on(1, bear), Ok(Some(1)));
+    act(&mut table, 0, cards(&[bear], tapped())); // 2, tap
+    assert_eq!(table.last_on(1, bear), Ok(Some(2)));
+    // Played and tapped since: the play can still be put back.
+    assert_eq!(table.can_undo(0, 1, None), Ok(()));
+    undo(&mut table, 0, 2, None);
+    assert!(!table.state().objects[&bear].tapped);
+    assert_eq!(table.last_on(0, bear), Ok(Some(1)), "further back");
+    // The undo put back, the tap stands again.
+    undo(&mut table, 0, 3, None);
+    assert!(table.state().objects[&bear].tapped);
+    assert_eq!(table.last_on(0, bear), Ok(Some(2)));
+
+    act(&mut table, 0, cards(&[bear], to(1, Battlefield))); // 5, steal
+    act(&mut table, 0, cards(&[bear], to(0, Battlefield))); // 6, home
+    assert_eq!(table.can_undo(0, 5, None), Err(Refusal::MovedAgain));
+    assert_eq!(table.can_undo(0, 2, None), Ok(()), "still tapped");
+    act(&mut table, 0, cards(&[bear], to(0, Graveyard))); // 7
+    assert_eq!(table.can_undo(0, 2, None), Err(Refusal::MovedAgain));
+    assert_eq!(table.can_undo(0, 0, None), Err(Refusal::NoSuchLine));
+    assert_eq!(table.can_undo(0, 99, None), Err(Refusal::NoSuchLine));
+}
+
+#[test]
+fn a_change_made_again_is_in_the_way() {
+    let mut start = game(2);
+    let id = add(&mut start, 0, Battlefield, "Bear", "Creature");
+    let mut table = Table::new(start).unwrap();
+    act(
+        &mut table,
+        0,
+        cards(&[id], spot(0, [0.2, 0.2], &[])), // 1
+    );
+    act(&mut table, 0, cards(&[id], spot(0, [0.8, 0.8], &[]))); // 2
+    assert_eq!(table.undo(0, 1, None), Err(Refusal::ChangedAgain));
+    undo(&mut table, 0, 2, None);
+    assert_eq!(at(&table, id), Some([0.2, 0.2]));
+    undo(&mut table, 0, 1, None);
+    assert_eq!(at(&table, id), None);
+}
+
+#[test]
+fn a_refusal_hints_at_no_card_the_seat_does_not_know() {
+    let mut start = game(2);
+    add(&mut start, 0, Library, "Secret", "Creature");
+    let mine = add(&mut start, 1, Hand, "Mine", "Creature");
+    let open = add(&mut start, 0, Battlefield, "Open", "Creature");
+    let mut table = Table::new(start).unwrap();
+    act(&mut table, 0, top(0, 1, to(0, Hand))); // 1, the draw
+    let drawn = find(&table, "Secret").0;
+    let ask = |table: &Table, only| table.can_undo(1, 1, only);
+    assert_eq!(ask(&table, None), Err(Refusal::NotYours));
+    assert_eq!(ask(&table, Some(vec![drawn])), Err(Refusal::NoSuchCard));
+    assert_eq!(ask(&table, Some(vec![open])), Err(Refusal::NotYours));
+    assert_eq!(ask(&table, Some(vec![mine])), Err(Refusal::NotYours));
+    assert_eq!(table.last_on(1, drawn), Err(Refusal::NoSuchCard));
+
+    act(&mut table, 0, cards(&[drawn], to(0, Battlefield)));
+    let played = find(&table, "Secret").0;
+    assert_eq!(ask(&table, None), Err(Refusal::NotYours));
+    assert_eq!(ask(&table, Some(vec![played])), Err(Refusal::NotYours));
+    assert_eq!(ask(&table, Some(vec![open])), Err(Refusal::NotYours));
+    assert_eq!(table.undo(1, 1, None), Err(Refusal::NotYours));
+    assert_eq!(table.last_on(1, played), Ok(Some(2)));
+    // The play was seen by all, so any seat may put it back; the line says who.
+    let lines = table.undo(1, 2, None).unwrap();
+    let What::Event(event) = &lines[0].what else {
+        panic!("{lines:?}");
+    };
+    assert_eq!((event.name.as_str(), event.by()), ("undo", Some(1)));
+    // The ids of the cards moved go to no seat.
+    for seat in 0..2 {
+        assert!(!record::known(&event.facts, seat).contains_key("moved"));
+    }
+}

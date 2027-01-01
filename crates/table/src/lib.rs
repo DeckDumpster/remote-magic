@@ -3,22 +3,26 @@
 //!
 //! What the record has no field for is a fact on the object: `position` (a spot on its controller's
 //! board, as that player sees it), `face_down`, `printed` (the looks a face-down card gets back) and
-//! `commander`. A line says who did it in its `by` fact.
+//! `commander`. A line says who did it in its `by` fact, which cards it moved in `moved`, and an undo
+//! which line it put back in `undoes`.
 
 pub mod board;
 mod moves;
+mod undo;
 
 use std::fmt;
 
-use record::{Event, Fact, Known, Line, Object, ObjectId, Seat, Seq, State, What};
+use record::{Event, Fact, Facts, Known, Line, Object, ObjectId, Seat, Seq, State, What};
 use serde_json::Value;
 
 pub use moves::{Move, Place, Source, To};
+pub use undo::Undo;
 
 /// Something a seat does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Move(Move),
+    Undo(Undo),
 }
 
 /// Why an action changed nothing. It is shown to the seat that asked, so it names no card: a card
@@ -31,6 +35,14 @@ pub enum Refusal {
     NamedTwice,
     NoSuchZone,
     NoSuchSpot,
+    NoSuchLine,
+    NotMoved,
+    NotYours,
+    AlreadyUndone,
+    MovedAgain,
+    ChangedAgain,
+    Shuffled,
+    ShuffleStays,
 }
 
 impl fmt::Display for Refusal {
@@ -42,6 +54,14 @@ impl fmt::Display for Refusal {
             Refusal::NamedTwice => "a card is named twice",
             Refusal::NoSuchZone => "there is no such zone",
             Refusal::NoSuchSpot => "there is no such spot",
+            Refusal::NoSuchLine => "there is no such line",
+            Refusal::NotMoved => "that line did not move that card",
+            Refusal::NotYours => "that line is not yours to put back",
+            Refusal::AlreadyUndone => "that has been put back already",
+            Refusal::MovedAgain => "it has moved again since",
+            Refusal::ChangedAgain => "it has changed again since",
+            Refusal::Shuffled => "that library has been shuffled since",
+            Refusal::ShuffleStays => "a shuffle can't be put back",
         })
     }
 }
@@ -89,16 +109,27 @@ impl Table {
         }
         let mut after = self.state.clone();
         let mut next = self.next;
-        let name = match action {
+        let mut facts = Facts::new();
+        let (name, moved) = match action {
             Action::Move(action) => {
-                action.apply(seat, &mut after, &mut next)?;
-                "move"
+                let named = action.apply(seat, &mut after, &mut next)?;
+                ("move", undo::moved(&self.state, &after, &named))
+            }
+            Action::Undo(action) => {
+                let moved = action.apply(&self.lines, seat, &mut after, &mut next)?;
+                facts.insert(undo::UNDOES.into(), fact(action.line, Known::All));
+                ("undo", moved)
             }
         };
         let sets = self.state.until(&after);
-        if sets.is_empty() {
+        // An undo is written even if it found nothing to change, so that it counts.
+        if sets.is_empty() && name == "move" {
             return Ok(Vec::new());
         }
+        facts.insert("by".into(), fact(seat, Known::All));
+        // Ids of hidden cards, so for the table alone: no seat is sent them.
+        let nobody = Known::Only(Default::default());
+        facts.insert(undo::MOVED.into(), fact(moved, nobody));
         let line = Line {
             seq: self.lines.len() as Seq,
             what: What::Event(Event {
@@ -106,13 +137,39 @@ impl Table {
                 because: None,
                 to: Vec::new(),
                 amount: None,
-                facts: [("by".into(), fact(seat, Known::All))].into(),
+                facts,
                 sets,
             }),
         };
         (self.state, self.next) = (after, next);
         self.lines.push(line.clone());
         Ok(vec![line])
+    }
+
+    /// Puts a line back for `seat`, or only its part in the cards `only`.
+    pub fn undo(
+        &mut self,
+        seat: Seat,
+        line: Seq,
+        only: Option<Vec<ObjectId>>,
+    ) -> Result<Vec<Line>, Refusal> {
+        self.act(seat, Action::Undo(Undo { line, only }))
+    }
+
+    /// Why [`Table::undo`] would be refused, if it would.
+    pub fn can_undo(
+        &self,
+        seat: Seat,
+        line: Seq,
+        only: Option<Vec<ObjectId>>,
+    ) -> Result<(), Refusal> {
+        Undo { line, only }.check(&self.lines, &self.state, seat)
+    }
+
+    /// The newest line that moved this card and has not been put back; undo lines are passed over.
+    pub fn last_on(&self, seat: Seat, card: ObjectId) -> Result<Option<Seq>, Refusal> {
+        visible(&self.state, seat, card)?;
+        Ok(undo::last_on(&self.lines, card))
     }
 }
 
@@ -123,10 +180,13 @@ fn fact(value: impl Into<Value>, known: Known) -> Fact {
 
 /// The object with this id, if this seat can see it.
 fn visible(state: &State, seat: Seat, id: ObjectId) -> Result<&Object, Refusal> {
-    let sees = |o: &&Object| match &o.seen {
+    let found = state.objects.get(&id).filter(|o| sees(&o.seen, seat));
+    found.ok_or(Refusal::NoSuchCard)
+}
+
+fn sees(known: &Known, seat: Seat) -> bool {
+    match known {
         Known::All => true,
         Known::Only(seats) => seats.contains(&seat),
-    };
-    let found = state.objects.get(&id).filter(sees);
-    found.ok_or(Refusal::NoSuchCard)
+    }
 }
