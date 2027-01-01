@@ -361,9 +361,9 @@ addEventListener("click", (event) => {
   }
   const stack = event.target.closest(".pile");
   if (!stack) return;
-  pop.hidden = true;
   const [zone, rawSeat] = stack.dataset.pile.split(":"), seat = Number(rawSeat), you = ui.view.you;
   if (zone === "command" && seat === you) return;
+  pop.hidden = true;
   if (zone === "library") {
     if (seat === you) return openLibraryMenu([event.clientX, event.clientY]);
     if (!pile(ui.view, "library", seat).some(Boolean)) return hint(`Only ${who(ui.view, seat)} can see those.`);
