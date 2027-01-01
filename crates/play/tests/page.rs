@@ -3685,6 +3685,59 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
     does(&mine, "#pop [data-do=\"named\"]").await;
     let shrunk = format!("{goblin}:has([data-tip=\"2 −1/−1 counters\"]) .pt");
     says(&theirs, &shrunk, "-1/-1").await;
+
+    // Any signed pair counts, mixed and of several digits; a name without both signs does not.
+    for (typed, kept) in [("+12/-1", "+12/−1"), ("1/1", "1/1")] {
+        type_into(&mine, "#pop #counter", typed).await;
+        does(&mine, "#pop [data-do=\"named\"]").await;
+        let has = format!("{goblin}:has([data-tip=\"1 {kept} counter\"])");
+        until(&theirs, &there(&has)).await;
+        says(&theirs, &format!("{has} .pt"), "11/-2").await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_token_dragged_onto_its_twin_joins_it_only_with_the_same_types() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    let spots = [
+        ([0.2, 0.4], Some(json!({ "knight": "Knight" }))),
+        ([0.5, 0.4], Some(json!({ "knight": "KNIGHT" }))),
+        ([0.8, 0.4], None),
+    ];
+    let [knight, twin, plain] = spots.map(|(at, types)| {
+        let id = add(&mut state, 0, Battlefield, GOBLIN);
+        let facts = &mut state.objects.get_mut(&id).unwrap().facts;
+        facts.insert("position".into(), fact(json!(at)));
+        if let Some(types) = types {
+            facts.insert("creature_types".into(), fact(types));
+        }
+        id
+    });
+    let table = live.table(state);
+    let page = open(&browser, live.url(&table, 0), SIZE).await;
+    until(&page, DRAWN).await;
+    let tile = |id: ObjectId| format!("#me .tile[data-ids=\"{id}\"]");
+    let typed = "#me .tile:has(.types)";
+    // A little off the middle of what it is let go on, so that only joining puts it there exactly.
+    let onto = async |from: ObjectId, to: &str| {
+        let (from, to) = (centre(&page, &tile(from)).await, centre(&page, to).await);
+        drag(&page, from, by(to, 20.0, 0.0), 0).await;
+        settled(&page).await;
+    };
+
+    onto(twin, &tile(knight)).await;
+    until(&page, "document.querySelectorAll('#me .tile').length === 2").await;
+
+    onto(plain, typed).await;
+    let (pile, loose) = (
+        centre(&page, typed).await,
+        centre(&page, &tile(plain)).await,
+    );
+    assert_eq!(count(&page, "#me .tile").await, 2);
+    assert!(loose.x - pile.x > 10.0, "{} {}", pile.x, loose.x);
 }
 
 #[tokio::test]
