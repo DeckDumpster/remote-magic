@@ -254,7 +254,13 @@ mod tests {
         assert_eq!(
             got,
             [
-                (2, Section::Commander, 1, "Kongming, \"Sleeping Dragon\"", &None),
+                (
+                    2,
+                    Section::Commander,
+                    1,
+                    "Kongming, \"Sleeping Dragon\"",
+                    &None
+                ),
                 (5, Section::Sideboard, 2, "Fire", &Some("apc".into())),
             ]
         );

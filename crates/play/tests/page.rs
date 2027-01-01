@@ -4930,7 +4930,11 @@ async fn a_friends_link_is_one_click_from_ready_with_a_deck_of_ones_own() {
     );
     assert_eq!(count(&mine, "#lobby img").await, 0);
     assert_eq!(eval(&mine, "window.__ran ?? 0").await, json!(0));
-    assert!(text(&mine, &their_deck(1)).await.contains("Vihaan, Goldwaker"));
+    assert!(
+        text(&mine, &their_deck(1))
+            .await
+            .contains("Vihaan, Goldwaker")
+    );
 
     // One click to ready, and another deck takes its place.
     tap_on(&mine, &their_deck(1)).await;
@@ -4942,14 +4946,21 @@ async fn a_friends_link_is_one_click_from_ready_with_a_deck_of_ones_own() {
 
     // The box filters the many.
     paste(&mine, "#lobby .filter", "shock").await;
-    eval(&mine, "document.querySelector('#lobby .filter').dispatchEvent(new Event('input'))").await;
+    eval(
+        &mine,
+        "document.querySelector('#lobby .filter').dispatchEvent(new Event('input'))",
+    )
+    .await;
     let left = "[...document.querySelectorAll('#lobby .theirs li')].filter((li) => li.checkVisibility()).length";
     assert_eq!(number(&mine, left).await, 1);
 
     // The friend arrives, is seated and named, and is one click from ready.
     let theirs = open(&bo, link.as_str().unwrap(), SIZE).await;
     until(&theirs, PICKING).await;
-    assert_eq!(count(&theirs, "#lobby input:not([readonly], .filter)").await, 0);
+    assert_eq!(
+        count(&theirs, "#lobby input:not([readonly], .filter)").await,
+        0
+    );
     assert_eq!(count(&theirs, "#lobby .theirs li").await, 1);
     tap_on(&theirs, &their_deck(3)).await;
     until(&theirs, &holds("#lobby .mine", "Ready: 3 cards")).await;
@@ -4962,11 +4973,19 @@ async fn a_friends_link_is_one_click_from_ready_with_a_deck_of_ones_own() {
     // A deck with a line the table can't read is put where it can be mended.
     mine.bring_to_front().await.unwrap();
     paste(&mine, "#lobby .filter", "").await;
-    eval(&mine, "document.querySelector('#lobby .filter').dispatchEvent(new Event('input'))").await;
+    eval(
+        &mine,
+        "document.querySelector('#lobby .filter').dispatchEvent(new Event('input'))",
+    )
+    .await;
     tap_on(&mine, &their_deck(4)).await;
     until(&mine, &holds("#lobby .wrong", "Line 2")).await;
     assert_eq!(eval(&mine, &boxed(FIRST)).await, json!(deckdumpster::BAD));
-    until(&theirs, "document.querySelectorAll('#lobby .seats .ready').length === 1").await;
+    until(
+        &theirs,
+        "document.querySelectorAll('#lobby .seats .ready').length === 1",
+    )
+    .await;
 
     // A name changed in Settings is not written over.
     settings(&mine).await;
