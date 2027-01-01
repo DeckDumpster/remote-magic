@@ -224,6 +224,7 @@ impl Server {
                 seat,
                 name: player.name.clone(),
                 person: Person::browser(&token).key,
+                browsers: Vec::new(),
                 chosen_name: false,
                 joined: self.next_join(),
                 deck: None,
@@ -276,19 +277,18 @@ impl Server {
             .route("/api/tables/{join_id}/begin", post(begin_table))
             .route("/api/tables/{join_id}/ws", get(ws_table))
             .with_state(self.clone());
+        let sign_in = self.inner.sign_in.is_some();
+        let server = self.clone();
+        let routes = routes.layer(middleware::from_fn(move |req: Request, next: Next| {
+            let server = server.clone();
+            async move { identity::identify(sign_in, || server.next_token(32), req, next).await }
+        }));
+        // The last layer added is the first a request meets.
         let routes = match &self.inner.sign_in {
-            // The last layer added is the first a request meets.
             Some(SignIn { oidc, .. }) => routes
-                .layer(middleware::from_fn(identity::signed_in))
                 .layer(middleware::from_fn_with_state(oidc.clone(), Oidc::layer))
                 .merge(oidc.router()),
-            None => {
-                let server = self.clone();
-                routes.layer(middleware::from_fn(move |req: Request, next: Next| {
-                    let server = server.clone();
-                    async move { identity::browser(|| server.next_token(32), req, next).await }
-                }))
-            }
+            None => routes,
         };
         let own = Arc::new(own);
         // Added after the layers, so that neither needs an account: a check, and receiving a deck,
@@ -470,7 +470,7 @@ async fn create_table(
     person: Person,
     Json(req): Json<CreateTableReq>,
 ) -> Response {
-    let name = match seat_name(req.name, person.name) {
+    let name = match seat_name(req.name, person.name.clone()) {
         Ok(name) => name.unwrap_or_else(|| place_name(0)),
         Err(said) => return (StatusCode::BAD_REQUEST, said).into_response(),
     };
@@ -483,6 +483,7 @@ async fn create_table(
         seat: 0,
         name,
         person: person.key,
+        browsers: person.browser.into_iter().collect(),
         chosen_name: false,
         joined: server.next_join(),
         deck: None,
@@ -533,12 +534,17 @@ async fn get_table(
         // who ended it.
         return (StatusCode::GONE, Json(by)).into_response();
     }
+    let you = room.seat_of(&person);
     Json(TableInfoResp {
         table: room.join_id.clone(),
         life: room.life,
         seats: room.public_seats(),
         started: room.is_started(),
-        you: room.seat_of(&person.key),
+        you,
+        held: match you {
+            Some(_) => Vec::new(),
+            None => room.seats_held(&person.key),
+        },
     })
     .into_response()
 }
@@ -549,7 +555,7 @@ async fn join_table(
     person: Person,
     Json(req): Json<JoinTableReq>,
 ) -> Response {
-    let name = match seat_name(req.name, person.name) {
+    let name = match seat_name(req.name, person.name.clone()) {
         Ok(name) => name,
         Err(said) => return (StatusCode::BAD_REQUEST, said).into_response(),
     };
@@ -560,7 +566,7 @@ async fn join_table(
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     }
     let now = server.inner.clock.now();
-    match room.join(name, person.key, server.next_join(), now) {
+    match room.join(name, req.seat, &person, server.next_join(), now) {
         Ok(seat) => {
             let resp = JoinTableResp {
                 join_link: format!("/table/{}", room.join_id),
@@ -584,7 +590,7 @@ async fn leave_table(
     let Some(mut room) = server.lock_room(&join_id).await else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
-    let Some(seat) = room.seat_of(&person.key) else {
+    let Some(seat) = room.seat_of(&person) else {
         return no_seat();
     };
     if let Err(refused) = room.leave(seat) {
@@ -609,7 +615,7 @@ async fn offer_name(
     let Some(mut room) = server.lock_room(&join_id).await else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
-    let Some(seat) = room.seat_of(&person.key) else {
+    let Some(seat) = room.seat_of(&person) else {
         return no_seat();
     };
     match room.offer_name(seat, name) {
@@ -637,7 +643,7 @@ async fn set_deck(
         if room.is_gone() {
             return (StatusCode::NOT_FOUND, "no such table").into_response();
         }
-        let Some(seat) = room.seat_of(&person.key) else {
+        let Some(seat) = room.seat_of(&person) else {
             return no_seat();
         };
         match room.new_list(seat) {
@@ -722,7 +728,7 @@ async fn begin_table(
     if room.is_ended() {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     }
-    if room.seat_of(&person.key).is_none() {
+    if room.seat_of(&person).is_none() {
         return no_seat();
     }
     match room.begin(seed) {
@@ -746,14 +752,14 @@ async fn ws_table(
         if room.is_ended() || room.is_gone() {
             return (StatusCode::NOT_FOUND, "no such table").into_response();
         }
-        room.seat_of(&person.key)
+        room.seat_of(&person)
     };
     if seat.is_none() {
         return no_seat();
     }
     // Judged last, so that a plain GET still gets the 404 or 403 above.
     match ws {
-        Ok(ws) => ws.on_upgrade(move |socket| run_socket(server, room, person.key, socket)),
+        Ok(ws) => ws.on_upgrade(move |socket| run_socket(server, room, person, socket)),
         Err(rejection) => rejection.into_response(),
     }
 }
@@ -761,7 +767,7 @@ async fn ws_table(
 async fn run_socket(
     server: Server,
     room: Arc<AsyncMutex<Room>>,
-    person: String,
+    person: Person,
     socket: WebSocket,
 ) {
     let connected = {

@@ -45,6 +45,10 @@ pub struct SeatRecord {
     /// Who holds the seat: a signed-in account's `sub`, or without sign-in a hash of the browser's
     /// cookie.
     pub person: String,
+    /// With sign-in, the browsers that show this seat, each a hash of its cookie. One account may
+    /// hold several seats, and these tell which of them a browser is in.
+    #[serde(default)]
+    pub browsers: Vec<String>,
     /// Whether the player has changed the name themselves, which nothing else then writes over.
     #[serde(default)]
     pub chosen_name: bool,
