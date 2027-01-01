@@ -35,3 +35,9 @@ Asked for on 2027-01-01, after the live site was tried; the mock-up does not sho
 Asked for in issue #40; the mock-up does not show it.
 
 - **Settings holds what concerns the whole table.** One button on your side of the table, and beside your name while the table waits, opens a menu: your name, sound, every key and what it does, **Leave the table** while it waits, and **Leave the game** and **End the game** once it has begun. Leaving and ending each ask once, and the page says who ended a game. Card actions stay on the cards.
+
+Asked for in issue #56; `mockup/round-2` on the branch `design/opening-hand-and-board` pictures it.
+
+- **Every side is laid out alike.** A player's hand is in the middle of its edge and their cards in play in the middle below it: yours from the bottom, another's a fan of backs from the top with the count under its middle. Portrait, life and name are always at the left: yours at the bottom, another's at the top, as large as yours with two players and smaller on a narrow board.
+- **Rows are centred on the board.** A row, like your own hand, moves off the middle only as far as it must to stay clear of the portrait, the piles and the buttons. A board arranged by hand is left as it was put.
+- **Nothing of a side overlaps** with three or four players: a long name is cut short and the fan grows narrower. A strip keeps portrait, name, hand and piles from top to bottom.

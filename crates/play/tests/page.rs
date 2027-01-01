@@ -805,6 +805,97 @@ async fn zooming_in_on_an_opponent_leaves_the_others_as_strips() {
     assert_eq!(eval(&page, STRIPS).await, json!([]));
 }
 
+/// How far each of a side's middles is from its board's: the hand, its count and the one land.
+const OFF_MIDDLE: &str = r#"[...document.querySelectorAll('.seat')].flatMap((s) => {
+  const board = s.getBoundingClientRect(), mine = !!s.closest('#me');
+  const off = (what, all) => {
+    const r = [...all].map((e) => e.getBoundingClientRect());
+    const at = (Math.min(...r.map((b) => b.left)) + Math.max(...r.map((b) => b.right))) / 2;
+    return [`seat ${s.dataset.seat} ${what}`, at - (board.left + board.width / 2)];
+  };
+  const hand = mine ? [off('hand', document.querySelectorAll('#hand .hc'))] : [off('hand', s.querySelectorAll('.back')), off('count', s.querySelectorAll('.backs b'))];
+  return [...hand, off('land', s.querySelectorAll('.tile'))];
+})"#;
+
+/// What of a side's hand, portrait, piles, buttons and cards lies on another of them, or off its board.
+const CROWDING: &str = r#"[...document.querySelectorAll('.seat')].flatMap((s) => {
+  const board = s.getBoundingClientRect(), mine = !!s.closest('#me'), faults = [];
+  const boxes = (css, root = s) => [...root.querySelectorAll(css)].map((e) => [e.className || e.tagName, e.getBoundingClientRect()]);
+  const parts = {
+    hand: mine ? boxes('.hc', document.querySelector('#hand')) : boxes('.back, .backs b'),
+    portrait: boxes('.face, .lifeN, .who > span, .who .zoom'),
+    piles: boxes('.pile, .pile b'),
+    buttons: boxes('#turn, .stand'),
+    cards: boxes('.tile'),
+  };
+  const names = Object.keys(parts);
+  names.forEach((one, i) => {
+    for (const [what, r] of parts[one]) {
+      if (r.left < board.left - 1 || r.right > board.right + 1) faults.push(`seat ${s.dataset.seat}: ${one} ${what} leaves the board`);
+      for (const other of names.slice(i + 1))
+        for (const [on, b] of parts[other])
+          if (r.left < b.right - .5 && b.left < r.right - .5 && r.top < Math.min(b.bottom, innerHeight) - .5 && b.top < Math.min(r.bottom, innerHeight) - .5)
+            faults.push(`seat ${s.dataset.seat}: ${one} ${what} on ${other} ${on}`);
+    }
+  });
+  return faults;
+})"#;
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn every_side_has_its_hand_and_cards_in_the_middle_and_nothing_crowds() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut wrong = Vec::new();
+    for seats in 2..=4 {
+        // One land each, and then a row of lands that no two of share a pile.
+        for lands in [1, 12] {
+            let mut state = players(seats);
+            for seat in 0..seats {
+                state.players.get_mut(&seat).unwrap().name = "Alexandrina Whitlock".into();
+                for n in 0..lands {
+                    let land = add(&mut state, seat, Battlefield, "Swamp");
+                    let counters = &mut state.objects.get_mut(&land).unwrap().counters;
+                    counters.insert("charge".into(), n + 1);
+                }
+                for _ in 0..9 {
+                    add(&mut state, seat, Hand, "Swamp");
+                }
+            }
+            let table = live.table(state);
+            for size in [[1280, 720], [1288, 713], [1512, 840]] {
+                let what = format!("{seats} seats, {lands} lands, {size:?}");
+                let page = open(&browser, live.url(&table, 0), size).await;
+                until(&page, DRAWN).await;
+                until(&page, STILL).await;
+                for fault in eval(&page, CROWDING).await.as_array().unwrap() {
+                    wrong.push(format!("{what}: {fault}"));
+                }
+                if lands == 1 {
+                    let off = eval(&page, OFF_MIDDLE).await;
+                    let off: Vec<(String, f64)> = serde_json::from_value(off).unwrap();
+                    for (part, by) in off {
+                        if by.abs() > 2.0 {
+                            wrong.push(format!("{what}: {part} is {by} px off the middle"));
+                        }
+                    }
+                }
+                // Zoomed in on one opponent, the others are strips.
+                if seats > 2 {
+                    press(&page, "1").await;
+                    until(&page, "!!document.querySelector('#opps .slim .backs')").await;
+                    until(&page, STILL).await;
+                    for fault in eval(&page, CROWDING).await.as_array().unwrap() {
+                        wrong.push(format!("{what}, zoomed: {fault}"));
+                    }
+                }
+                page.close().await.unwrap();
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
 async fn your_seat_is_at_the_bottom_and_without_one_a_line_says_so() {
