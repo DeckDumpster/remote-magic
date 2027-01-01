@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use record::{Known, Looks, Object, ObjectId, Seat, State, ZoneKind};
+use record::{Facts, Known, Looks, Object, ObjectId, Seat, State, ZoneKind};
 use serde::{Deserialize, Serialize};
 
-use crate::cards::{FRESH, is_open_zone};
+use crate::cards::{FRESH, MAKES, PICTURES, back_face, is_open_zone};
 use crate::moves::{renumber, stack_of};
 use crate::{Refusal, board, fact, visible};
 
@@ -45,6 +45,7 @@ impl Make {
         state: &mut State,
         next: &mut ObjectId,
     ) -> Result<Vec<ObjectId>, Refusal> {
+        let mut kept = BTreeMap::new();
         let (seat, zone, kind, looks, card, count) = match self {
             Make::Token { seat, looks, count } => {
                 if !state.players.contains_key(seat) {
@@ -73,6 +74,9 @@ impl Make {
                 let card = (!board::face_down(source))
                     .then(|| source.card.clone())
                     .flatten();
+                if !board::face_down(source) {
+                    kept = drawn(source);
+                }
                 (*seat, ZoneKind::Battlefield, "copy", looks, card, *count)
             }
             Make::Emblem {
@@ -106,7 +110,7 @@ impl Make {
         for _ in 0..count {
             let id = *next;
             *next += 1;
-            let mut facts = BTreeMap::new();
+            let mut facts = kept.clone();
             if zone == ZoneKind::Battlefield {
                 facts.insert(FRESH.into(), fact(true, Known::All));
             }
@@ -136,4 +140,21 @@ impl Make {
         }
         Ok(created)
     }
+}
+
+/// The pictures and mana a copy takes from its source: those of the face it shows.
+fn drawn(source: &Object) -> Facts {
+    let mut kept = Facts::new();
+    for name in [PICTURES, MAKES] {
+        if let Some(fact) = source.facts.get(name) {
+            kept.insert(name.into(), fact.clone());
+        }
+    }
+    if back_face(source)
+        && let Some(pictures) = kept.get_mut(PICTURES)
+        && let Some(back) = pictures.value.get("back_art")
+    {
+        pictures.value = serde_json::json!({ "art": back });
+    }
+    kept
 }

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use record::{
-    Card, Known, Link, Looks, Object, ObjectId, Player, Seat, State, Target, What, ZoneKind,
+    Card, Fact, Known, Link, Looks, Object, ObjectId, Player, Seat, State, Target, What, ZoneKind,
 };
 use table::board::{self, FACE_DOWN, POSITION};
 use table::cards::{DOES_NOT_UNTAP, OTHER_FACE};
@@ -1662,6 +1662,11 @@ fn searched_game(seats: Seat) -> State {
             if o.kind == "card" {
                 o.looks.name = format!("<{id}>");
                 let name = o.looks.name.clone();
+                let art = serde_json::json!({ "art": name });
+                for (fact, value) in [("pictures", art), ("makes", serde_json::json!([name]))] {
+                    let known = Known::All;
+                    o.facts.insert(fact.into(), Fact { value, known });
+                }
                 o.card = Some(Card {
                     id: name.clone(),
                     name,
@@ -1717,6 +1722,28 @@ fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String
         }
     }
     Ok(())
+}
+
+/// Every seat gets the picture and mana of exactly the cards it may know.
+fn pictured(table: &Table) {
+    for &seat in table.state().players.keys() {
+        for o in table.state().seen_by(seat).objects.values() {
+            let mut facts = o.facts.iter();
+            let told: BTreeSet<_> = facts
+                .by_ref()
+                .filter(|(name, _)| ["pictures", "makes"].contains(&name.as_str()))
+                .map(|(_, fact)| fact.value.to_string())
+                .collect();
+            match &o.card {
+                Some(card) if card.name.starts_with('<') => {
+                    let art = format!(r#"{{"art":"{}"}}"#, card.name);
+                    let makes = format!(r#"["{}"]"#, card.name);
+                    assert_eq!(told, [art, makes].into(), "seat {seat}: {o:?}");
+                }
+                _ => assert!(told.is_empty(), "seat {seat}: {o:?}"),
+            }
+        }
+    }
 }
 
 #[test]
@@ -1776,6 +1803,7 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
                 }
                 record::leaks(table.state()).unwrap();
                 rebuilds(&table);
+                pictured(&table);
                 for s in 0..seats {
                     let told = table.text_for(s, line.seq).unwrap();
                     search(&table, s, line.seq, &told).unwrap();

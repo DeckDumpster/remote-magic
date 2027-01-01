@@ -17,6 +17,10 @@ pub const BOOST: &str = "boost";
 pub const BACK_FACE: &str = "back_face";
 pub const OTHER_FACE: &str = "other_face";
 pub const PRINTED_PT: &str = "printed_pt";
+/// What the page draws of a card: `{"art": address, "back_art": address}`.
+pub const PICTURES: &str = "pictures";
+/// The mana a card can make, as colour letters.
+pub const MAKES: &str = "makes";
 
 pub const LASTING: &str = "lasting";
 pub const UNTIL_END_OF_TURN: &str = "turn";
@@ -59,6 +63,17 @@ pub enum Change {
     Control(Seat),
     /// Attach to a card or a player, or `None` to detach.
     Attach(Option<Target>),
+}
+
+/// Keeps a card's pictures and mana known to exactly those who may know which card it is.
+pub(crate) fn hold_back(state: &mut State) {
+    for o in state.objects.values_mut() {
+        for name in [PICTURES, MAKES] {
+            if let Some(fact) = o.facts.get_mut(name) {
+                fact.known = o.card_known.clone();
+            }
+        }
+    }
 }
 
 /// Zones all seats see.
