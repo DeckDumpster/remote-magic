@@ -536,6 +536,9 @@ pub fn refusal_code(r: Refusal) -> &'static str {
         Refusal::NoSuchToken => "no_such_token",
         Refusal::ChooseFirst => "choose_first",
         Refusal::AlreadyChosen => "already_chosen",
+        Refusal::KeepFirst => "keep_first",
+        Refusal::GameBegun => "game_begun",
+        Refusal::OutOfGame => "out_of_game",
         Refusal::EmptyName => "empty_name",
     }
 }

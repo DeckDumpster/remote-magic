@@ -1111,6 +1111,7 @@ fn prepare_action(
         | Action::Reveal
         | Action::Mulligan
         | Action::First(_)
+        | Action::Keep
         | Action::Stop(_)
         | Action::Shuffle(_) => {}
     }
