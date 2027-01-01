@@ -1262,7 +1262,7 @@ async fn a_move_shows_at_once_and_goes_back_if_refused() {
     let live = serve().await;
     let browser = live.browser().await;
     let table = live.table(dealt(2, false));
-    let page = slow(&browser, &live.url(&table, 0)).await;
+    let page = watching(&browser, &live.url(&table, 0), false).await;
     let other = serve().await;
     let other = other.browser().await;
     let theirs = slow(&other, &live.url(&table, 1)).await;
@@ -1311,6 +1311,10 @@ async fn a_move_shows_at_once_and_goes_back_if_refused() {
         eval(&page, &shown("#toast.on")).await,
         json!("another player changed that card")
     );
+    // And is seen going back.
+    let back = |m: &Moved| m.label == "Lotho, Corrupt Shirriff" && !m.cls.contains("gone");
+    let back = flight(&page, "it travels back", back).await;
+    near("back to", back.to, centre(&page, &lotho).await);
 }
 
 /// A box, the library, the stack, the piles, the keys and the turn.
