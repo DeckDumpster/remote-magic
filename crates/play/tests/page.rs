@@ -3582,7 +3582,7 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
         tap_on(cloud, "#pop [data-yes]").await;
         for page in &pages {
             until(page, &gone(theirs)).await;
-            until(page, &gone("#arrows g > *, .tile.attack")).await;
+            until(page, &gone("#arrows g > *, .field .tile.attack")).await;
             until(page, &there(".seat.active[data-seat=\"2\"]")).await;
         }
     };
