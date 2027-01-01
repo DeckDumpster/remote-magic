@@ -1426,7 +1426,7 @@ const RECORD: &str = r#"(() => {
     window.__moves.push({
       id: a.id, from, to, duration: t.duration,
       cls: this.getAttribute('class') ?? '', label: this.getAttribute('aria-label') ?? '', text: this.textContent.trim(),
-      seat: this.dataset.seat ?? this.closest?.('.seat')?.dataset.seat ?? '', face: this.dataset.face ?? '',
+      face: this.dataset.face ?? '',
     });
     return a;
   };
@@ -1474,7 +1474,6 @@ struct Moved {
     cls: String,
     label: String,
     text: String,
-    seat: String,
     face: String,
 }
 
