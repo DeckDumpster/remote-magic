@@ -49,18 +49,27 @@ export async function start() {
   });
 }
 
-// At a table's address: takes the seat already held here, or the next one, or says in one line why
-// there is no taking a seat.
+// At a table's address: takes the seat this browser has here, or the next one, or offers those its
+// account holds, or says in one line why there is no taking a seat.
 export async function arrive(join, enter, say) {
   const answer = await fetch(`/api/tables/${join}`).catch(() => null);
   if (!answer?.ok) return say(answer ? "There is no such table." : "The server can't be reached.");
-  const { started, seats, you } = await answer.json();
+  const { started, seats, you, held } = await answer.json();
   if (you !== null) return enter();
-  if (started) return say("The game has already begun.");
-  if (seats.length >= 4) return say("The table is full.");
-  const joined = await post(`/api/tables/${join}/join`, {});
-  if (!joined.ok) return say(await joined.text());
-  enter();
+  const closed = started ? "The game has already begun." : seats.length >= 4 ? "The table is full." : null;
+  const take = async (body) => {
+    const answer = await post(`/api/tables/${join}/join`, body);
+    if (!answer.ok) return say(await answer.text());
+    close();
+    enter();
+  };
+  if (!held.length) return closed ? say(closed) : take({});
+  // Nothing to choose between.
+  if (closed && held.length === 1) return take({ seat: held[0] });
+  open(`<h1>Your seat</h1><div class="row">${held.map((s) => `<button type="button" data-seat="${s}">Go back to ${esc(seats[s].name)}</button>`).join("")}
+    ${closed ? "" : `<button type="button" class="go" data-another>Play another seat</button>`}</div>`);
+  for (const b of root.querySelectorAll("[data-seat]")) b.onclick = () => take({ seat: Number(b.dataset.seat) });
+  if (!closed) $("[data-another]").onclick = () => take({});
 }
 
 // The table as it waits, as the server last told it.

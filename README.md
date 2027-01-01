@@ -27,7 +27,8 @@ the page at four seats; the mock-up takes about 16 ms.
 
 ## Sign-in
 
-With sign-in, only the members of one group can start or join a table, a seat belongs to the account,
+With sign-in, only the members of one group can start or join a table, a seat belongs to the account
+(which may take another from each further browser),
 and only then may the server listen beyond this machine (`PLAY_ADDR` or `--addr`). The settings are
 those of [`dumpster-kit-oidc`](https://github.com/DeckDumpster/dumpster-kit/blob/v0.2.0/crates/dumpster-kit-oidc/src/config.rs),
 read from the environment as `PLAY_OIDC_*`, and are described there. The redirect address is the

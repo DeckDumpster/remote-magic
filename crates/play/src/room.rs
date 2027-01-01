@@ -14,6 +14,7 @@ use table::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+use crate::identity::Person;
 use crate::opening;
 use crate::protocol::{EndedBy, LogEntry, SeatPublic, ServerMsg, ViewDelta, refusal_code};
 use crate::store::{
@@ -190,61 +191,136 @@ impl Room {
             .map_err(|_| ("save_failed", "could not save the action".to_string()))
     }
 
-    /// The seat `person` holds here.
-    pub fn seat_of(&self, person: &str) -> Option<Seat> {
-        let held = self.seats.iter().find(|s| s.person == person);
+    /// The seat `person` is in here: with sign-in, the one of the account's seats that this
+    /// browser shows.
+    pub(crate) fn seat_of(&self, person: &Person) -> Option<Seat> {
+        let held = self.seats.iter().find(|s| {
+            s.person == person.key
+                && person
+                    .browser
+                    .as_ref()
+                    .is_none_or(|b| s.browsers.contains(b))
+        });
         held.map(|s| s.seat)
     }
 
+    /// Every seat the account or browser `key` holds here.
+    pub fn seats_held(&self, key: &str) -> Vec<Seat> {
+        let held = self.seats.iter().filter(|s| s.person == key);
+        held.map(|s| s.seat).collect()
+    }
+
     /// Gives `seat` the name another site knows its player by, unless they have changed it
-    /// themselves.
+    /// themselves. A further seat of an account keeps its number after the name.
     pub fn offer_name(&mut self, seat: Seat, name: &str) -> Result<(), (u16, &'static str)> {
         if self.is_started() {
             return Err((409, "the game has already begun"));
         }
         let mut candidate = self.seats.clone();
-        match candidate.iter_mut().find(|s| s.seat == seat) {
-            Some(s) if !s.chosen_name && s.name != name => s.name = name.to_string(),
-            _ => return Ok(()),
+        let Some(s) = candidate.iter_mut().find(|s| s.seat == seat) else {
+            return Ok(());
+        };
+        if s.chosen_name {
+            return Ok(());
         }
+        let further = self
+            .seats
+            .iter()
+            .any(|o| o.person == s.person && o.seat < seat);
+        let name = if further {
+            // The digit of a seat called by its place is not its number.
+            let numbered = (s.name != place_name(seat)).then_some(&s.name);
+            let number = numbered.and_then(|n| n.rsplit_once(' ')?.1.parse().ok());
+            self.numbered(name, number.unwrap_or(2), seat)
+        } else {
+            name.to_string()
+        };
+        if s.name == name {
+            return Ok(());
+        }
+        s.name = name;
         self.save_seats(candidate)
     }
 
-    /// When the seat `person` holds here was taken, while the table still waits.
+    /// When the account `person` last took a seat here, while the table still waits.
     pub fn waiting_since(&self, person: &str) -> Option<u64> {
-        let held = self.seats.iter().find(|s| s.person == person);
-        held.filter(|_| !self.is_started()).map(|s| s.joined)
+        let held = self.seats.iter().filter(|s| s.person == person);
+        let newest = held.map(|s| s.joined).max();
+        newest.filter(|_| !self.is_started())
     }
 
-    /// Seats `person`: the seat they already hold, or else the next in order (up to 4) while still
-    /// in the lobby. Without a name the seat is called by its place.
-    pub fn join(
+    /// Answers with the seat `person` is in, whatever was asked, as one browser shows one seat.
+    /// Else takes them back to their seat `back`, or seats them next in order (up to 4) while
+    /// still in the lobby. Without a name the seat is called by its place.
+    pub(crate) fn join(
         &mut self,
         name: Option<String>,
-        person: String,
+        back: Option<Seat>,
+        person: &Person,
         joined: u64,
     ) -> Result<Seat, (u16, &'static str)> {
-        if let Some(seat) = self.seat_of(&person) {
+        if let Some(seat) = self.seat_of(person) {
             return Ok(seat);
         }
-        if self.is_started() {
-            return Err((409, "the game has already begun"));
-        }
-        if self.seats.len() >= 4 {
-            return Err((409, "the table is full"));
-        }
-        let seat = self.seats.len() as Seat;
+        let held = self.seats_held(&person.key);
         let mut candidate = self.seats.clone();
-        candidate.push(SeatRecord {
-            seat,
-            name: name.unwrap_or_else(|| place_name(seat)),
-            person,
-            chosen_name: false,
-            joined,
-            deck: None,
-        });
+        let seat = match back {
+            Some(seat) => {
+                if !held.contains(&seat) {
+                    return Err((403, "that seat isn't yours"));
+                }
+                let theirs = candidate.iter_mut().find(|s| s.seat == seat);
+                if let Some(s) = theirs {
+                    s.browsers.extend(person.browser.clone());
+                }
+                seat
+            }
+            None => {
+                if self.is_started() {
+                    return Err((409, "the game has already begun"));
+                }
+                if self.seats.len() >= 4 {
+                    return Err((409, "the table is full"));
+                }
+                let seat = self.seats.len() as Seat;
+                let given = name.is_some();
+                let mut name = name.unwrap_or_else(|| place_name(seat));
+                // One account's seats are told apart by a number.
+                if !held.is_empty() && (given || self.goes_by(&name, seat)) {
+                    name = self.numbered(&name, 2, seat);
+                }
+                candidate.push(SeatRecord {
+                    seat,
+                    name,
+                    person: person.key.clone(),
+                    browsers: person.browser.clone().into_iter().collect(),
+                    chosen_name: false,
+                    joined,
+                    deck: None,
+                });
+                seat
+            }
+        };
         self.save_seats(candidate)?;
         Ok(seat)
+    }
+
+    /// Whether a seat other than `seat` goes by `name`.
+    fn goes_by(&self, name: &str, seat: Seat) -> bool {
+        let seats = self.public_seats();
+        seats.iter().any(|s| s.seat != seat && s.name == name)
+    }
+
+    /// `name` with the first number from `from` that no seat but `seat` goes by.
+    fn numbered(&self, name: &str, from: u32, seat: Seat) -> String {
+        let mut number = from;
+        loop {
+            let numbered = format!("{name} {number}");
+            if !self.goes_by(&numbered, seat) {
+                return numbered;
+            }
+            number += 1;
+        }
     }
 
     /// Gives `seat` its deck, or takes it away while another is being looked up.
