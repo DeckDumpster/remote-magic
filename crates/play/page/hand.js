@@ -1,15 +1,16 @@
-// Your hand: two layouts for one row, tucked below the edge, and opened out when you reach for it.
+// Your hand: two layouts for one row, tucked below the edge, and the same arc raised and enlarged when you
+// reach for it, its outer cards still partly below the edge.
 import { face, pile } from "./card.js";
 import { esc } from "./text.js";
 import { paint } from "./paint.js";
 
-export function drawHand(view, W) {
-  const el = document.querySelector("#hand"), hand = pile(view, "hand", view.you), n = hand.length, c = (n - 1) / 2;
+export function drawHand(view, W, shown = true) {
+  const el = document.querySelector("#hand"), hand = shown ? pile(view, "hand", view.you) : [], n = hand.length, c = (n - 1) / 2;
   const hw = 134, big = Math.min(230, innerHeight * 0.27), s = big / hw, room = el.clientWidth;
   const g0 = Math.min(hw * 0.8, (room - hw) / Math.max(1, n - 1)), a = (room - g0 * (n - 1) - hw) / 2;
-  const grow = big * 0.14, g1 = n < 3 ? big + 8 : Math.min(big + 8, (W - 40 - big - grow * 2 - big * 1.026) / (n - 1.9));
+  const grow = big * 0.14, g1 = n < 3 ? g0 * s : Math.min(g0 * s, (W - 40 - big - grow * 2 - big * 1.026) / (n - 1.9));
   const b = (W - g1 * (n - 1) - big) / 2 - el.offsetLeft, push = Math.max(0, big * 1.14 - g1) * 0.45;
-  el.style.cssText = `--hw:${hw}px;--s:${s};--push:${push}px;--tall:${big * 1.395 + 14}px`;
+  el.style.cssText = `--hw:${hw}px;--s:${s};--push:${push}px;--down:${big * 1.395 * 0.26}px;--tall:${big * 1.395 + 14}px`;
   // Where the top of the card pointed at comes to, once it has lifted (see style.css).
   el.opened = innerHeight - big * 1.395 * 1.14 - 10;
   const old = el.slots ?? new Map(), now = new Map();

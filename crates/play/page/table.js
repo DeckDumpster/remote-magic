@@ -3,7 +3,7 @@
 import { portraits as find, read, who } from "./card.js";
 import { field } from "./field.js";
 import { drawHand } from "./hand.js";
-import { hud, piles } from "./hud.js";
+import { backs, hud, piles } from "./hud.js";
 import { drawn } from "./lists.js";
 import * as motion from "./motion.js";
 import { dress, lay, paint } from "./paint.js";
@@ -75,9 +75,9 @@ export function draw(view, news = {}) {
   }
 
   const opps = $("#opps");
-  if (opps.children.length !== others.length) opps.innerHTML = others.map(() => `<section><div class="field"></div><div class="hud"></div><div class="piles"></div></section>`).join("");
+  if (opps.children.length !== others.length) opps.innerHTML = others.map(() => `<section><div class="field"></div><div class="hud"></div><div class="piles"></div><div class="theirs"></div></section>`).join("");
   const places = others.map((i, n) => {
-    const section = opps.children[n], [f, h, p] = section.children;
+    const section = opps.children[n], [f, h, p, b] = section.children;
     const { x, w, slim } = spans[i];
     const wide = w >= 1000, place = `left:${x}px;top:0;width:${w}px;height:${mid}px`;
     section.dataset.seat = i;
@@ -86,8 +86,9 @@ export function draw(view, news = {}) {
     dress(section, `${seatClass(i)} ${slim ? "slim" : wide ? "wide" : ""}`, place);
     dress(f, "field", "top:64px");
     lay(f, laid[i]);
-    paint(h, hud(view, i, wide ? 66 : 50, portraits, canZoom(i) ? { on: ui.zoom === i, key: n + 1 } : null, { away: ui.away.has(i), over: ui.over }));
+    paint(h, hud(view, i, wide ? 92 : 50, portraits, canZoom(i) ? { on: ui.zoom === i, key: n + 1 } : null, { away: ui.away.has(i), over: ui.over }));
     paint(p, piles(view, i));
+    paint(b, backs(view, i));
     return [i, place];
   });
 
@@ -103,7 +104,8 @@ export function draw(view, news = {}) {
 
   places.push([you, place]);
   paint($("#mats"), places.map(([i, s]) => `<div style="${s}"><div class="mat" style="${picture(portraits[i])}"></div></div>`).join(""));
-  drawHand(view, W);
+  // Until everyone has kept a hand, yours lies open in the middle of the table instead.
+  drawHand(view, W, !view.facts.opening && !view.facts.first_hands);
   drawn.forEach((after) => after());
   motion.play(before, was, view, news);
 }

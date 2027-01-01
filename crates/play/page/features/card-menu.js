@@ -37,7 +37,7 @@ function onBattlefield(c) {
   return `<div class="row">${button("tap", c.tapped ? "Untap" : "Tap")}${button("attach", "Attach to…")}${button("copy", "Copy")}${button("down", c.down ? "Turn face up" : "Turn face down")}${c.twoFaced && !c.down ? button("flip", "Other face") : ""}${mine ? (others.length ? button("give", "Give away") : "") : button("take", "Take control")}</div>
     <div class="row"><em>Counters</em>${names.map((name) => stepper("counter", name, Object.hasOwn(c.counters, name) ? c.counters[name] : 0, `data-name="${esc(name)}"`)).join("")}<input id="counter" placeholder="other counter" aria-label="Counter name">${button("named", "Add", "", "data-enter")}</div>
     <div class="row"><em>Until end of turn</em>${stepper("power", "power", c.boost[0])}${stepper("toughness", "toughness", c.boost[1])}${stepper("damage", "damage", c.damage)}</div>
-    <div class="row"><em>Abilities and effects <label class="check"><input type="checkbox" id="last" ${lasting ? "checked" : ""}> keep after this turn</label></em>${MARKS.map((m) => `<button class="mk ${c.marks.some(([name]) => name === m) ? "on" : ""}" data-do="mark" data-v="${esc(m)}">${ICON[m]}${esc(m)}</button>`).join("")}</div>
+    <div class="row"><em>Abilities and effects <label class="check"><input type="checkbox" id="last" ${lasting ? "checked" : ""}> keep after this turn</label></em>${MARKS.map((m) => `<button class="mk ${c.marks.some(([name]) => name === m) ? "on" : ""}" data-do="mark" data-v="${esc(m)}">${ICON[m]}${esc(m)}</button>`).join("")}${c.marks.filter(([name]) => !MARKS.includes(name)).map(([name]) => `<button class="mk type on" data-do="mark" data-v="${esc(name)}" ${tip(name, "Click to take it off")}>${esc(name)}</button>`).join("")}<input id="effect" placeholder="any other, by name" aria-label="Ability or effect">${button("effect", "Add", "", "data-enter")}</div>
     <div class="row"><em>Creature types</em>${c.creatureTypes.map((type) => `<button class="mk type on" data-do="untype" data-v="${esc(type)}" ${tip(type, "Click to take it off")}>${esc(type)}</button>`).join("")}<input id="type" placeholder="creature type" aria-label="Creature type">${button("typed", "Add", "", "data-enter")}</div>
     <div class="row"><input id="note" placeholder="note" aria-label="Note" value="${esc(c.note)}"><input id="pt" placeholder="5/5" aria-label="Power and toughness" value="${esc(pt)}">${button("write", "Set", "", "data-enter")}</div>`;
 }
@@ -90,6 +90,13 @@ function run(ids, chosen, spot) {
       const name = gives(typed) ? typed.replace(/\s/g, "").replaceAll("-", "−") : typed;
       if (name) play.count(on, 1, name);
     },
+    effect: () => {
+      const input = $("#effect"), typed = input.value.trim();
+      input.value = "";
+      // One with a picture is the same one, in whatever capitals it was typed.
+      const name = MARKS.find((m) => m.toLowerCase() === typed.toLowerCase()) ?? typed;
+      if (name) play.mark(on, name, !lasting);
+    },
     typed: () => {
       const input = $("#type"), name = input.value.trim();
       input.value = "";
@@ -106,7 +113,7 @@ function run(ids, chosen, spot) {
 }
 
 // What is done in the menu and leaves it open.
-const STAYS = ["counter", "named", "power", "toughness", "damage", "mark", "typed", "untype", "write"];
+const STAYS = ["counter", "named", "power", "toughness", "damage", "mark", "effect", "typed", "untype", "write"];
 
 export function cardMenu(picked, spot) {
   let ids = picked.filter((id) => ui.view.objects[id]);

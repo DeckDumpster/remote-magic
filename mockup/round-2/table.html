@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>remote-magic mock-up, round 2</title>
+  <meta name="viewport" content="width=device-width">
+  <link rel="icon" href="data:,">
+  <base href="/">
+  <link rel="stylesheet" href="/page/style.css">
+</head>
+<body>
+  <main id="table">
+    <div id="mats"></div>
+    <div id="opps"></div>
+    <div id="me"></div>
+    <svg id="arrows" aria-hidden="true"><defs><marker id="tip" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0 10 5 0 10 3 5Z" fill="context-stroke"/></marker></defs><g></g></svg>
+    <div id="stack"></div>
+    <div id="bar"></div>
+    <div id="hand"></div>
+    <div id="fx"></div>
+    <div id="result" role="status" hidden></div>
+    <section id="firsthand" aria-label="Your opening hand" hidden></section>
+    <section id="opening" aria-label="Who goes first" hidden></section>
+  </main>
+  <aside id="side" aria-label="Log" hidden></aside>
+  <div id="lobby" hidden></div>
+  <div id="pop" hidden></div><div id="box" hidden></div><div id="toast" role="status"></div>
+  <div id="windows"></div><dialog id="dlg"></dialog>
+  <div id="banner"></div><div id="peek" hidden></div><div id="tip2" role="tooltip" hidden></div>
+  <p id="line" role="status" hidden></p>
+  <script type="importmap">{"imports":{"/page/connect.js":"/fake-connect.js","/page/features.js":"/features.js"}}</script>
+  <script type="module">history.replaceState(null, "", "/table/mock" + location.search);</script>
+  <script type="module" src="/page/main.js"></script>
+</body>
+</html>

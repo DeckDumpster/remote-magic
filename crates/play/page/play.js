@@ -202,6 +202,8 @@ export function first(seat) {
   act({ first: seat });
 }
 
+export const keep = () => act("keep");
+
 // Nothing of it can be guessed.
 export function mulligan() {
   act("mulligan");

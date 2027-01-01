@@ -87,6 +87,9 @@ const given = (c) =>
     return each ? sum.map((x, i) => x + each[i] * n) : sum;
   }, [0, 0]);
 
+// What counters and the turn's changes add to power and toughness, whether or not the card has any.
+export const gained = (c) => given(c).map((n, i) => n + c.boost[i]);
+
 // What the power and toughness come to, from everything the players have put on the card.
 export function size(c) {
   if (!c.base) return null;

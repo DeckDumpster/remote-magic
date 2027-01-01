@@ -8,9 +8,9 @@ const sizes = new Map(); // the card size each arranged board was last drawn at
 // board the way its own player sees it, and for one in a spread pile also where it is spread to.
 export const spots = new Map();
 
-// Identical lands and tokens share one place. A face-down card never piles.
+// Identical lands and tokens share one place, and lands of one name are identical whatever their art. A face-down card never piles.
 const pilable = (c) => (c.token || c.land) && !c.down && !c.worn.length && !c.blocking && !c.blocked;
-const likeness = (c) => JSON.stringify([c.at, c.name, c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.marks, c.typeKeys, c.note, c.base, c.target, c.token]);
+const likeness = (c) => JSON.stringify([c.at, c.name, c.land && !c.token ? "" : c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.marks, c.typeKeys, c.note, c.base, c.target, c.token]);
 
 // This seat's cards on the battlefield as [key, html]. `mine` is the board of the one looking: every
 // other is turned to face them, so that its front row is nearest the middle.
@@ -128,14 +128,16 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan, whe
   const spare = Math.max(0, H - p.tall), fh = p.w / WIDE, sh = p.s / WIDE;
   const line = (gs, w, cy, x0, room) => {
     const gap = w * 0.1, wide = (g) => (g ? units(g) * w : w * 0.25), total = gs.reduce((n, g) => n + wide(g) + gap, -gap);
-    let x = x0 + (room - total) / 2;
+    // In the middle of the board, moved aside only as far as what stands at the sides makes it.
+    const start = Math.max(x0, Math.min(x0 + room - total, (W - total) / 2));
+    let x = start;
     const xs = gs.map((g) => {
       const middle = x + w / 2;
       x += wide(g) + gap;
       return middle;
     });
     // A row with blockers shifts towards their attackers, as far as it has room.
-    const met = gs.filter((g) => foes.includes(g)), slack = Math.max(0, (room - total) / 2);
+    const met = gs.filter((g) => foes.includes(g)), slack = Math.max(0, Math.min(start - x0, x0 + room - total - start));
     const off = met.length ? met.reduce((n, g) => n + to(g) - xs[gs.indexOf(g)], 0) / met.length : 0;
     const shift = Math.max(-slack, Math.min(slack, off));
     gs.forEach((g, n) => g && put(g, xs[n] + shift, cy, w));
