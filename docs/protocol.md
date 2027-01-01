@@ -103,6 +103,11 @@ The creature types players have given a card are its fact `creature_types`, know
 `{ "knight": "Knight" }`, each name in small letters to the name as first given. It stays until
 taken off or the card changes zone.
 
+The abilities and effects players have given a card are its fact `markers`, known to all:
+`{ "Protection from red": "turn" }`, each name as first given to `"turn"` or `"lasting"`. Names that
+differ only in capitals are one: `mark` keeps the wording first given and takes the new duration, and
+`unmark` takes it off in any capitals.
+
 ### What a view carries for the page
 
 The game's `commanders` fact, known to all, names the commanders everyone knew as the game started:

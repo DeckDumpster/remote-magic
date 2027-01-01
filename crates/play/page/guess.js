@@ -119,12 +119,14 @@ export const boost = (ids, to) => each(ids, (o, n) => put(o, "boost", to[n][0] |
 
 export const damage = (ids, to) => each(ids, (o, n) => (o.damage = to[n]));
 
-// `lasts` is as the view has it, or null to take the marker off.
+// `lasts` is as the view has it, or null to take the marker off. One name in any capitals is one
+// marker, which keeps the wording first given, as the table has it.
 export const mark = (ids, name, lasts) =>
   each(ids, (o) => {
     const markers = { ...o.facts?.markers?.value };
-    if (lasts) markers[name] = lasts;
-    else delete markers[name];
+    const had = Object.keys(markers).filter((given) => given.toLowerCase() === name.toLowerCase());
+    for (const given of had) delete markers[given];
+    if (lasts) markers[had[0] ?? name] = lasts;
     put(o, "markers", Object.keys(markers).length ? markers : undefined);
   });
 

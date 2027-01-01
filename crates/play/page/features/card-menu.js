@@ -5,7 +5,7 @@ import { gives, pile, who } from "../card.js";
 import { now } from "../connect.js";
 import { hint } from "../hint.js";
 import { topOf } from "../hud.js";
-import { ICON } from "../icons.js";
+import { ICON, MARKS } from "../icons.js";
 import { menu } from "../lists.js";
 import * as play from "../play.js";
 import { redraw, shut, ui } from "../table.js";
@@ -16,8 +16,6 @@ import { choose, openPop, repaint, rivals, stepper, undoInfo } from "./menu.js";
 
 const $ = (q) => document.querySelector(q);
 const pop = $("#pop");
-// What a player can give a card, besides what is printed on it.
-const MARKS = Object.keys(ICON).filter((name) => name !== "fresh");
 const ZONES = [["hand", "Hand"], ["battlefield", "Battlefield"], ["graveyard", "Graveyard"], ["exile", "Exile"], ["top", "Library top"], ["bottom", "Library bottom"], ["command", "Command"]];
 // Whether an ability now given stays after this turn.
 let lasting = false;
@@ -37,7 +35,7 @@ function onBattlefield(c) {
   return `<div class="row">${button("tap", c.tapped ? "Untap" : "Tap")}${button("attach", "Attach to…")}${button("copy", "Copy")}${button("down", c.down ? "Turn face up" : "Turn face down")}${c.twoFaced && !c.down ? button("flip", "Other face") : ""}${mine ? (others.length ? button("give", "Give away") : "") : button("take", "Take control")}</div>
     <div class="row"><em>Counters</em>${names.map((name) => stepper("counter", name, Object.hasOwn(c.counters, name) ? c.counters[name] : 0, `data-name="${esc(name)}"`)).join("")}<input id="counter" placeholder="other counter" aria-label="Counter name">${button("named", "Add", "", "data-enter")}</div>
     <div class="row"><em>Until end of turn</em>${stepper("power", "power", c.boost[0])}${stepper("toughness", "toughness", c.boost[1])}${stepper("damage", "damage", c.damage)}</div>
-    <div class="row"><em>Abilities and effects <label class="check"><input type="checkbox" id="last" ${lasting ? "checked" : ""}> keep after this turn</label></em>${MARKS.map((m) => `<button class="mk ${c.marks.some(([name]) => name === m) ? "on" : ""}" data-do="mark" data-v="${esc(m)}">${ICON[m]}${esc(m)}</button>`).join("")}</div>
+    <div class="row"><em>Abilities and effects <label class="check"><input type="checkbox" id="last" ${lasting ? "checked" : ""}> keep after this turn</label></em>${MARKS.map((m) => `<button class="mk ${c.marks.some(([name]) => name === m) ? "on" : ""}" data-do="mark" data-v="${esc(m)}">${ICON[m]}${esc(m)}</button>`).join("")}${c.marks.filter(([name]) => !MARKS.includes(name)).map(([name]) => `<button class="mk type on" data-do="unmark" data-v="${esc(name)}" ${tip(name, "Click to take it off")}>${esc(name)}</button>`).join("")}<input id="effect" placeholder="any other, by name" aria-label="Ability or effect">${button("effect", "Add", "", "data-enter")}</div>
     <div class="row"><em>Creature types</em>${c.creatureTypes.map((type) => `<button class="mk type on" data-do="untype" data-v="${esc(type)}" ${tip(type, "Click to take it off")}>${esc(type)}</button>`).join("")}<input id="type" placeholder="creature type" aria-label="Creature type">${button("typed", "Add", "", "data-enter")}</div>
     <div class="row"><input id="note" placeholder="note" aria-label="Note" value="${esc(c.note)}"><input id="pt" placeholder="5/5" aria-label="Power and toughness" value="${esc(pt)}">${button("write", "Set", "", "data-enter")}</div>`;
 }
@@ -90,6 +88,14 @@ function run(ids, chosen, spot) {
       const name = gives(typed) ? typed.replace(/\s/g, "").replaceAll("-", "−") : typed;
       if (name) play.count(on, 1, name);
     },
+    effect: () => {
+      const input = $("#effect"), typed = input.value.trim();
+      input.value = "";
+      // One with a picture is that one, in whatever capitals it was typed.
+      const name = MARKS.find((mark) => mark.toLowerCase() === typed.toLowerCase()) ?? typed;
+      if (name) play.mark(on, name, !lasting);
+    },
+    unmark: () => play.unmark(on, chosen.dataset.v),
     typed: () => {
       const input = $("#type"), name = input.value.trim();
       input.value = "";
@@ -106,7 +112,7 @@ function run(ids, chosen, spot) {
 }
 
 // What is done in the menu and leaves it open.
-const STAYS = ["counter", "named", "power", "toughness", "damage", "mark", "typed", "untype", "write"];
+const STAYS = ["counter", "named", "power", "toughness", "damage", "mark", "effect", "unmark", "typed", "untype", "write"];
 
 export function cardMenu(picked, spot) {
   let ids = picked.filter((id) => ui.view.objects[id]);
