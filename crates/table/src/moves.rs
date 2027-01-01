@@ -75,14 +75,13 @@ impl Move {
             return Err(Refusal::NoSuchZone);
         }
         let ids = self.cards(by, state)?;
-        let on_board = |at: &[f64; 2]| at.iter().all(|v| (0.0..=1.0).contains(v));
         if let Place::Spot { at, others } = &to.place {
-            if to.zone != ZoneKind::Battlefield || !on_board(at) {
+            if to.zone != ZoneKind::Battlefield || !board::on_board(at) {
                 return Err(Refusal::NoSuchSpot);
             }
             for (id, at) in others {
                 visible(state, by, *id)?;
-                if !on_board(at) {
+                if !board::on_board(at) {
                     return Err(Refusal::NoSuchSpot);
                 }
             }
@@ -94,15 +93,8 @@ impl Move {
             .collect();
         let moved: Vec<_> = named.iter().filter_map(|(_, now)| *now).collect();
         if let Place::Spot { at, others } = &to.place {
-            for (id, at) in others.iter().filter(|_| !arranged) {
-                let there = state.objects.get(id).is_some_and(|o| {
-                    o.zone == ZoneKind::Battlefield
-                        && o.controller == to.seat
-                        && !board::attached(o)
-                });
-                if there && !moved.contains(id) {
-                    board::put(state, *id, *at);
-                }
+            if !arranged {
+                board::hold(state, to.seat, others, &moved);
             }
             let (mut spot, mut last) = (*at, None);
             for id in moved {

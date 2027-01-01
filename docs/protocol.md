@@ -158,6 +158,8 @@ Begins the game from the lobby once at least two seats are filled.
   - `{ "stop": "battlefield" | "hand" | "rest" }`
   - `{ "show": { "what": "hand" | "library" | { "cards": [...] }, "to": 1 } }` (`to` optional / `null` for everyone)
   - `{ "shuffle": 0 }`
+  - `{ "slide": { "seat": 0, "cards": [[5, [0.2, 0.4]]], "others": [[6, [0.5, 0.5]]] } }`: cards of `seat`'s board, each to its own spot, which lie on top. `others` is where that board's other cards are drawn, kept if it is not yet arranged
+  - `{ "tidy": 0 }`: takes every card of that seat's board off its spot
 
 **Clashes and own quick actions:**
 - If the acting seat's own earlier actions after `last_seq` gave a card a new object id, and the

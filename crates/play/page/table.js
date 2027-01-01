@@ -14,7 +14,16 @@ const SLIM = 104; // the width of an opponent's strip while another is zoomed in
 
 // What this screen alone is showing: the latest view, the opponents from left to right, and the one
 // zoomed in on, if any.
-export const ui = { view: null, others: [], zoom: null };
+// The cards picked, the pile spread out, and what the last draw worked out that dragging needs.
+export const ui = { view: null, others: [], zoom: null, sel: new Set(), fan: new Set(), portraits: {}, names: {} };
+export const shut = () => {
+  ui.sel.clear();
+  ui.fan.clear();
+};
+// A card of this seat's that changed zones stays picked under its new id.
+export function rename(from, to) {
+  for (const set of [ui.sel, ui.fan]) if (set.delete(from)) set.add(to);
+}
 export const redraw = () => ui.view && draw(ui.view);
 export const canZoom = (seat) => ui.others.length > 1 && ui.others.includes(seat) && !ui.view.players[seat].out;
 
@@ -39,6 +48,8 @@ export function draw(view) {
   document.body.style.setProperty("--peek", `${PEEK}px`);
   const on = boards(view), portraits = find(view);
   const names = { you, ...Object.fromEntries(seats.map((i) => [i, who(view, i)])) };
+  Object.assign(ui, { portraits, names });
+  for (const set of [ui.sel, ui.fan]) for (const id of set) if (!view.objects[id]) set.delete(id);
   const seatClass = (i) => `seat ${view.moment.active === i ? "active" : ""} ${view.players[i].out ? "out" : ""}`;
 
   const opps = $("#opps");
@@ -55,19 +66,19 @@ export function draw(view) {
     else delete section.dataset.zoom;
     dress(section, `${seatClass(i)} ${slim ? "slim" : wide ? "wide" : ""}`, place);
     dress(f, "field", "top:64px");
-    lay(f, slim ? [] : field(i, on[i] ?? [], w, mid - 64, { mine: false, portraits, names }));
+    lay(f, slim ? [] : field(i, on[i] ?? [], w, mid - 64, { mine: false, portraits, names, sel: ui.sel, fan: ui.fan }));
     paint(h, hud(view, i, wide ? 66 : 50, portraits, canZoom(i) ? { on: ui.zoom === i, key: n + 1 } : null));
     paint(p, piles(view, i));
     return [i, place];
   });
 
   const me = $("#me");
-  if (!me.children.length) me.innerHTML = `<section><div class="field"></div><div class="hud" style="left:14px;bottom:18px"></div><div class="piles"></div></section>`;
-  const section = me.firstElementChild, [mf, mhud, mpiles] = section.children, place = `left:0;right:0;top:${mid}px;height:${mh}px`;
+  if (!me.children.length) me.innerHTML = `<section><div class="field"></div><div class="hud" style="left:14px;bottom:18px"></div><div class="turn"></div><div class="piles"></div></section>`;
+  const section = me.firstElementChild, [mf, mhud, , mpiles] = section.children, place = `left:0;right:0;top:${mid}px;height:${mh}px`;
   section.dataset.seat = you;
   dress(section, seatClass(you), place);
   dress(mf, "field", `bottom:${PEEK}px`);
-  lay(mf, field(you, on[you] ?? [], W, mh - PEEK, { mine: true, portraits, names }));
+  lay(mf, field(you, on[you] ?? [], W, mh - PEEK, { mine: true, portraits, names, sel: ui.sel, fan: ui.fan }));
   paint(mhud, hud(view, you, 92, portraits));
   paint(mpiles, piles(view, you));
 

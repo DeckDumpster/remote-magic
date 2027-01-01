@@ -103,6 +103,11 @@ impl Words<'_> {
                 let whose = self.whose(whose);
                 format!("{who} shuffled {whose} library")
             }
+            "slide" => format!("{who} slid {}", self.names(&cards)),
+            "tidy" => {
+                let whose = self.whose(self.event.player().unwrap_or(self.seat));
+                format!("{who} tidied {whose} side")
+            }
             "tap" => format!("{who} tapped {}", self.names(&cards)),
             "untap" => format!("{who} untapped {}", self.names(&cards)),
             "counter" => {

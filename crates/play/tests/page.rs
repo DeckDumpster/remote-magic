@@ -419,7 +419,10 @@ async fn a_card_shows_all_that_is_going_on_with_it() {
             ".from",
             "Cloud owns this\nIt goes to its owner when it leaves",
         ),
-        (".qty", "3 together"),
+        (
+            ".qty",
+            "3 together\nClick to spread them out. Shift-click to tap one",
+        ),
         (".mana i", "Makes black mana"),
     ] {
         let found = meaning(&page, &format!("#me {part}")).await;

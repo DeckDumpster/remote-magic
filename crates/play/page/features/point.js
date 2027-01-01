@@ -12,10 +12,12 @@ const within = (n, most) => Math.max(8, Math.min(n, most));
 
 // What the close-up would show of the element under the pointer.
 function what(target) {
-  const view = ui.view, tile = target?.closest(".tile"), stack = target?.closest(".pile"), portrait = target?.closest(".face");
-  if (!view) return null;
+  const view = ui.view, tile = target?.closest(".tile, .sc"), stack = target?.closest(".pile"), portrait = target?.closest(".face");
+  if (!view || document.body.classList.contains("dragging") || !document.querySelector("#pop").hidden) return null;
   if (tile) {
-    if (target.closest("[data-tip]")) return null;
+    // Nor over the cards being picked from, where it would cover the menu.
+    const covers = ui.sel.size && tile.dataset.ids.split(",").some((i) => ui.sel.has(Number(i)) || ui.fan.has(Number(i)));
+    if (covers || target.closest("[data-tip]")) return null;
     const c = read(view, tile.dataset.ids.split(",").at(-1));
     return { key: `card ${c.id}`, el: tile, card: face(c), lines: story(view, c) };
   }
