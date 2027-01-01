@@ -214,17 +214,32 @@ export function raiseTax(commander) {
   act({ player: { commander_tax: { commander, delta: 2 } } });
 }
 
+// Whether this seat may pass the turn of a player who has lost connection.
+export const passable = () => {
+  const { view } = ui, { active } = view.moment;
+  return active !== view.you && ui.away.has(active) && !view.players[view.you].out;
+};
+
 export function nextTurn() {
   const { view } = ui, { active, turn } = view.moment;
-  if (active !== view.you) return hint(`It is ${who(view, active)}'s turn.`);
+  if (active !== view.you && !passable()) return hint(`It is ${who(view, active)}'s turn.`);
   const seats = Object.keys(view.players).map(Number).sort((a, b) => a - b), from = seats.indexOf(active);
   const next = [...seats.slice(from + 1), ...seats.slice(0, from + 1)].find((s) => !view.players[s].out);
   act("next_turn", guess.nextTurn(turn + 1, next));
 }
 
+// Leaves the game, for this seat alone.
+export function leave() {
+  act({ player: { out: { seat: ui.view.you } } });
+}
+
+// Puts back a whole line of the log.
+export const undoLine = (line) => act({ undo: { line } });
+
 // Puts back the last thing done to each of these cards, newest first.
 export async function undo(ids) {
   const infos = await Promise.all(ids.map(ask)), lines = new Map();
+  if (infos.some((info) => info.reason === "lost")) return hint("Not while the connection is lost.");
   infos.forEach((info, n) => info.ok && lines.set(info.line, [...(lines.get(info.line) ?? []), now(ids[n])]));
   if (!lines.size) return hint("Nothing to undo on that card.");
   for (const [line, only] of [...lines].sort(([a], [b]) => b - a)) act({ undo: { line, only } });
@@ -235,8 +250,9 @@ const spent = new Set();
 // Puts back the newest line not yet put back, whoever made it.
 export async function undoLast() {
   const quiet = ["already_undone", "nothing_moved"];
-  for (const line of log.toReversed()) {
-    if (spent.has(line)) continue;
+  for (const { seq: line, undoes } of log.toReversed()) {
+    // Only lines that did not undo another.
+    if (undoes !== undefined || spent.has(line)) continue;
     const reply = await act({ undo: { line } }, undefined, quiet);
     if (reply.ok || quiet.includes(reply.reason)) spent.add(line);
     if (!quiet.includes(reply.reason)) return;

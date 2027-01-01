@@ -32,6 +32,7 @@ function run(chosen) {
 drawn.push(() => {
   const side = $("#me section");
   if (!side.querySelector("#chance")) side.insertAdjacentHTML("beforeend", `<button id="chance" class="stand">Chance</button>`);
+  side.querySelector("#chance").hidden = ui.over;
   const shown = $("#result");
   shown.hidden = !result;
   shown.textContent = result?.text ?? "";

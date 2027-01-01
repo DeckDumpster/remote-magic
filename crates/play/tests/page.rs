@@ -6,6 +6,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chromiumoxide::cdp::browser_protocol::emulation::{
@@ -27,6 +28,10 @@ use serde_json::{Value, json};
 use support::{add, attach, dealt, fact, players};
 use table::player::COMMANDER_TAX;
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tungstenite::client::IntoClientRequest;
 
 struct Live {
@@ -724,7 +729,8 @@ const SLOW: &str = r#"(() => {
   window.__release = () => { window.__hold = false; held.splice(0).forEach((f) => f()); };
   window.WebSocket = class extends Real {
     send(data) {
-      window.__asked++;
+      // A pong is not answered, so it is not waited for.
+      if (!data.includes('"pong"')) window.__asked++;
       setTimeout(() => super.send(data), 150);
     }
     set onmessage(f) {
@@ -1382,6 +1388,8 @@ async fn cards_are_picked_with_a_box_drawn_and_dragged_between_zones() {
         add(&mut state, 0, Library, "Swamp");
     }
     let table = live.table(state);
+    // The other player is at the table, so their turn is not this one's to pass.
+    let _theirs = seated(&browser, live.url(&table, 1)).await;
     let page = slow(&browser, live.url(&table, 0)).await;
     let held = async || count(&page, "#hand .hc").await;
     let grave = async || {
@@ -2536,7 +2544,8 @@ const WATCH: &str = r#"(() => {
   window.__asked = 0;
   window.WebSocket = class extends Real {
     send(data) {
-      window.__asked++;
+      // A pong is not answered, so it is not waited for.
+      if (!data.includes('"pong"')) window.__asked++;
       super.send(data);
     }
     set onmessage(f) {
@@ -3587,4 +3596,484 @@ async fn at_four_seats_a_card_is_given_to_a_chosen_player_and_taken_back() {
     assert_eq!(count(&mine, "#pop [data-do=\"give\"]").await, 0);
     does(&mine, "#pop [data-do=\"take\"]").await;
     until(&theirs, &there(&on(0, "Sol Ring"))).await;
+}
+
+/// What the wire between a browser and the server does.
+#[derive(Clone, Copy, PartialEq)]
+enum Wire {
+    Carries,
+    /// Stays open and carries nothing, holding what is sent.
+    Silent,
+    /// Closes what is open and takes nothing new.
+    Cut,
+}
+
+/// A wire a test can break, between a browser and the server.
+struct Proxy {
+    addr: SocketAddr,
+    wire: watch::Sender<Wire>,
+    /// The server behind it.
+    to: Arc<Mutex<SocketAddr>>,
+}
+
+impl Proxy {
+    async fn before(server: SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (wire, watched) = watch::channel(Wire::Carries);
+        let to = Arc::new(Mutex::new(server));
+        let upstream = to.clone();
+        tokio::spawn(async move {
+            loop {
+                let (near, _) = listener.accept().await.unwrap();
+                if *watched.borrow() == Wire::Cut {
+                    continue;
+                }
+                let (server, watched) = (*upstream.lock().unwrap(), watched.clone());
+                tokio::spawn(async move {
+                    let Ok(far) = TcpStream::connect(server).await else {
+                        return;
+                    };
+                    let ((from_near, to_near), (from_far, to_far)) =
+                        (near.into_split(), far.into_split());
+                    let mut cut = watched.clone();
+                    tokio::select! {
+                        () = pump(from_near, to_far, watched.clone(), Some((addr, server))) => {}
+                        () = pump(from_far, to_near, watched, None) => {}
+                        () = async { drop(cut.wait_for(|w| *w == Wire::Cut).await) } => {}
+                    }
+                });
+            }
+        });
+        Self { addr, wire, to }
+    }
+
+    fn set(&self, wire: Wire) {
+        self.wire.send_replace(wire);
+    }
+
+    /// The address of a seat's page, by way of this wire.
+    fn url(&self, table: &StartedTable, seat: Seat) -> Address {
+        Address {
+            url: format!("http://{}{}", self.addr, table.join_link),
+            cookie: Some(table.seats[seat as usize].1.clone()),
+        }
+    }
+}
+
+/// Carries bytes one way. Towards the server, `origin` is the wire's address and the server's:
+/// the server refuses any origin but its own, so a request through the wire is renamed to it.
+async fn pump(
+    mut from: OwnedReadHalf,
+    mut to: OwnedWriteHalf,
+    mut wire: watch::Receiver<Wire>,
+    origin: Option<(SocketAddr, SocketAddr)>,
+) {
+    let mut bytes = [0; 4096];
+    while let Ok(n @ 1..) = from.read(&mut bytes).await {
+        let mut sent = bytes[..n].to_vec();
+        if let Some((wire, server)) = origin {
+            let line = |addr| format!("Origin: http://{addr}\r\n").into_bytes();
+            let (was, is) = (line(wire), line(server));
+            if let Some(at) = sent.windows(was.len()).position(|w| w == was) {
+                sent.splice(at..at + was.len(), is);
+            }
+        }
+        let open = wire.wait_for(|w| *w != Wire::Silent).await.is_ok();
+        if !open || to.write_all(&sent).await.is_err() {
+            break;
+        }
+    }
+}
+
+const LOST: &str =
+    "document.querySelector('#line').textContent === 'Connection lost. Trying again…'";
+const CAUGHT_UP: &str = "document.querySelector('#line').hidden";
+const ENDED: &str = "document.querySelector('#line').textContent === 'The game has ended.'";
+
+fn holds(css: &str, words: &str) -> String {
+    format!("!!document.querySelector(`{css}`)?.textContent.includes(`{words}`)")
+}
+
+/// A tab holding a seat until it is closed.
+async fn seated(browser: &Browser, url: impl Into<Address>) -> Page {
+    let page = open(browser, url, SIZE).await;
+    until(&page, DRAWN).await;
+    page
+}
+
+/// A table of `seats`, each with a creature.
+fn creatures(seats: Seat) -> State {
+    let mut state = players(seats);
+    let names = [
+        "Captain Lannery Storm",
+        "Nighthawk Scavenger",
+        "Mirror Entity",
+    ];
+    for (seat, name) in (0..seats).zip(names) {
+        add(&mut state, seat, Battlefield, name);
+    }
+    state
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_line_of_the_log_is_put_back_after_a_later_one_in_every_browser() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = dealt(2, false);
+    add(&mut state, 0, Library, "Swamp");
+    let buried = id_of(&state, 0, "Lotho, Corrupt Shirriff");
+    let table = live.table(state);
+    let theirs = listening(&browser, live.url(&table, 1)).await;
+    let mine = listening(&browser, live.url(&table, 0)).await;
+    mine.bring_to_front().await.unwrap();
+
+    let (ring, lotho) = (card("Sol Ring"), card("Lotho, Corrupt Shirriff"));
+    for tapped in [&ring, &lotho] {
+        click_with(&mine, centre(&mine, tapped).await, SHIFT).await;
+        settled(&mine).await;
+    }
+    let line = |n: u32| format!("#side .line:nth-child({n})");
+    for page in [&theirs, &mine] {
+        page.bring_to_front().await.unwrap();
+        tap_on(page, "[data-log]").await;
+        until(page, &holds(&line(1), "tapped Lotho")).await;
+        until(page, &holds(&line(2), "tapped Sol Ring")).await;
+        // Pointing at a line lights what it changed.
+        point(page, &format!("{} span", line(2))).await;
+        until(page, &there(".tile.lit[aria-label=\"Sol Ring\"]")).await;
+        assert_eq!(count(page, ".tile.lit").await, 1);
+    }
+
+    tap_on(&mine, &format!("{} [data-back]", line(2))).await;
+    for page in [&mine, &theirs] {
+        page.bring_to_front().await.unwrap();
+        until(page, &holds(&line(1), "put back")).await;
+        until(page, &holds(&format!("{}.undone", line(3)), "Sol Ring")).await;
+        assert_eq!(count(page, &format!("{} [data-back]", line(3))).await, 0);
+        assert_eq!(
+            count(page, ".tile.tapped[aria-label=\"Sol Ring\"]").await,
+            0
+        );
+        until(
+            page,
+            &there(".tile.tapped[aria-label=\"Lotho, Corrupt Shirriff\"]"),
+        )
+        .await;
+    }
+
+    // A shuffle can never be put back, nor from then on can a draw from the library before it.
+    let from = json!({ "top": { "seat": 0, "count": 1 } });
+    let to = json!({ "seat": 0, "zone": "hand", "place": "top" });
+    send(
+        &live,
+        &table,
+        0,
+        json!({ "move": { "from": from, "to": to } }),
+    )
+    .await;
+    until(&mine, &there(&format!("{} [data-back]", line(1)))).await;
+    send(&live, &table, 0, json!({ "shuffle": 0 })).await;
+    until(&mine, &holds(&line(1), "shuffled")).await;
+    for n in [1, 2] {
+        assert_eq!(count(&mine, &format!("{} [data-back]", line(n))).await, 0);
+    }
+
+    // A card the line put in a pile lights the pile.
+    mine.bring_to_front().await.unwrap();
+    let from = json!({ "cards": [buried] });
+    let to = json!({ "seat": 0, "zone": "graveyard", "place": "top" });
+    send(
+        &live,
+        &table,
+        0,
+        json!({ "move": { "from": from, "to": to } }),
+    )
+    .await;
+    until(&mine, &holds(&line(1), "graveyard")).await;
+    point(&mine, &format!("{} span", line(1))).await;
+    until(&mine, &there(".pile.lit[data-pile=\"graveyard:0\"]")).await;
+
+    tap_on(&mine, "[data-log]").await;
+    until(&mine, "document.querySelector('#side').hidden").await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
+    use DispatchMouseEventType::{MouseMoved, MousePressed, MouseReleased};
+    let live = serve().await;
+    let browser = live.browser().await;
+    let other = serve().await;
+    let other = other.browser().await;
+    let table = live.table(dealt(2, false));
+    let proxy = Proxy::before(live.addr).await;
+    let mine = browser.new_page("about:blank").await.unwrap();
+    let screen = SetDeviceMetricsOverrideParams::new(SIZE[0], SIZE[1], 1.0, false);
+    mine.execute(screen).await.unwrap();
+    // A clock that stands still, so that silence lasts as long as the test says.
+    mine.evaluate_on_new_document("window.t = 0; window.clock = () => window.t;")
+        .await
+        .unwrap();
+    visit(&mine, proxy.url(&table, 0)).await;
+    until(&mine, DRAWN).await;
+    let theirs = seated(&other, live.url(&table, 1)).await;
+    until(&theirs, &gone(".away")).await;
+
+    let (ring, grave) = (card("Sol Ring"), "#me [data-pile=\"graveyard:0\"]");
+    let buried = format!("+document.querySelector(`{grave} b`).textContent");
+    let hold = async || {
+        let (from, to) = (centre(&mine, &ring).await, centre(&mine, grave).await);
+        mouse(&mine, MouseMoved, from, false, 0).await;
+        mouse(&mine, MousePressed, from, true, 0).await;
+        mouse(&mine, MouseMoved, to, true, 0).await;
+        to
+    };
+
+    let to = hold().await;
+    proxy.set(Wire::Cut);
+    until(&mine, LOST).await;
+    until(&theirs, &there("#opps .seat[data-seat=\"0\"] .away")).await;
+    // The table stays in view, and another player goes on.
+    assert_eq!(count(&mine, &ring).await, 1);
+    let lose = json!({ "player": { "life": { "seat": 1, "delta": -3 } } });
+    send(&live, &table, 1, lose).await;
+    until(&theirs, &holds("#me .lifeN", "23")).await;
+    mouse(&mine, MouseReleased, to, false, 0).await;
+    until(
+        &mine,
+        &holds("#toast.on", "Not while the connection is lost."),
+    )
+    .await;
+    assert_eq!(count(&mine, &ring).await, 1);
+    assert_eq!(number(&mine, &buried).await, 0);
+
+    proxy.set(Wire::Carries);
+    until(&mine, CAUGHT_UP).await;
+    until(&mine, &holds("#opps .face[data-face=\"1\"] .lifeN", "23")).await;
+    tap_on(&mine, "[data-log]").await;
+    until(
+        &mine,
+        &holds("#side .line:first-child", "life from 26 to 23"),
+    )
+    .await;
+    tap_on(&mine, "[data-log]").await;
+    until(&theirs, &gone(".away")).await;
+    assert_eq!(count(&mine, &ring).await, 1);
+
+    // Silence without a close is a loss too, once the clock says it has lasted.
+    proxy.set(Wire::Silent);
+    eval(&mine, "window.t += 60000").await;
+    until(&mine, LOST).await;
+    proxy.set(Wire::Carries);
+    until(&mine, CAUGHT_UP).await;
+
+    // An action cut off on its way is neither kept on the screen nor sent again.
+    proxy.set(Wire::Silent);
+    let tapped = format!("{ring}.tapped");
+    click_with(&mine, centre(&mine, &ring).await, SHIFT).await;
+    until(&mine, &there(&tapped)).await;
+    proxy.set(Wire::Cut);
+    until(&mine, LOST).await;
+    until(&mine, &gone(&tapped)).await;
+    proxy.set(Wire::Carries);
+    until(&mine, CAUGHT_UP).await;
+    // Something sent again would arrive ahead of this.
+    let lotho = card("Lotho, Corrupt Shirriff");
+    click_with(&mine, centre(&mine, &lotho).await, SHIFT).await;
+    until(
+        &theirs,
+        &there(".tile.tapped[aria-label=\"Lotho, Corrupt Shirriff\"]"),
+    )
+    .await;
+    assert_eq!(
+        count(&theirs, ".tile.tapped[aria-label=\"Sol Ring\"]").await,
+        0
+    );
+    assert_eq!(count(&mine, &tapped).await, 0);
+
+    // The server restarts, and the page finds the new one.
+    proxy.set(Wire::Cut);
+    until(&mine, LOST).await;
+    let (server, report) = Server::open(Config {
+        dir: live.dir.path().join("games"),
+        ..Config::default()
+    })
+    .unwrap();
+    assert_eq!(report.loaded_tables, 1);
+    let listener = server
+        .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
+        .await
+        .unwrap();
+    *proxy.to.lock().unwrap() = listener.local_addr().unwrap();
+    tokio::spawn(server.serve(listener));
+    proxy.set(Wire::Carries);
+    until(&mine, CAUGHT_UP).await;
+
+    // A drag still held when the connection returns can be finished.
+    let to = hold().await;
+    proxy.set(Wire::Cut);
+    until(&mine, LOST).await;
+    proxy.set(Wire::Carries);
+    until(&mine, CAUGHT_UP).await;
+    mouse(&mine, MouseReleased, to, false, 0).await;
+    until(&mine, &format!("{buried} === 1")).await;
+    assert_eq!(count(&mine, &ring).await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn an_absent_players_turn_can_be_passed_and_not_before() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = creatures(2);
+    state.moment.active = Some(1);
+    let table = live.table(state);
+    let theirs = seated(&browser, live.url(&table, 1)).await;
+    let mine = seated(&browser, live.url(&table, 0)).await;
+    mine.bring_to_front().await.unwrap();
+
+    until(&mine, &gone(".away")).await;
+    until(&mine, &holds("#turn", "Cloud's turn")).await;
+    assert!(eval(&mine, &holds("#turn", "Pass")).await == json!(false));
+    tap_on(&mine, "#turn").await;
+    until(&mine, &holds("#toast.on", "It is Cloud's turn.")).await;
+
+    theirs.close().await.unwrap();
+    until(&mine, &there("#opps .seat[data-seat=\"1\"] .away")).await;
+    until(&mine, &holds("#turn", "Pass Cloud's turn")).await;
+    tap_on(&mine, "#turn").await;
+    until(&mine, &holds("#turn", "Next turnturn 8")).await;
+
+    let theirs = seated(&browser, live.url(&table, 1)).await;
+    until(&theirs, &holds("#turn", "Ann's turnturn 8")).await;
+    until(&mine, &gone(".away")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_on() {
+    let live = serve().await;
+    let mut state = creatures(3);
+    state.moment.active = Some(1);
+    let attacks = [
+        (id_of(&state, 1, "Nighthawk Scavenger"), 0),
+        (id_of(&state, 0, "Captain Lannery Storm"), 1),
+    ];
+    for (attacker, on) in attacks {
+        let link = Link {
+            name: "attacks".into(),
+            to: Target::Player(on),
+        };
+        state.objects.get_mut(&attacker).unwrap().links.push(link);
+    }
+    let table = live.table(state);
+    let browser = live.browser().await;
+    let mut pages = Vec::new();
+    for seat in 0..3 {
+        pages.push(seated(&browser, live.url(&table, seat)).await);
+    }
+    let [ann, cloud, sauron] = &pages[..] else {
+        unreachable!()
+    };
+    for page in &pages {
+        until(
+            page,
+            "document.querySelectorAll('#arrows path[data-kind=attack]').length === 2",
+        )
+        .await;
+    }
+
+    let theirs = ".seat[data-seat=\"1\"] .tile";
+    let leave = async || {
+        cloud.bring_to_front().await.unwrap();
+        tap_on(cloud, "[data-leave]").await;
+        tap_on(cloud, "#pop [data-yes]").await;
+        for page in &pages {
+            until(page, &gone(theirs)).await;
+            until(page, &gone("#arrows g > *, .field .tile.attack")).await;
+            until(page, &there(".seat.active[data-seat=\"2\"]")).await;
+        }
+    };
+    leave().await;
+    // Watching still, with no way to leave twice.
+    assert_eq!(count(cloud, "[data-leave], [data-end]").await, 0);
+    assert_eq!(count(cloud, ".seat[data-seat=\"0\"] .tile").await, 1);
+
+    // Leaving is a line like any other.
+    tap_on(cloud, "[data-log]").await;
+    until(cloud, &holds("#side .line:first-child", "out of the game")).await;
+    tap_on(cloud, "#side .line:first-child [data-back]").await;
+    for page in &pages {
+        until(page, &there(theirs)).await;
+        until(page, &there(".seat.active[data-seat=\"1\"]")).await;
+    }
+    tap_on(cloud, "[data-log]").await;
+    leave().await;
+
+    sauron.bring_to_front().await.unwrap();
+    tap_on(sauron, "#turn").await;
+    for page in &pages {
+        until(page, &there(".seat.active[data-seat=\"0\"]")).await;
+    }
+    until(ann, &holds("#turn", "Next turn")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let third = serve().await;
+    let third = third.browser().await;
+    let mut state = creatures(2);
+    add(&mut state, 0, Graveyard, "Big Score");
+    let table = live.table(state);
+    let proxy = Proxy::before(live.addr).await;
+    let mine = seated(&browser, live.url(&table, 0)).await;
+    let theirs = seated(&browser, live.url(&table, 1)).await;
+    // A second screen of theirs, which will miss the ending.
+    let missed = seated(&third, proxy.url(&table, 1)).await;
+
+    theirs.bring_to_front().await.unwrap();
+    for page in [&mine, &theirs] {
+        until(page, &there("[data-leave]")).await;
+        assert_eq!(count(page, "[data-end]").await, 0);
+    }
+    tap_on(&theirs, "[data-leave]").await;
+    tap_on(&theirs, "#pop [data-yes]").await;
+    until(&mine, &there("[data-end]")).await;
+    assert_eq!(count(&mine, "[data-leave]").await, 0);
+    until(&theirs, &gone("[data-leave], [data-end]")).await;
+    until(&missed, &gone(".seat[data-seat=\"1\"] .tile")).await;
+
+    proxy.set(Wire::Cut);
+    until(&missed, LOST).await;
+    mine.bring_to_front().await.unwrap();
+    tap_on(&mine, "[data-end]").await;
+    tap_on(&mine, "#pop [data-yes]").await;
+    proxy.set(Wire::Carries);
+    for page in [&mine, &theirs, &missed] {
+        until(page, ENDED).await;
+        // The table stays, and nothing offers to change it.
+        assert_eq!(count(page, ".seat[data-seat=\"0\"] .tile").await, 1);
+        let offered = "[...document.querySelectorAll('#turn, [data-end], [data-leave], [data-quick], #make, #chance')].some((b) => b.checkVisibility())";
+        assert_eq!(eval(page, offered).await, json!(false));
+        // A pile can still be looked through, and a card picked, with nothing to do to them.
+        page.bring_to_front().await.unwrap();
+        tap_on(page, "[data-pile='graveyard:0'] .img").await;
+        until(page, &there("#dlg .card")).await;
+        assert_eq!(count(page, "#dlg .where button").await, 0);
+        tap_on(page, "#dlg [data-finish]").await;
+        tap_on(page, ".seat[data-seat=\"0\"] .tile").await;
+        assert_eq!(count(page, "#bar button").await, 0);
+        press(page, "k").await;
+        assert_eq!(count(page, "dialog[open]").await, 0);
+        // Nor does the log.
+        tap_on(page, "[data-log]").await;
+        until(page, &there("#side .line")).await;
+        assert_eq!(count(page, "#side [data-back]").await, 0);
+        tap_on(page, "[data-log]").await;
+    }
 }

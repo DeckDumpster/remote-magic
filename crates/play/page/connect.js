@@ -16,9 +16,11 @@ function apply(was, delta) {
   return view;
 }
 
-// Lines that did not undo another, newest last; what `undo the last thing` works back through.
-export const log = [];
+// The log, newest last, and the lines in it that have been put back.
+export const log = [], undone = new Set(), stays = new Set();
 let socket = null, base = null, seq = 0, asked = 0, on = null;
+// Whether the server can be told anything, and whether the game is over.
+let up = false, over = false;
 // By request id: what a sent action should show before the answer, and who waits for the answer.
 const waiting = new Map();
 // A card that changed zones has a new id, and what is still waiting goes by the old one.
@@ -38,6 +40,17 @@ function show(news) {
   if (view) on.show(view, news);
 }
 
+// Which lines have been put back, and which never can be.
+function marked(message) {
+  for (const [set, lines] of [[undone, message.undone], [stays, message.stays]]) {
+    set.clear();
+    for (const line of lines ?? []) set.add(line);
+  }
+}
+
+// Why nothing can be changed just now, if it can't.
+const stopped = () => (over ? "The game has ended." : up ? null : "Not while the connection is lost.");
+
 // The latest thing left to chance, until the next one or the next turn.
 export let result = null;
 const CHANCE = ["die_roll", "coin_flip", "random_card"];
@@ -45,13 +58,22 @@ const CHANCE = ["die_roll", "coin_flip", "random_card"];
 export const outs = new Map();
 
 const entry = (line) => {
-  if (line.undoes === undefined) log.push(line.seq);
+  log.push(line);
   if (line.event === "out") outs.set(line.player, line.seq);
   if (CHANCE.includes(line.event)) result = line;
   else if (line.turned || (result && line.undoes === result.seq)) result = null;
 };
 
 function send(message, wait) {
+  const why = stopped();
+  if (why) {
+    if (!wait.silent) {
+      on.hint(why);
+      // Whatever was let go goes back where it was.
+      show();
+    }
+    return Promise.resolve({ ok: false, reason: "lost" });
+  }
   const id = ++asked;
   return new Promise((answer) => {
     waiting.set(id, { ...wait, answer });
@@ -71,28 +93,94 @@ export const act = (action, guess, quiet = []) =>
 export const begin = () => send(() => ({ type: "begin" }), { quiet: [] });
 
 // What Undo would put back on a card.
-export const ask = (card) => send(() => ({ type: "undo_info", card }), {});
+export const ask = (card) => send(() => ({ type: "undo_info", card }), { silent: true });
+
+// Ends the game, when no other player is still in it.
+export const end = () => send(() => ({ type: "end" }), { quiet: [] });
+
+// A connection that has said nothing for this long is lost: the server pings more often than that.
+const SILENT = 15000, RETRY = 1000;
+// A test sets `window.clock` to pass the time itself.
+const time = () => window.clock?.() ?? performance.now();
+let heardAt = 0;
 
 export function connect(join, page) {
   on = page;
+  open(join);
+  setInterval(() => {
+    if (!over && socket && time() - heardAt > SILENT) lost(join);
+  }, 500);
+}
+
+// Whether any connection here has carried anything.
+let reached = false;
+
+// Gives up on the connection, and on what it had not answered, and tries another.
+function lost(join) {
+  socket.onmessage = socket.onclose = null;
+  socket.close();
+  socket = null;
+  up = false;
+  if (!reached) return on.say("This table can't be opened from here.");
+  on.say("Connection lost. Trying again…");
+  const unanswered = [...waiting.values()];
+  waiting.clear();
+  for (const wait of unanswered) wait.answer({ ok: false, reason: "lost" });
+  show();
+  setTimeout(() => retry(join), RETRY);
+}
+
+// A table that has ended is gone, which only asking by HTTP can tell. One the server does not have
+// may yet come back, as a damaged game does once it is repaired, so that is not taken for an ending.
+async function retry(join) {
+  const answer = await fetch(`/api/tables/${join}`, { signal: AbortSignal.timeout(SILENT) }).catch(() => null);
+  if (answer?.status === 410) return finish();
+  if (answer?.ok) return open(join);
+  if (answer?.status === 404) on.say("The server doesn't have this table. Trying again…");
+  setTimeout(() => retry(join), RETRY);
+}
+
+function finish() {
+  over = true;
+  up = false;
+  on.say("The game has ended.");
+  on.ended();
+}
+
+// The server's view of a game, or of the table waiting for one, is what catches a page up.
+function caughtUp() {
+  up = true;
+  on.say("");
+}
+
+function open(join) {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   socket = new WebSocket(`${scheme}://${location.host}/api/tables/${join}/ws`);
-  let heard = false;
+  heardAt = time();
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
-    heard = true;
-    if (message.type === "lobby") on.lobby(message);
-    else if (message.type === "snapshot") {
+    heardAt = time();
+    reached = true;
+    if (message.type === "ping") socket.send(JSON.stringify({ type: "pong" }));
+    else if (message.type === "away") on.away(message.seats);
+    else if (message.type === "ended") finish();
+    else if (message.type === "lobby") {
+      caughtUp();
+      on.lobby(message);
+    } else if (message.type === "snapshot") {
       [base, seq] = [message.view, message.seq];
       log.length = 0;
       outs.clear();
       result = null;
       message.log.forEach(entry);
+      marked(message);
+      caughtUp();
       show({ reset: true });
     } else if (message.type === "update") {
       base = apply(base, message.delta);
       seq = message.seq;
       entry(message.log);
+      marked(message);
       for (const { from_id, to_id } of message.moves ?? []) {
         if (from_id === undefined || to_id === undefined || from_id === to_id) continue;
         renamed.set(from_id, to_id);
@@ -114,6 +202,6 @@ export function connect(join, page) {
     }
   };
   socket.onclose = () => {
-    if (!heard) on.say("This table can't be opened from here.");
+    if (!over) lost(join);
   };
 }

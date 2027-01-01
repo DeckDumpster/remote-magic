@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use deck::Deck;
 use record::{Fact, Header, Known, ObjectId, Seat, Seq, State, Target, VERSION, What};
@@ -11,7 +12,7 @@ use table::{
     Action, CardResolution, Change, Combat, Make, Place, PlayerChange, Refusal, Shown, Source,
     Table,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::opening;
 use crate::protocol::{LogEntry, SeatPublic, ServerMsg, ViewDelta, refusal_code};
@@ -21,9 +22,25 @@ use crate::store::{
 
 pub type ClientId = u64;
 
+/// How long a connection goes between one `ping` and the next.
+const PING_EVERY: Duration = Duration::from_secs(5);
+/// How long one may say nothing before it counts as lost.
+const SILENT_FOR: Duration = Duration::from_secs(15);
+
 struct ClientHandle {
     seat: Seat,
     tx: mpsc::UnboundedSender<String>,
+    heard: Duration,
+    pinged: Duration,
+    /// Dropped with the handle, which ends the connection.
+    _open: oneshot::Sender<()>,
+}
+
+/// What a connection is given: what to send, and word that the room has let it go.
+pub struct Connected {
+    pub id: ClientId,
+    pub messages: mpsc::UnboundedReceiver<String>,
+    pub dropped: oneshot::Receiver<()>,
 }
 
 pub enum Phase {
@@ -49,6 +66,8 @@ pub struct Room {
     pub phase: Phase,
     clients: HashMap<ClientId, ClientHandle>,
     next_client: ClientId,
+    /// The seats with no connection, as the connections were last told.
+    away: Vec<Seat>,
     /// How many lists each seat has sent, so that only the latest one's lookup is kept.
     lists: HashMap<Seat, u64>,
     hooks: Arc<dyn DiskHooks>,
@@ -82,6 +101,7 @@ impl Room {
             phase: Phase::Lobby,
             clients: HashMap::new(),
             next_client: 1,
+            away: Vec::new(),
             lists: HashMap::new(),
             hooks,
         }
@@ -103,6 +123,7 @@ impl Room {
             phase: Phase::Running { table, journal },
             clients: HashMap::new(),
             next_client: 1,
+            away: Vec::new(),
             lists: HashMap::new(),
             hooks,
         }
@@ -213,7 +234,7 @@ impl Room {
 
     /// Registers a WebSocket connection for `seat` and enqueues its initial `lobby` or `snapshot`
     /// message atomically under the room lock so no updates are ever missed or reordered.
-    pub fn connect(&mut self, seat: Seat) -> (ClientId, mpsc::UnboundedReceiver<String>) {
+    pub fn connect(&mut self, seat: Seat, now: Duration) -> Connected {
         let client_id = self.next_client;
         self.next_client += 1;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -229,6 +250,8 @@ impl Room {
                     seq: *final_seq,
                     view: Box::new(final_state.seen_by(seat)),
                     log: Vec::new(),
+                    undone: Vec::new(),
+                    stays: Vec::new(),
                 },
                 ServerMsg::Ended {
                     seq: *final_seq,
@@ -239,12 +262,77 @@ impl Room {
         for msg in initial {
             send_msg(&tx, &msg);
         }
-        self.clients.insert(client_id, ClientHandle { seat, tx });
-        (client_id, rx)
+        let (open, dropped) = oneshot::channel();
+        let handle = ClientHandle {
+            seat,
+            tx,
+            heard: now,
+            pinged: now,
+            _open: open,
+        };
+        self.clients.insert(client_id, handle);
+        if !self.tell_away() {
+            self.send_away(client_id);
+        }
+        Connected {
+            id: client_id,
+            messages: rx,
+            dropped,
+        }
     }
 
     pub fn disconnect(&mut self, client_id: ClientId) {
         self.clients.remove(&client_id);
+        self.tell_away();
+    }
+
+    /// Notes that a connection has said something.
+    pub fn heard(&mut self, client_id: ClientId, now: Duration) {
+        if let Some(client) = self.clients.get_mut(&client_id) {
+            client.heard = now;
+        }
+    }
+
+    /// Lets go of every connection that has been silent too long, and pings those due one.
+    pub fn tick(&mut self, now: Duration) {
+        if self.is_ended() {
+            return;
+        }
+        self.clients
+            .retain(|_, c| now.saturating_sub(c.heard) < SILENT_FOR);
+        for client in self.clients.values_mut() {
+            if now.saturating_sub(client.pinged) >= PING_EVERY {
+                client.pinged = now;
+                send_msg(&client.tx, &ServerMsg::Ping);
+            }
+        }
+        self.tell_away();
+    }
+
+    fn now_away(&self) -> Vec<Seat> {
+        let here: HashSet<Seat> = self.clients.values().map(|c| c.seat).collect();
+        let seats = self.seats.iter().map(|s| s.seat);
+        seats.filter(|s| !here.contains(s)).collect()
+    }
+
+    /// Tells every connection of a running game which seats have none, if that has changed.
+    fn tell_away(&mut self) -> bool {
+        let away = self.now_away();
+        if !matches!(self.phase, Phase::Running { .. }) || away == self.away {
+            return false;
+        }
+        self.away = away;
+        for &client_id in self.clients.keys() {
+            self.send_away(client_id);
+        }
+        true
+    }
+
+    fn send_away(&self, client_id: ClientId) {
+        if matches!(self.phase, Phase::Running { .. }) {
+            let seats = self.away.clone();
+            self.send_to(client_id, &ServerMsg::Away { seats });
+        }
     }
 
     /// Begins the game from the lobby: libraries shuffled, seven cards each and a player picked by
@@ -282,6 +370,10 @@ impl Room {
         let seq = table.lines().last().map_or(0, |l| l.seq);
         self.phase = Phase::Running { table, journal };
         self.broadcast_snapshots();
+        if !self.tell_away() {
+            let clients: Vec<ClientId> = self.clients.keys().copied().collect();
+            clients.into_iter().for_each(|id| self.send_away(id));
+        }
         Ok(seq)
     }
 
@@ -352,14 +444,8 @@ impl Room {
                 );
                 return;
             }
-            Err(PrepError::Clash) => {
-                self.send_refusal(
-                    client_id,
-                    seat,
-                    Some(req_id),
-                    "clash",
-                    "another player changed that card",
-                );
+            Err(PrepError::Clash(what)) => {
+                self.send_refusal(client_id, seat, Some(req_id), "clash", what);
                 return;
             }
             Err(PrepError::Table(r)) => {
@@ -404,6 +490,8 @@ impl Room {
                 let new_seq = table.lines().last().map_or(0, |l| l.seq);
                 if !added.is_empty() {
                     let event_seq = added[0].seq;
+                    let marks = table.marks();
+                    let (undone, stays) = (marks.put_back(), marks.stays());
                     let mut encoded_per_seat: HashMap<Seat, String> = HashMap::new();
                     for (&s, before) in &before_views {
                         let after = table.state().seen_by(s);
@@ -415,10 +503,15 @@ impl Room {
                         let update = ServerMsg::Update {
                             seq: new_seq,
                             delta,
-                            log: Box::new(log_entry(table, event_seq, text)),
+                            log: Box::new(LogEntry {
+                                cards: marks.cards(s, event_seq),
+                                ..log_entry(table, event_seq, text)
+                            }),
                             moves,
                             pointed,
                             shown,
+                            undone: undone.clone(),
+                            stays: stays.clone(),
                         };
                         if let Ok(json) = serde_json::to_string(&update) {
                             encoded_per_seat.insert(s, json);
@@ -712,23 +805,44 @@ fn log_entry(table: &Table, seq: Seq, text: String) -> LogEntry {
         player: event.filter(|e| e.name == "out").and_then(|e| e.player()),
         event: name,
         turned: next.is_some_and(|line| matches!(line.what, What::State(_))),
+        cards: Vec::new(),
     }
 }
 
 fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
     let seq = table.lines().last().map_or(0, |l| l.seq);
+    let marks = table.marks();
     let mut log = Vec::new();
+    // The ids that have changed, where the seat may know both: what a page open all along has heard.
+    let mut renamed = HashMap::new();
     for line in table.lines() {
         if matches!(line.what, What::Event(_))
             && let Some(text) = table.text_for(seat, line.seq)
         {
-            log.push(log_entry(table, line.seq, text));
+            for moved in table.moves_for(seat, line.seq) {
+                if let (Some(from), Some(to)) = (moved.from_id, moved.to_id)
+                    && from != to
+                {
+                    renamed.insert(from, to);
+                }
+            }
+            log.push(LogEntry {
+                cards: marks.cards(seat, line.seq),
+                ..log_entry(table, line.seq, text)
+            });
+        }
+    }
+    for id in log.iter_mut().flat_map(|l| &mut l.cards) {
+        while let Some(&next) = renamed.get(id) {
+            *id = next;
         }
     }
     ServerMsg::Snapshot {
         seq,
         view: Box::new(table.state().seen_by(seat)),
         log,
+        undone: marks.put_back(),
+        stays: marks.stays(),
     }
 }
 
@@ -738,9 +852,11 @@ fn send_msg(tx: &mpsc::UnboundedSender<String>, msg: &ServerMsg) {
     }
 }
 
+const CARD_CLASH: &str = "another player changed that card";
+
 enum PrepError {
     NoSuchCard,
-    Clash,
+    Clash(&'static str),
     Table(Refusal),
 }
 
@@ -876,8 +992,18 @@ fn prepare_action(
                 resolve(id, false)?;
             }
         }
-        Action::NextTurn
-        | Action::Tidy(_)
+        // Two players passing the same turn for one who is away pass it once.
+        Action::NextTurn => {
+            let mut later = table.lines().iter().filter(|l| l.seq > last_seq);
+            let passed = later.any(|l| {
+                matches!(&l.what, What::Event(e) if e.name == "next_turn")
+                    && table.by(l.seq) != Some(seat)
+            });
+            if passed {
+                return Err(PrepError::Clash("the turn has already passed"));
+            }
+        }
+        Action::Tidy(_)
         | Action::Chance(_)
         | Action::Look(_)
         | Action::Reveal
@@ -887,7 +1013,7 @@ fn prepare_action(
     }
 
     if clashed {
-        return Err(PrepError::Clash);
+        return Err(PrepError::Clash(CARD_CLASH));
     }
     Ok(action)
 }

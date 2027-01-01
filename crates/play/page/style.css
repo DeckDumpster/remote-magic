@@ -4,7 +4,7 @@
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:#08070a;color:var(--ink);font:14px/1.35 ui-sans-serif,system-ui,-apple-system,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
 #table{position:fixed;inset:0;min-width:1000px;overflow:hidden}
-#line{position:fixed;left:0;right:0;top:45%;margin:0;text-align:center;font-size:18px}
+#line{position:fixed;left:50%;top:45%;translate:-50% 0;z-index:50;width:max-content;margin:0;padding:6px 18px;border-radius:10px;background:#000d;text-align:center;font-size:18px;pointer-events:none}
 
 /* boards */
 .seat,#mats>div{position:absolute;overflow:hidden}#mats>div{background:#111}.mat{position:absolute;inset:-40px;background:center/cover;will-change:transform;filter:blur(22px) brightness(.42) saturate(1.15)}
@@ -147,3 +147,12 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 #lobby .lists{display:grid;gap:10px;width:100%}#lobby .list{display:grid;grid-template-columns:1fr 1fr;gap:10px}#lobby textarea{height:170px;resize:vertical;font:13px ui-monospace,monospace}
 #lobby .wrong{max-height:170px;overflow:auto;font-size:13px}
 #lobby [data-begin]{justify-self:center;font-size:16px}
+
+/* the log, and what stands on your side for leaving */
+#turn.pass{font-size:12px}.stand.logs{top:264px}.stand.depart{top:298px}
+#side{position:fixed;right:132px;top:60px;bottom:120px;width:290px;z-index:19;background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d;border-radius:12px;overflow:auto;padding:6px 0}
+.line{display:flex;gap:6px;padding:4px 10px;align-items:baseline;font-size:13px;border-left:3px solid var(--p)}.line:hover{background:#ffffff14}.line span{flex:1}.line button{font-size:12px;padding:0 6px;white-space:nowrap}.line.undone span{text-decoration:line-through;color:var(--dim)}.line.turn{color:var(--gold);font-weight:700}#side p{margin:4px 12px;color:var(--dim)}
+.tile.lit .in,.hc.lit,.sc.lit,.pile.lit .img{box-shadow:0 0 0 3px var(--teal),0 0 22px var(--teal)}
+
+/* a player who has lost connection */
+.facewrap{position:relative}.away{position:absolute;right:-6px;top:-4px;z-index:2;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:#8a2a1d;border:1px solid #ffb3a5}.away svg{width:15px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linecap:round}

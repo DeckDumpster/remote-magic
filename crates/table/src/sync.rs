@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::forget::Lost;
 use crate::moves::stack_of;
-use crate::undo::{MOVED, UNDOES};
+use crate::undo::{MOVED, Marks, UNDOES};
 use crate::{CARDS, FROM_TOP, LOST, SHOWN, Table, read, sees};
 
 /// Which kind of thing a `show` line showed.
@@ -87,6 +87,11 @@ impl Table {
             return None;
         };
         event.facts.get(UNDOES)?.value.as_u64()
+    }
+
+    /// What a log shows of the lines beside their words, worked out once for any number of them.
+    pub fn marks(&self) -> Marks<'_> {
+        Marks::new(self.lines())
     }
 
     /// The seat that made line `seq`, if it is an event a seat made.

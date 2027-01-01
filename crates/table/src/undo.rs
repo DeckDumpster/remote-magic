@@ -99,6 +99,8 @@ struct Changed {
     position: bool,
     /// Who sees it in a library, or whether it is turned over there.
     sight: bool,
+    /// Whose library it left, entered or stayed in.
+    library: Option<Seat>,
     fresh: bool,
     attached_to: bool,
     attacks: bool,
@@ -134,10 +136,15 @@ fn look(state: &State, id: ObjectId) -> Option<Look> {
 
 impl Changed {
     fn between(before: Option<&Look>, after: Option<&Look>) -> Changed {
+        let mut seen_at = [before, after].into_iter().flatten().map(|l| &l.object);
+        let library = seen_at
+            .find(|o| o.zone == ZoneKind::Library)
+            .map(|o| o.owner);
         let (Some(before), Some(after)) = (before, after) else {
             let zone = before.is_some() || after.is_some();
             return Changed {
                 zone,
+                library,
                 ..Changed::default()
             };
         };
@@ -175,6 +182,7 @@ impl Changed {
         let ab = cards::boost(a);
 
         Changed {
+            library,
             zone: b.zone != a.zone,
             controller: b.controller != a.controller,
             order: !before
@@ -502,6 +510,16 @@ impl History {
         later.any(|d| d.lost.get(&seat).is_some_and(|c| c.contains(&card)))
     }
 
+    /// Whether the library a line had this card in has been shuffled since, so that it can never
+    /// be put back.
+    fn shuffled_since(&self, line: Seq, card: Card) -> bool {
+        let changed = self.done[line as usize].moved.get(&card);
+        changed.and_then(|c| c.library).is_some_and(|owner| {
+            let mut later = self.done[line as usize + 1..].iter();
+            later.any(|d| d.shuffled == Some(owner))
+        })
+    }
+
     /// What lines after `line` have done to a card and not taken back. A line and its undo, both
     /// after `line`, cancel out; the undo of an earlier line is a change like any other.
     fn since(&self, line: Seq, card: Card) -> Since {
@@ -540,6 +558,68 @@ fn was_of(o: &Object) -> Option<ObjectId> {
         Target::Object(id) if l.name == "was" => Some(id),
         _ => None,
     })
+}
+
+/// What a log shows of its lines beside their words.
+pub struct Marks<'a> {
+    history: History,
+    lines: &'a [Line],
+}
+
+impl<'a> Marks<'a> {
+    pub(crate) fn new(lines: &'a [Line]) -> Marks<'a> {
+        Marks {
+            history: History::new(lines),
+            lines,
+        }
+    }
+
+    /// The lines that have been put back, all of each.
+    pub fn put_back(&self) -> Vec<Seq> {
+        let done = self.history.done.iter().enumerate();
+        done.filter(|(_, d)| d.whole_undone)
+            .map(|(seq, _)| seq as Seq)
+            .collect()
+    }
+
+    /// The lines that can never be put back.
+    pub fn stays(&self) -> Vec<Seq> {
+        let lines = self.history.done.iter().zip(self.lines).enumerate();
+        lines
+            .filter(|(seq, (done, line))| {
+                let What::Event(event) = &line.what else {
+                    return false;
+                };
+                // The tests `plan` makes, and a line that changed nothing, such as a die.
+                let nothing = !event.facts.contains_key(MOVED)
+                    || done.moved.is_empty() && event.sets.is_empty();
+                let mut left = done.moved.keys().filter(|c| !done.undone.contains(c));
+                done.shuffle
+                    || nothing
+                    || !done.whole_only
+                        && left.any(|c| self.history.shuffled_since(*seq as Seq, *c))
+            })
+            .map(|(seq, _)| seq as Seq)
+            .collect()
+    }
+
+    /// The cards line `seq` changed that `seat` saw then and has not lost track of since, by the
+    /// ids it left them with.
+    pub fn cards(&self, seat: Seat, seq: Seq) -> Vec<ObjectId> {
+        let index = usize::try_from(seq).unwrap_or(usize::MAX);
+        let Some(What::Event(event)) = self.lines.get(index).map(|l| &l.what) else {
+            return Vec::new();
+        };
+        let mut cards: Vec<ObjectId> = read(event, MOVED).unwrap_or_default();
+        if let Some(mut after) = State::at(self.lines, seq) {
+            event.sets.iter().for_each(|s| after.apply(s));
+            cards.retain(|id| {
+                after.objects.get(id).is_some_and(|o| sees(&o.seen, seat))
+                    && !self.history.lost(seq, seat, self.history.card(*id))
+            });
+        }
+        cards
+    }
 }
 
 pub(crate) fn last_on(lines: &[Line], seat: Seat, id: ObjectId) -> Option<Seq> {
@@ -711,12 +791,7 @@ impl Undo {
                     return Err(Refusal::ChangedAgain);
                 }
             }
-            let mut libraries = [was.get(card), is.get(card)].into_iter().flatten();
-            let shuffled = libraries.any(|(_, o)| {
-                let later = &history.done[self.line as usize + 1..];
-                o.zone == ZoneKind::Library && later.iter().any(|d| d.shuffled == Some(o.owner))
-            });
-            if shuffled {
+            if history.shuffled_since(self.line, *card) {
                 return Err(Refusal::Shuffled);
             }
         }
