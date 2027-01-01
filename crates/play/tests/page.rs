@@ -3600,6 +3600,13 @@ async fn at_four_seats_a_card_is_given_to_a_chosen_player_and_taken_back() {
 
 const GOBLIN: &str = "0c7f299e-4774-4e8b-bb0e-db27d57d2621";
 
+/// Opens a card's menu and waits for what its Undo would do: the menu is drawn again when that is
+/// heard, and a click that straddles the redraw is lost.
+async fn card_menu(page: &Page, css: &str) {
+    right_click(page, css).await;
+    settled(page).await;
+}
+
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
 async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
@@ -3616,7 +3623,7 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
     assert_eq!(count(&theirs, &goblin).await, 1, "two alike share a pile");
 
     // One +1/+0 counter: its token leaves the pile and shows 2/1 to both.
-    right_click(&mine, &goblin).await;
+    card_menu(&mine, &goblin).await;
     let usual =
         |name: &str| format!("#pop [data-do=\"counter\"][data-v=\"1\"][data-name=\"{name}\"]");
     until(&mine, &there(&usual("+0/+1"))).await;
@@ -3637,7 +3644,7 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
     assert_eq!(count(&theirs, &goblin).await, 1);
 
     // Typed with a hyphen, it is the usual counter.
-    right_click(&mine, &goblin).await;
+    card_menu(&mine, &goblin).await;
     does(&mine, &usual("−1/−1")).await;
     type_into(&mine, "#pop #counter", "-1/-1").await;
     does(&mine, "#pop [data-do=\"named\"]").await;
@@ -3647,7 +3654,7 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
 
     // The other token becomes a Knight, not kept after this turn.
     let knight = format!("{goblin}:has(.types)");
-    right_click(&mine, &format!("{goblin}:not(:has(.coin))")).await;
+    card_menu(&mine, &format!("{goblin}:not(:has(.coin))")).await;
     type_into(&mine, "#pop #type", "Knight").await;
     does(&mine, "#pop [data-do=\"typed\"]").await;
     says(&theirs, &format!("{knight} .types"), "Knight").await;
@@ -3658,7 +3665,7 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
     says(&theirs, "#turn small", "turn 8").await;
     says(&theirs, &format!("{knight} .types"), "Knight").await;
 
-    right_click(&mine, &knight).await;
+    card_menu(&mine, &knight).await;
     until(&mine, &there("#pop [data-do=\"untype\"]")).await;
     does(&mine, "#pop [data-do=\"untype\"]").await;
     until(&theirs, &gone(&knight)).await;
