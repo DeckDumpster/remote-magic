@@ -427,7 +427,10 @@ impl Table {
             // While the hands are kept, a player can be taken out and put back as well.
             let of_a_player =
                 matches!(action, Action::Player(PlayerChange::Out { .. })) || undoes == Some("out");
-            let of_a_hand = matches!(action, Action::Keep | Action::Mulligan | Action::First(_));
+            // Asked to put back a hand's own line, it says why that one stays, which lets the Undo
+            // key go on past it.
+            let of_a_hand = matches!(action, Action::Keep | Action::Mulligan | Action::First(_))
+                || matches!(undoes, Some("keep" | "mulligan" | "first_player"));
             if first::keeping(&after) && !of_a_name && !of_a_player && !of_a_hand {
                 return Err(Refusal::KeepFirst);
             }
@@ -464,6 +467,8 @@ impl Table {
                 Action::Undo(action) => {
                     did.name = "undo";
                     did.moved = Some(action.apply(&self.lines, seat, &mut after, &mut next)?);
+                    // With everyone out, whoever is put back may have kept already.
+                    did.whole = first::begin(&mut after);
                     facts.insert(undo::UNDOES.into(), fact(action.line, Known::All));
                 }
                 Action::Card(action) => {

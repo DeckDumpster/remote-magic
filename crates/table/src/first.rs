@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::chance::Rng;
-use crate::{Refusal, Table, cards, fact, shuffle};
+use crate::{Refusal, Table, cards, fact, shuffle, turn};
 
 /// The state's fact while who goes first is still to be chosen.
 const OPENING: &str = "opening";
@@ -57,10 +57,7 @@ fn is_in(state: &State, seat: Seat) -> bool {
 /// Who turn 1 is to be for, while the hands are being kept: the seat chosen, or if that one is out,
 /// the next still in.
 pub(crate) fn starts(state: &State) -> Option<Seat> {
-    let first = hands(state)?.first;
-    let seats = state.players.len() as Seat;
-    let mut order = (0..seats).map(|n| (first + n) % seats);
-    order.find(|&seat| is_in(state, seat))
+    turn::still_in(state, hands(state)?.first)
 }
 
 /// The hands being kept, for a seat that still has one to choose about.

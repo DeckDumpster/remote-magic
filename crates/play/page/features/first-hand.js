@@ -9,14 +9,16 @@ import { esc, PLAYER } from "../text.js";
 
 const box = document.querySelector("#firsthand");
 const [title, cards, row] = box.children;
-const TALL = 1.395, GAP = 12, FULL = 252; // a card's shape, and the width it is printed at on pointing
+const TALL = 1.395, GAP = 12; // a card's shape
+// The card pointed at grows at least this much, and room is left at the ends of a row for it.
+const LEAST = 1.1;
 const SIDE = 132; // what the buttons at the side of the table take, and as much is left at the other
 
 // As large as fits, in one row or in two.
 function fit(n, wide, tall) {
   const sizes = [1, 2].map((rows) => {
     const per = Math.ceil(n / rows);
-    return [Math.floor(Math.min(FULL, (wide - GAP * (per - 1)) / per, (tall - GAP * (rows - 1)) / rows / TALL)), per];
+    return [Math.floor(Math.min((wide - GAP * (per - 1)) / (per + LEAST - 1), (tall - GAP * (rows - 1)) / rows / TALL)), per];
   });
   return sizes[1][0] > sizes[0][0] ? sizes[1] : sizes[0];
 }
@@ -50,8 +52,9 @@ function write() {
   const table = box.parentElement.clientWidth, edges = getComputedStyle(box);
   const tall = box.clientHeight - parseFloat(edges.paddingTop) - parseFloat(edges.paddingBottom) - title.offsetHeight - row.offsetHeight - 2 * parseFloat(edges.rowGap);
   const [w, per] = fit(held.length || 1, table - 2 * SIDE, tall), wide = w * per + GAP * (per - 1);
-  // The one pointed at grows, but not so far as to reach the buttons at the side.
-  const grow = Math.max(1, Math.min(1.5, 290 / w, 1 + (2 * ((table - wide) / 2 - SIDE)) / w));
+  // The one pointed at grows, up to a comfortable reading size, but not so far as to reach the
+  // buttons at the side.
+  const grow = Math.max(LEAST, Math.min(1.5, 290 / w, 1 + (2 * ((table - wide) / 2 - SIDE)) / w));
   box.style.cssText = `--cw:${w}px;--row:${wide + 1}px;--grow:${grow}`;
   lay(cards, held.map((c, k) => [c?.id ?? `unseen ${k}`, `<div class="fc ${k < per && per < held.length ? "upper" : ""}" role="img" aria-label="${esc(c?.name ?? "a card you can't see")}"${c ? ` data-ids="${c.id}"` : ""}><div class="in">${face(c)}</div></div>`]));
 }

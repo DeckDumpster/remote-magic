@@ -2701,7 +2701,7 @@ fn a_mulligan_deals_seven_anew_and_stays() {
     assert!(table.moves_for(1, line).is_empty());
     assert!(table.marks().stays().contains(&line));
     // Not while the hands are kept, nor once the game has begun.
-    assert_eq!(table.act(0, put_back(line)), Err(Refusal::KeepFirst));
+    assert_eq!(table.act(0, put_back(line)), Err(Refusal::ShuffleStays));
     table.act(0, Action::Keep).unwrap();
     table.act(1, Action::Keep).unwrap();
     assert_eq!(table.can_undo(0, line, None), Err(Refusal::ShuffleStays));
@@ -2728,6 +2728,7 @@ fn turn_1_begins_when_the_last_player_keeps() {
     assert_eq!(table.text_for(1, first).unwrap(), "p0 kept the hand");
     assert_eq!(table.text_for(0, first).unwrap(), "You kept the hand");
     assert!(table.marks().stays().contains(&first));
+    assert_eq!(table.act(0, put_back(first)), Err(Refusal::NothingMoved));
     let lines = table.lines().len();
     assert_eq!(table.act(0, Action::Keep), Ok(Vec::new()));
     assert_eq!(table.lines().len(), lines);
@@ -2759,6 +2760,24 @@ fn turn_1_begins_when_the_last_player_keeps() {
     assert!(table.can_undo(0, first, None).is_err());
     rebuilds(&table);
     record::check(table.lines()).unwrap();
+}
+
+#[test]
+fn a_player_put_back_when_all_are_out_begins_the_game_if_they_had_kept() {
+    let mut table = dealt(2, 0);
+    table.act(1, Action::Keep).unwrap();
+    table.act(1, out(0)).unwrap();
+    assert_eq!(begun(&table), Some(1));
+
+    let mut table = dealt(3, 0);
+    table.act(1, Action::Keep).unwrap();
+    let kept_one = table.act(0, out(1)).unwrap()[0].seq;
+    table.act(0, out(0)).unwrap();
+    table.act(0, out(2)).unwrap();
+    assert_eq!(begun(&table), None);
+    table.act(0, put_back(kept_one)).unwrap();
+    assert_eq!(begun(&table), Some(1));
+    rebuilds(&table);
 }
 
 #[test]
