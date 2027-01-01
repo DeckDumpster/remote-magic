@@ -13,7 +13,7 @@ Decided by the owner on the mock-up, 2026-12-31. `mockup/` shows each of these w
 - **No messages pop up** about what happened. The log opens on request. A short hint is fine when something cannot be done.
 - **Attached cards lie behind their host**, peeking out at the upper right, readable on pointing. They move and turn with it.
 - **Combat shows attackers and blockers**, and nothing else.
-- **The hand stays tucked away** at the bottom. Reaching for it opens the whole hand, large enough to read.
+- **The hand stays tucked away** at the bottom. Reaching for it raises and enlarges the whole arc, which keeps its tilt, curve and overlap. The card pointed at stands upright and whole, large enough to read; those beside it may still be partly below the edge.
 - **Every player's piles are drawn like your own**: command, graveyard, exile, library, each with its count.
 - **Zooming in on a player** gives them the whole top area; the others shrink to strips with portrait, hand count and piles.
 - **A counter named as a signed power and toughness** (`+1/+0`, `+0/+1`, `+2/+2`, `−1/−0`) changes the numbers shown by that much for each counter. A typed hyphen is the minus sign. `+1/+1`, `−1/−1`, `+1/+0` and `+0/+1` stand ready in the card's menu.
