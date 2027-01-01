@@ -1058,6 +1058,7 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
             Action::Player(action)
         }
         12 => Action::NextTurn,
+        13 => Action::Rename(["Ann", "Bea", "Cy"][dice.under(3)].into()),
         _ => {
             let action = match dice.under(3) {
                 0 => Chance::Die {
@@ -2103,6 +2104,7 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         "commander_tax",
         "out",
         "next_turn",
+        "rename",
         "die_roll",
         "coin_flip",
         "random_card",

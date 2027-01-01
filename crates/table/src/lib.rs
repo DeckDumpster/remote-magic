@@ -68,6 +68,8 @@ pub enum Action {
     Combat(Combat),
     Make(Make),
     Player(PlayerChange),
+    /// Changes the name of the seat that asks.
+    Rename(String),
     NextTurn,
     Chance(Chance),
     Undo(Undo),
@@ -168,6 +170,7 @@ pub enum Refusal {
     NoSuchToken,
     ChooseFirst,
     AlreadyChosen,
+    EmptyName,
 }
 
 impl fmt::Display for Refusal {
@@ -203,6 +206,7 @@ impl fmt::Display for Refusal {
             Refusal::NoSuchToken => "your deck makes no such token",
             Refusal::ChooseFirst => "who goes first has not been chosen yet",
             Refusal::AlreadyChosen => "who goes first has been chosen already",
+            Refusal::EmptyName => "a name can't be empty",
         })
     }
 }
@@ -462,6 +466,18 @@ impl Table {
                     did.to.push(Target::Player(target));
                     did.whole = passed;
                 }
+                Action::Rename(name) => {
+                    let name = name.trim();
+                    if name.is_empty() {
+                        return Err(Refusal::EmptyName);
+                    }
+                    did.name = "rename";
+                    if let Some(player) = after.players.get_mut(&seat) {
+                        player.name = name.into();
+                    }
+                    did.changed(Vec::new());
+                    did.to.push(Target::Player(seat));
+                }
                 Action::NextTurn => {
                     let Some(next_seat) = turn::advance(&mut after) else {
                         did.always = false;
@@ -589,9 +605,11 @@ impl Table {
         Ok(Ok(added))
     }
 
-    /// Appends a final state snapshot and an `end` event line if `save` succeeds.
+    /// Appends a final state snapshot and an `end` event line, saying `seat` ended it, if `save`
+    /// succeeds.
     pub fn end_if_saved<E>(
         &mut self,
+        seat: Seat,
         how: &str,
         save: impl FnOnce(&[Line]) -> Result<(), E>,
     ) -> Result<Vec<Line>, E> {
@@ -607,7 +625,11 @@ impl Table {
                 because: None,
                 to: Vec::new(),
                 amount: None,
-                facts: [("how".to_string(), fact(how, Known::All))].into(),
+                facts: [
+                    ("by".to_string(), fact(seat, Known::All)),
+                    ("how".to_string(), fact(how, Known::All)),
+                ]
+                .into(),
                 sets: Vec::new(),
             }),
         };

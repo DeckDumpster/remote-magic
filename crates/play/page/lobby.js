@@ -159,13 +159,16 @@ function mine(text) {
   $("[data-use]").disabled = looking;
 }
 
+// Your name as the waiting table has it.
+export const myName = () => told?.seats[told.you].name ?? "";
+
 export function waiting(message, join, begin) {
   if (!told) build(join, begin);
   const before = told?.yours;
   told = message;
   const { seats, life, you, yours } = message;
   $(".life").textContent = `${life} life each.`;
-  $(".seats").innerHTML = seats.map((s) => `<li style="--p:${PLAYER[s.seat]}"><b>${esc(s.name)}${s.seat === you ? " (you)" : ""}</b><span class="${s.ready ? "ready" : ""}">${s.ready ? "Ready" : "Not ready"}</span></li>`).join("");
+  $(".seats").innerHTML = seats.map((s) => `<li style="--p:${PLAYER[s.seat]}"><div><b>${esc(s.name)}${s.seat === you ? " (you)" : ""}</b>${s.seat === you ? ` <button type="button" data-settings>Settings</button>` : ""}</div><span class="${s.ready ? "ready" : ""}">${s.ready ? "Ready" : "Not ready"}</span></li>`).join("");
   $("[data-begin]").disabled = seats.length < 2 || !seats.every((s) => s.ready);
   // A failed sending has said why, which another player's news must not write over.
   if (!looking && (yours || before)) mine(yours ? summary(yours) : "");

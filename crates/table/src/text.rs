@@ -279,6 +279,17 @@ impl Words<'_> {
                     self.name(seat.unwrap_or(self.seat))
                 ),
             },
+            "rename" => {
+                let seat = self.event.player().unwrap_or(self.seat);
+                let now = self.name(seat);
+                if seat == self.seat {
+                    format!("You changed your name to {now}")
+                } else {
+                    let was = self.before.players.get(&seat);
+                    let was = was.map_or("", |p| p.name.as_str());
+                    format!("{was} changed their name to {now}")
+                }
+            }
             "next_turn" => {
                 let to = self.player(self.event.player().unwrap_or(self.seat));
                 let turn = self.after.moment.turn;

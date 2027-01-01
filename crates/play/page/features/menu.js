@@ -1,6 +1,6 @@
 // The menu of the picked cards, beside the card that was clicked; the small menus that choose; and
 // what stands on the table to use: the turn, Tidy, End combat and Mulligan.
-import { ask, end } from "../connect.js";
+import { ask } from "../connect.js";
 import { who } from "../card.js";
 import { drawn, menu } from "../lists.js";
 import { paint } from "../paint.js";
@@ -63,9 +63,9 @@ const settle = () => {
 };
 
 // Opens `#pop` at `[x, y]` with `html` and routes clicks inside it to `onClick`.
-export function openPop(html, at, onClick, redo = null) {
-  // Every small menu is a choice of something to do.
-  if (ui.over) return;
+export function openPop(html, at, onClick, redo = null, afterEnd = false) {
+  // Every other small menu is a choice of something to do to the game.
+  if (ui.over && !afterEnd) return;
   [again, spot] = [redo, at];
   pop.innerHTML = pop.painted = html;
   pop.hidden = false;
@@ -213,32 +213,17 @@ function drawTable(view) {
   const warn = onMe && !links.some(([, l]) => l.name === "blocks") ? `<div id="hint"><b>${esc(who(view, attacks[0][0].controller))} attacks you</b>Drag a creature onto an attacker to block it.</div>` : "";
   const pass = play.passable(), name = esc(who(view, view.moment.active));
   const label = yours ? "Next turn" : pass ? `Pass ${name}'s turn` : `${name}'s turn`;
-  // Leaving is for your own seat, and the last one in ends the game instead.
-  const seats = Object.entries(view.players), last = seats.every(([seat, p]) => p.out || Number(seat) === view.you);
-  const go = last ? `<button class="stand depart" data-end>End the game</button>` : view.players[view.you].out ? "" : `<button class="stand depart" data-leave>Leave</button>`;
+  const heading = yours ? "Next turn" : pass ? "Pass the turn" : "Their turn";
   const log = `<button class="stand logs" data-log>Log</button>`;
   // Until someone goes first there is nothing else to use.
   if (ui.over || view.facts.opening) return paint(turn, log);
-  paint(turn, `<button id="turn" class="${pass ? "pass" : yours ? "" : "wait"}">${label}<small>turn ${view.moment.turn}</small></button>${stand}${go}${log}${view.moment.turn === 1 ? `<button class="stand mulligan" data-mulligan ${tip("Mulligan", "Shuffles your hand back and deals you seven")}>Mulligan</button>` : ""}${warn}`);
-}
-
-// Asks once before doing `run`.
-function sure(event, title, what, yes, run) {
-  const r = event.target.getBoundingClientRect();
-  openPop(`<h4>${title}</h4><div class="row"><em>${what}</em><button class="go" data-yes>${yes}</button><button data-no>Stay</button></div>`, [r.left - 200, r.top], (click, close) => {
-    const chosen = click.target.closest("button");
-    if (!chosen) return;
-    close();
-    if (chosen.dataset.yes !== undefined) run();
-  });
+  paint(turn, `<button id="turn" class="${pass ? "pass" : yours ? "" : "wait"}" ${tip(heading, "Key N")}>${label}<small>turn ${view.moment.turn}</small></button>${stand}${log}${view.moment.turn === 1 ? `<button class="stand mulligan" data-mulligan ${tip("Mulligan", "Shuffles your hand back and deals you seven")}>Mulligan</button>` : ""}${warn}`);
 }
 
 addEventListener("click", (event) => {
   if (event.target.closest("#turn")) play.nextTurn();
   else if (event.target.closest("[data-tidy]")) play.tidy();
   else if (event.target.closest("[data-stand]")) play.endCombat();
-  else if (event.target.closest("[data-leave]")) sure(event, "Leave the game?", "Your cards leave the table.", "Leave", play.leave);
-  else if (event.target.closest("[data-end]")) sure(event, "End the game?", "This can't be put back.", "End the game", end);
   // It can't be put back, so a double click takes one.
   else if (event.target.closest("[data-mulligan]") && event.detail < 2) play.mulligan();
 });

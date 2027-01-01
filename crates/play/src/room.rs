@@ -15,7 +15,7 @@ use table::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::opening;
-use crate::protocol::{LogEntry, SeatPublic, ServerMsg, ViewDelta, refusal_code};
+use crate::protocol::{EndedBy, LogEntry, SeatPublic, ServerMsg, ViewDelta, refusal_code};
 use crate::store::{
     self, DiskHooks, EndStep, Journal, SeatRecord, SeatsFile, finish_ending, write_seats,
 };
@@ -53,6 +53,7 @@ pub enum Phase {
         final_seq: Seq,
         final_state: State,
         how: String,
+        by: EndedBy,
     },
 }
 
@@ -137,15 +138,50 @@ impl Room {
         matches!(self.phase, Phase::Ended { .. })
     }
 
+    /// Who ended the game, once it has ended.
+    pub fn ended_by(&self) -> Option<&EndedBy> {
+        match &self.phase {
+            Phase::Ended { by, .. } => Some(by),
+            _ => None,
+        }
+    }
+
+    /// The seats by the names they go by now: once the game has begun, those the game holds.
     pub fn public_seats(&self) -> Vec<SeatPublic> {
+        let players = match &self.phase {
+            Phase::Lobby => None,
+            Phase::Running { table, .. } => Some(&table.state().players),
+            Phase::Ended { final_state, .. } => Some(&final_state.players),
+        };
         self.seats
             .iter()
-            .map(|s| SeatPublic {
-                seat: s.seat,
-                name: s.name.clone(),
-                ready: s.deck.is_some(),
+            .map(|s| {
+                let player = players.and_then(|p| p.get(&s.seat));
+                SeatPublic {
+                    seat: s.seat,
+                    name: player.map_or(&s.name, |p| &p.name).clone(),
+                    ready: s.deck.is_some(),
+                }
             })
             .collect()
+    }
+
+    /// Changes the name of `seat` while the table waits for its game.
+    fn rename_in_lobby(&mut self, seat: Seat, name: &str) -> Result<(), (&'static str, String)> {
+        let name = name.trim();
+        if name.is_empty() {
+            let empty = Refusal::EmptyName;
+            return Err((refusal_code(empty), empty.to_string()));
+        }
+        let mut candidate = self.seats.clone();
+        if let Some(s) = candidate.iter_mut().find(|s| s.seat == seat) {
+            if s.name == name {
+                return Ok(());
+            }
+            s.name = name.to_string();
+        }
+        self.save_seats(candidate)
+            .map_err(|_| ("save_failed", "could not save the action".to_string()))
     }
 
     /// The seat `person` holds here.
@@ -245,6 +281,7 @@ impl Room {
                 final_seq,
                 final_state,
                 how,
+                by,
             } => vec![
                 ServerMsg::Snapshot {
                     seq: *final_seq,
@@ -256,6 +293,7 @@ impl Room {
                 ServerMsg::Ended {
                     seq: *final_seq,
                     how: how.clone(),
+                    by: by.clone(),
                 },
             ],
         };
@@ -410,6 +448,26 @@ impl Room {
         last_seq: Seq,
         action: Action,
     ) {
+        // The one action there is before the game: it changes the table, not a record.
+        if let (Phase::Lobby, Action::Rename(name)) = (&self.phase, &action) {
+            match self.rename_in_lobby(seat, name) {
+                Ok(()) => self.send_to(
+                    client_id,
+                    &ServerMsg::Reply {
+                        id: Some(req_id),
+                        ok: true,
+                        seq: None,
+                        reason: None,
+                        message: None,
+                        view: None,
+                    },
+                ),
+                Err((reason, message)) => {
+                    self.send_refusal(client_id, seat, Some(req_id), reason, &message);
+                }
+            }
+            return;
+        }
         let Phase::Running { table, journal } = &mut self.phase else {
             let (reason, msg) = if self.is_ended() {
                 ("game_ended", "the game has ended")
@@ -621,8 +679,8 @@ impl Room {
         self.send_to(client_id, &msg);
     }
 
-    /// Handles a WebSocket `end` request: permitted only when at most one player is still in (and
-    /// that player is the caller when one remains).
+    /// Handles a WebSocket `end` request: any player still in may end the game, and once none is,
+    /// any player.
     pub fn handle_end(
         &mut self,
         client_id: ClientId,
@@ -640,33 +698,22 @@ impl Room {
             return;
         };
 
-        let alive: Vec<Seat> = table
-            .state()
-            .players
-            .iter()
-            .filter(|(_, p)| !p.out)
-            .map(|(s, _)| *s)
-            .collect();
-        if alive.len() >= 2 {
-            self.send_refusal(
-                client_id,
-                seat,
-                Some(req_id),
-                "game_not_over",
-                "at least two players are still in the game",
-            );
-            return;
-        }
-        if alive.len() == 1 && alive[0] != seat {
+        let players = &table.state().players;
+        let out = players.get(&seat).is_none_or(|p| p.out);
+        if out && players.values().any(|p| !p.out) {
             self.send_refusal(
                 client_id,
                 seat,
                 Some(req_id),
                 "not_in_game",
-                "only the last player still in may end the game",
+                "a player who is out may not end the game while others play",
             );
             return;
         }
+        let name = players
+            .get(&seat)
+            .map_or_else(String::new, |p| p.name.clone());
+        let by = EndedBy { seat, name };
 
         let how = how
             .as_deref()
@@ -676,7 +723,7 @@ impl Room {
             .to_string();
 
         // Step 1: append `[State, Event("end")]` unit to the running file and sync.
-        let added = match table.end_if_saved(&how, |lines| journal.append_unit(lines)) {
+        let added = match table.end_if_saved(seat, &how, |lines| journal.append_unit(lines)) {
             Ok(added) => added,
             Err(_) => {
                 self.send_refusal(
@@ -711,9 +758,14 @@ impl Room {
             final_seq: end_seq,
             final_state,
             how: how.clone(),
+            by: by.clone(),
         };
 
-        let ended_msg = ServerMsg::Ended { seq: end_seq, how };
+        let ended_msg = ServerMsg::Ended {
+            seq: end_seq,
+            how,
+            by,
+        };
         if let Ok(json) = serde_json::to_string(&ended_msg) {
             for client in self.clients.values() {
                 let _ = client.tx.send(json.clone());
@@ -1020,6 +1072,7 @@ fn prepare_action(
             }
         }
         Action::Tidy(_)
+        | Action::Rename(_)
         | Action::Chance(_)
         | Action::Look(_)
         | Action::Reveal

@@ -95,7 +95,7 @@ export const begin = () => send(() => ({ type: "begin" }), { quiet: [] });
 // What Undo would put back on a card.
 export const ask = (card) => send(() => ({ type: "undo_info", card }), { silent: true });
 
-// Ends the game, when no other player is still in it.
+// Ends the game for everyone.
 export const end = () => send(() => ({ type: "end" }), { quiet: [] });
 
 // A connection that has said nothing for this long is lost: the server pings more often than that.
@@ -134,16 +134,18 @@ function lost(join) {
 // may yet come back, as a damaged game does once it is repaired, so that is not taken for an ending.
 async function retry(join) {
   const answer = await fetch(`/api/tables/${join}`, { signal: AbortSignal.timeout(SILENT) }).catch(() => null);
-  if (answer?.status === 410) return finish();
+  if (answer?.status === 410) return finish(await answer.json().catch(() => null));
   if (answer?.ok) return open(join);
   if (answer?.status === 404) on.say("The server doesn't have this table. Trying again…");
   setTimeout(() => retry(join), RETRY);
 }
 
-function finish() {
+// `by` is the seat that ended the game and its name, where the server still has them.
+function finish(by) {
   over = true;
   up = false;
-  on.say("The game has ended.");
+  const who = by && (by.seat === base?.you ? "You" : by.name);
+  on.say(who ? `The game has ended. ${who} ended it.` : "The game has ended.");
   on.ended();
 }
 
@@ -163,7 +165,7 @@ function open(join) {
     reached = true;
     if (message.type === "ping") socket.send(JSON.stringify({ type: "pong" }));
     else if (message.type === "away") on.away(message.seats);
-    else if (message.type === "ended") finish();
+    else if (message.type === "ended") finish(message.by);
     else if (message.type === "lobby") {
       caughtUp();
       on.lobby(message);

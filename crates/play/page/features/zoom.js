@@ -9,8 +9,8 @@ const set = (seat) => {
 const toggle = (seat, was = ui.zoom) => canZoom(seat) && set(was === seat ? null : seat);
 const plain = (event) => !event.ctrlKey && !event.metaKey && !event.altKey;
 
-for (const n of [1, 2, 3]) keys.push({ key: String(n), run: (event) => plain(event) && toggle(ui.others[n - 1]) });
-keys.push({ key: "Escape", run: () => set(null) });
+for (const n of [1, 2, 3]) keys.push({ key: String(n), says: "Zoom in on an opponent", run: (event) => plain(event) && toggle(ui.others[n - 1]) });
+keys.push({ key: "Escape", says: "Close or let go", run: () => set(null) });
 
 // The zoom before the first click of a double click, which may itself have zoomed.
 let before = null;
