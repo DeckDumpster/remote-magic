@@ -793,6 +793,15 @@ async fn every_side_has_its_hand_and_cards_in_the_middle_and_nothing_crowds() {
                         }
                     }
                 }
+                // Zoomed in on one opponent, the others are strips.
+                if seats > 2 {
+                    press(&page, "1").await;
+                    until(&page, "!!document.querySelector('#opps .slim .backs')").await;
+                    until(&page, STILL).await;
+                    for fault in eval(&page, CROWDING).await.as_array().unwrap() {
+                        wrong.push(format!("{what}, zoomed: {fault}"));
+                    }
+                }
                 page.close().await.unwrap();
             }
         }
