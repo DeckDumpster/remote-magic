@@ -16,7 +16,7 @@ use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
 use play::{Config, Server, StartedTable, parse_listen_addr};
 use record::ZoneKind::{Battlefield, Command, Exile, Graveyard};
-use record::{Link, Seat, State, Target};
+use record::{Known, Link, Seat, State, Target};
 use serde_json::{Value, json};
 use support::{add, attach, dealt, fact, players};
 use table::player::COMMANDER_TAX;
@@ -373,6 +373,8 @@ async fn a_card_shows_all_that_is_going_on_with_it() {
     let o = state.objects.get_mut(&hidden).unwrap();
     o.facts.insert("face_down".into(), fact(0));
     o.looks = Default::default();
+    // Only who put it down knows which card it is.
+    o.card_known = Known::Only([0].into());
     let stolen = add(&mut state, 1, Battlefield, "Danitha Capashen, Paragon");
     state.objects.get_mut(&stolen).unwrap().controller = 0;
     for _ in 0..3 {
