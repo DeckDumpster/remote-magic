@@ -249,7 +249,8 @@ chosen is active, or if it is out, the next still in. While the hands are kept, 
 `rename`, an `out`, and putting back a `rename` or an `out` are taken; anything else is refused
 `keep_first`, and `keep` or `mulligan` from a seat that is out `out_of_game`. Putting back the `out`
 that began the game brings the player back and leaves the game begun. Neither `keep` nor
-`mulligan` can be put back. Once the game has begun both are refused `game_begun`.
+`mulligan` can be put back: asking to, also while the hands are kept, is refused as for any line in
+`stays`. Once the game has begun both are refused `game_begun`.
 
 Response (`200 OK`):
 ```json
