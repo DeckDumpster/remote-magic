@@ -1,5 +1,6 @@
 // What pointing shows: the full card with everything on it, and what each icon means.
 import { face, pile, read, story, who } from "../card.js";
+import { topOf } from "../hud.js";
 import { drawn } from "../lists.js";
 import { paint } from "../paint.js";
 import { ui } from "../table.js";
@@ -24,9 +25,11 @@ function what(target) {
   if (stack) {
     const [zone, seat] = stack.dataset.pile.split(":"), cards = pile(view, zone, Number(seat));
     if (zone === "library" || !cards.length) return null;
-    const names = cards.toReversed().slice(0, 10).map((c) => li("", !c || c.down ? "a face-down card" : c.name));
-    const lines = cards.length > 1 ? li("h", `${cards.length} cards, newest first`) + names.join("") : "";
-    return { key: stack.dataset.pile, el: stack, card: face(cards.at(-1)), lines };
+    const names = cards.toReversed().filter((c) => !c?.emblem).slice(0, 10).map((c) => li("", !c || c.down ? "a face-down card" : c.name));
+    const emblems = cards.filter((c) => c?.emblem).map((c) => li("h", `Emblem: ${[c.name, ...c.abilities].join(". ")}`));
+    const lines = emblems.join("") + (names.length > 1 ? li("h", `${names.length} cards, newest first`) + names.join("") : "");
+    const top = topOf(cards);
+    return { key: stack.dataset.pile, el: stack, card: top?.emblem ? "" : face(top), lines };
   }
   if (portrait) {
     const seat = Number(portrait.dataset.face), p = view.players[seat], commanders = view.facts.commanders?.value ?? {};
@@ -34,7 +37,7 @@ function what(target) {
     const hits = Object.entries(p.facts?.commander_damage?.value ?? {}).map(([id, n]) => li("r", `${n} of 21${commanders[id] ? ` from ${commanders[id].name}` : " commander damage"}`));
     const taxes = Object.entries(p.facts?.commander_tax?.value ?? {});
     const tax = taxes.length > 1 ? taxes.map(([id, n]) => li("", `Commander tax ${n}${commanders[id] ? `: ${commanders[id].name}` : ""}`)) : [li("", `Commander tax ${taxes[0]?.[1] ?? 0}`)];
-    const lines = li("h", `${who(view, seat)}: ${p.life} life`) + hits.join("") + (p.counters?.poison ? li("r", `${p.counters.poison} of 10 poison`) : "") + tax.join("");
+    const lines = li("h", `${who(view, seat)}: ${p.life} life`) + hits.join("") + Object.entries(p.counters ?? {}).map(([name, n]) => li("r", name === "poison" ? `${n} of 10 poison` : `${n} ${name}`)).join("") + tax.join("");
     return { key: `face ${seat}`, el: portrait, card: found ? face(read(view, found[0])) : "", lines };
   }
   return null;

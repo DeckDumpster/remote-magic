@@ -617,6 +617,17 @@ impl Dice {
 fn full_game(seats: Seat) -> State {
     let mut state = game(seats);
     for seat in 0..seats {
+        let listed = serde_json::json!([{
+            "id": "clue",
+            "looks": { "name": "Clue", "types": ["Artifact"] },
+            "pictures": { "art": "clue", "image": "clue" },
+        }]);
+        let fact = record::Fact {
+            value: listed,
+            known: Known::Only([seat].into()),
+        };
+        let player = state.players.get_mut(&seat).unwrap();
+        player.facts.insert(table::TOKENS.into(), fact);
         for n in 0..12 {
             let kind = if n % 3 == 0 { "Land" } else { "Creature" };
             add(&mut state, seat, Library, &format!("card {seat}.{n}"), kind);
@@ -942,15 +953,28 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
         8..=9 => {
             let target_seat = dice.under(seats as usize) as Seat;
             let action = match dice.under(3) {
-                0 => Make::Token {
-                    seat: target_seat,
-                    looks: Looks {
-                        name: ["Goblin", "Treasure"][dice.under(2)].into(),
-                        types: vec!["Creature".into()],
-                        ..Looks::default()
-                    },
-                    count: 1 + dice.under(2) as u32,
-                },
+                0 => {
+                    let name = ["Goblin", "Clue"][dice.under(2)];
+                    let count = 1 + dice.under(2) as u32;
+                    // The Clue is the one every deck here lists.
+                    if name == "Clue" {
+                        Make::DeckToken {
+                            seat: target_seat,
+                            token: "clue".into(),
+                            count,
+                        }
+                    } else {
+                        Make::Token {
+                            seat: target_seat,
+                            looks: Looks {
+                                name: name.into(),
+                                types: vec!["Creature".into()],
+                                ..Looks::default()
+                            },
+                            count,
+                        }
+                    }
+                }
                 1 => {
                     let open: Vec<_> = state
                         .objects
@@ -1901,7 +1925,11 @@ fn pictured(table: &Table) {
                     let makes = format!(r#"["{}"]"#, card.name);
                     assert_eq!(told, [art, makes].into(), "seat {seat}: {o:?}");
                 }
-                _ => assert!(told.is_empty(), "seat {seat}: {o:?}"),
+                // Of what is no card, only the deck's token and its copies have a picture.
+                _ => assert!(
+                    told.iter().all(|t| t == r#"{"art":"clue","image":"clue"}"#),
+                    "seat {seat}: {o:?}"
+                ),
             }
         }
     }

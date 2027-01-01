@@ -6,10 +6,10 @@ use record::{
     Card, Fact, Known, Looks, Object, ObjectId, Player, Seat, State, Target, What, ZoneKind,
 };
 use table::board::{self, FACE_DOWN, POSITION};
-use table::cards::{self, BACK_FACE, DOES_NOT_UNTAP, FRESH, OTHER_FACE};
+use table::cards::{self, BACK_FACE, DOES_NOT_UNTAP, FRESH, OTHER_FACE, PICTURES};
 use table::{
     Action, CardChange, Chance, Change, Combat, Make, Move, Place, PlayerChange, Point, Refusal,
-    Source, Table, To,
+    Source, TOKENS, Table, To,
 };
 
 use ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library, Stack};
@@ -922,7 +922,40 @@ fn combat_attack_block_untap_and_end_combat() {
 fn tokens_emblems_and_fresh_arrivals() {
     let mut start = game(2);
     let bear = add(&mut start, 0, Hand, "Bear", "Creature");
+    let listed = serde_json::json!([{
+        "id": "angel",
+        "looks": { "name": "Angel", "types": ["Creature"], "power": "4", "toughness": "4" },
+        "pictures": { "art": "a", "image": "i" },
+    }]);
+    let facts = &mut start.players.get_mut(&0).unwrap().facts;
+    let value = Fact {
+        value: listed,
+        known: only(&[0]),
+    };
+    facts.insert(TOKENS.into(), value);
     let mut table = Table::new(start, 1).unwrap();
+
+    // A token of the seat's own deck arrives with what its list says; no other seat has that list.
+    let angel = |seat| {
+        Action::Make(Make::DeckToken {
+            seat,
+            token: "angel".into(),
+            count: 1,
+        })
+    };
+    assert_eq!(table.act(1, angel(1)), Err(Refusal::NoSuchToken));
+    let angel_line = act(&mut table, 0, angel(0));
+    let made = &table.state().objects[&find(&table, "Angel")];
+    assert_eq!(made.kind, "token");
+    assert_eq!(made.looks.power.as_deref(), Some("4"));
+    assert_eq!(made.facts[PICTURES].value["image"], "i");
+    assert_eq!(made.facts[PICTURES].known, Known::All);
+    assert!(
+        !table.state().seen_by(1).players[&0]
+            .facts
+            .contains_key(TOKENS)
+    );
+    undo(&mut table, 0, angel_line, None);
 
     // Arriving on the battlefield marks fresh until controller's next turn begins.
     act(&mut table, 0, move_cards(&[bear], 0, Battlefield));
@@ -947,7 +980,7 @@ fn tokens_emblems_and_fresh_arrivals() {
             .state()
             .objects
             .values()
-            .filter(|o| o.kind == "token" && o.facts.contains_key(FRESH))
+            .filter(|o| o.looks.name == "Treasure" && o.facts.contains_key(FRESH))
             .count(),
         3
     );
@@ -1092,6 +1125,22 @@ fn commander_damage_and_tax_persist_across_death_and_recast_for_partners() {
     assert_eq!(table.commander_damage(1, c1_new), 9);
     assert_eq!(table.commander_damage(1, c2_bf), 3);
     assert_eq!(table.state().players[&1].life, 28);
+
+    // By the id the game names it by, which its card no longer has.
+    assert!(!table.state().objects.contains_key(&c1));
+    let named = act(
+        &mut table,
+        1,
+        Action::Player(PlayerChange::CommanderDamage {
+            seat: 1,
+            commander: c1,
+            delta: 1,
+        }),
+    );
+    assert_eq!(table.commander_damage(1, c1_new), 10);
+    let told = table.text_for(1, named).unwrap();
+    assert!(told.contains("from Thrasios:"), "{told}");
+    undo(&mut table, 1, named, None);
 
     // Undoing the first commander damage gives back BOTH commander damage and life!
     undo(&mut table, 1, dmg1, None);

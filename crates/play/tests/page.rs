@@ -21,7 +21,7 @@ use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
 use play::{BROWSER_COOKIE, Config, Server, StartedTable, parse_listen_addr};
 use record::ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library};
-use record::{Known, Link, ObjectId, Seat, State, Target};
+use record::{Fact, Known, Link, ObjectId, Seat, State, Target};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use support::{add, attach, dealt, fact, players};
@@ -3309,4 +3309,282 @@ async fn showing_opens_live_for_recipients_alone_and_lets_them_search_a_shown_li
         "!!document.querySelector('#me .tile.tapped[aria-label=\"Mountain\"]')",
     )
     .await;
+}
+
+// ---- counters, markers, tokens, life and dice ----
+
+async fn right_click(page: &Page, css: &str) {
+    until(page, &there(css)).await;
+    let at = centre(page, css).await;
+    for kind in [
+        DispatchMouseEventType::MousePressed,
+        DispatchMouseEventType::MouseReleased,
+    ] {
+        let mouse = DispatchMouseEventParams::builder()
+            .r#type(kind)
+            .x(at.x)
+            .y(at.y)
+            .button(MouseButton::Right)
+            .click_count(1);
+        page.execute(mouse.build().unwrap()).await.unwrap();
+    }
+}
+
+/// Clicks in the open menu or dialog, and waits for the server's answer.
+async fn does(page: &Page, css: &str) {
+    tap_on(page, css).await;
+    settled(page).await;
+}
+
+async fn says(page: &Page, css: &str, words: &str) {
+    let text = shown(css);
+    until(page, &format!("{text}.includes({})", json!(words))).await;
+}
+
+const LANNERY: &str = "Captain Lannery Storm";
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_card_menu_stays_open_for_counters_and_effects_until_end_of_turn_go() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let (mine, theirs) = pair(&live, &browser, dealt(2, false), 1).await;
+    let (own, other) = (card(LANNERY), on(0, LANNERY));
+
+    right_click(&mine, &own).await;
+    let step = |what: &str| format!("#pop [data-do=\"{what}\"][data-v=\"1\"]");
+    let counter = |name: &str| format!("{}[data-name=\"{name}\"]", step("counter"));
+    for name in ["+1/+1", "+1/+1", "loyalty"] {
+        does(&mine, &counter(name)).await;
+    }
+    type_into(&mine, "#pop #counter", "quest").await;
+    does(&mine, "#pop [data-do=\"named\"]").await;
+    does(&mine, &counter("quest")).await;
+    for what in ["power", "toughness", "damage"] {
+        does(&mine, &step(what)).await;
+    }
+    does(&mine, "#pop [data-v=\"Trample\"]").await;
+    does(&mine, "#pop #last").await;
+    does(&mine, "#pop [data-v=\"Vigilance\"]").await;
+    assert_eq!(
+        eval(&mine, "document.querySelector('#pop').hidden").await,
+        json!(false)
+    );
+
+    let has = |tip: &str| there(&format!("{other} [data-tip=\"{tip}\"]"));
+    for tip in [
+        "2 +1/+1 counters",
+        "1 loyalty counter",
+        "2 quest counters",
+        "Trample",
+        "Vigilance",
+    ] {
+        until(&theirs, &has(tip)).await;
+    }
+    // Printed 2/2, two +1/+1 counters, +1/+1 for the turn and one damage.
+    says(&theirs, &format!("{other} .pt"), "5/4").await;
+
+    // A note, and power and toughness set by hand, then the latter cleared.
+    type_into(&mine, "#pop #note", "goaded").await;
+    type_into(&mine, "#pop #pt", "7/7").await;
+    does(&mine, "#pop [data-do=\"write\"]").await;
+    says(&theirs, &format!("{other} .note"), "goaded").await;
+    says(&theirs, &format!("{other} .pt"), "10/9").await;
+    press(&mine, "Escape").await;
+
+    // More, in the short menu, opens it too. The mouse first leaves the hand, which is open under
+    // where the menu was.
+    let away = Point { x: 2.0, y: 2.0 };
+    mouse(&mine, DispatchMouseEventType::MouseMoved, away, false, 0).await;
+    until(&mine, HAND_STILL).await;
+    tap_on(&mine, &own).await;
+    does(&mine, "#bar [data-do=\"more\"]").await;
+    until(&mine, &there("#pop [data-do=\"write\"]")).await;
+    press(&mine, "Escape").await;
+
+    press(&mine, "n").await;
+    until(&theirs, &gone(&format!("{other} [data-tip=\"Trample\"]"))).await;
+    for tip in [
+        "2 +1/+1 counters",
+        "1 loyalty counter",
+        "2 quest counters",
+        "Vigilance",
+    ] {
+        until(&theirs, &has(tip)).await;
+    }
+    // The set 7/7 and the counters stay; the turn's +1/+1 and the damage are gone.
+    says(&theirs, &format!("{other} .pt"), "9/9").await;
+    assert_eq!(count(&theirs, &format!("{other} .pt s")).await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_life_menu_changes_life_counters_commander_damage_and_who_is_in() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let (mine, theirs) = pair(&live, &browser, dealt(2, false), 1).await;
+    let face = ".seat[data-seat=\"1\"] .face";
+    let life = ".seat[data-seat=\"1\"] .lifeN";
+    let by = ".seat[data-seat=\"1\"] .cmdr";
+
+    tap_on(&mine, face).await;
+    does(&mine, "#pop [data-do=\"life\"][data-v=\"-5\"]").await;
+    let up = |name: &str| format!("#pop [data-do=\"counter\"][data-name=\"{name}\"][data-v=\"1\"]");
+    for name in ["energy", "energy", "poison"] {
+        does(&mine, &up(name)).await;
+    }
+    type_into(&mine, "#pop #counter", "experience").await;
+    does(&mine, "#pop [data-do=\"named\"]").await;
+    does(&mine, "#pop [data-do=\"damage\"][data-v=\"5\"]").await;
+    type_into(&mine, "#pop #by", "-2").await;
+    does(&mine, "#pop [data-do=\"by\"]").await;
+    // From 26: 5, 5 from a commander, and 2.
+    says(&theirs, life, "14").await;
+    for words in ["energy 2", "experience 1", "☠ 1", "5"] {
+        says(&theirs, by, words).await;
+    }
+
+    let board = ".seat[data-seat=\"1\"] .tile";
+    let cards = count(&theirs, board).await;
+    does(&mine, "#pop [data-do=\"out\"]").await;
+    until(&theirs, &there(".seat.out[data-seat=\"1\"]")).await;
+    until(&theirs, &gone(board)).await;
+    tap_on(&mine, face).await;
+    does(&mine, "#pop [data-do=\"back\"]").await;
+    until(&theirs, &gone(".seat.out")).await;
+    until(
+        &theirs,
+        &format!("document.querySelectorAll(`{board}`).length === {cards}"),
+    )
+    .await;
+
+    // The − beside a portrait.
+    does(&mine, "[data-quick=\"1:-1\"]").await;
+    says(&theirs, life, "13").await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn tokens_of_the_deck_and_by_name_and_emblems_show_in_both_browsers() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = dealt(2, false);
+    let listed = json!([{
+        "id": "angel",
+        "looks": { "name": "Angel", "types": ["Creature"], "power": "4", "toughness": "4", "abilities": ["Flying"] },
+        "pictures": { "art": "/pictures/angel.jpg", "image": "/pictures/full/angel.jpg" },
+    }]);
+    let list = Fact {
+        value: listed,
+        known: Known::Only([0].into()),
+    };
+    let facts = &mut state.players.get_mut(&0).unwrap().facts;
+    facts.insert("tokens".into(), list);
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+
+    tap_on(&mine, "#make").await;
+    tap_on(&mine, "#many [data-n=\"3\"]").await;
+    does(&mine, "#tokens [data-token=\"angel\"]").await;
+    let angel = on(0, "Angel");
+    says(&theirs, &format!("{angel} .qty"), "×3").await;
+    says(&theirs, &format!("{angel} .pt"), "4/4").await;
+    until(&theirs, &there(&format!("{angel} [data-tip=\"Flying\"]"))).await;
+    let art =
+        format!("document.querySelector(`{angel} .art`).style.backgroundImage.includes('angel')");
+    until(&theirs, &art).await;
+
+    press(&mine, "k").await;
+    type_into(&mine, "#tokens #other", "Zombie").await;
+    does(&mine, "#tokens [data-other]").await;
+    until(&theirs, &there(&on(0, "Zombie"))).await;
+
+    let command = "[data-pile=\"command:0\"]";
+    let picture = format!("document.querySelector(`{command} .img`).style.backgroundImage");
+    let commander = eval(&theirs, &picture).await;
+    press(&mine, "k").await;
+    type_into(&mine, "#tokens #emblem", "Elspeth").await;
+    type_into(&mine, "#tokens #text", "Creatures get +2/+2").await;
+    does(&mine, "#tokens [data-emblem]").await;
+    says(&theirs, &format!("{command} b"), "2").await;
+    assert_eq!(eval(&theirs, &picture).await, commander);
+    theirs.bring_to_front().await.unwrap();
+    let read = close_up(&theirs, command, "Emblem").await;
+    assert!(read.contains("Elspeth. Creatures get +2/+2"), "{read}");
+
+    // The deck's list is its own player's alone.
+    press(&theirs, "k").await;
+    until(&theirs, &there("#tokens [data-other]")).await;
+    assert_eq!(count(&theirs, "#tokens [data-token]").await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_die_a_coin_and_a_random_card_are_seen_by_all_until_the_next_turn() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = dealt(2, false);
+    rebase_ids(&mut state, 100_000);
+    // The hand's cards get names of their own, as a deck across the table may hold the same ones.
+    let mut hidden = Vec::new();
+    for (id, o) in &mut state.objects {
+        if o.zone == Hand && o.owner == 0 {
+            let name = format!("Unheard of {}", hidden.len());
+            o.looks.name = name.clone();
+            o.card = Some(record::Card {
+                id: name.clone(),
+                name: name.clone(),
+            });
+            let pictures = json!({ "art": name, "image": name });
+            o.facts.insert("pictures".into(), fact(pictures));
+            hidden.push((*id, name));
+        }
+    }
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+
+    tap_on(&mine, "#chance").await;
+    does(&mine, "#pop [data-do=\"die\"]").await;
+    says(&mine, "#result", "You rolled").await;
+    says(&theirs, "#result", "on a 20-sided die").await;
+    tap_on(&mine, "#chance").await;
+    does(&mine, "#pop [data-do=\"coin\"]").await;
+    says(&theirs, "#result", "flipped a coin").await;
+    tap_on(&mine, "#chance").await;
+    does(
+        &mine,
+        "#pop [data-do=\"random\"][data-seat=\"0\"][data-zone=\"hand\"]",
+    )
+    .await;
+    says(&mine, "#result", "at random from your hand").await;
+    says(&theirs, "#result", "at random from their hand: a card").await;
+    let heard = eval(&theirs, "window.__heard + document.body.innerHTML").await;
+    let heard = heard.as_str().unwrap();
+    for (id, name) in &hidden {
+        assert!(!heard.contains(name.as_str()), "{name}");
+        assert!(!heard.contains(&id.to_string()), "{id}");
+    }
+
+    press(&mine, "n").await;
+    for page in [&mine, &theirs] {
+        until(page, "document.querySelector('#result').hidden").await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn at_four_seats_a_card_is_given_to_a_chosen_player_and_taken_back() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let (mine, theirs) = pair(&live, &browser, dealt(4, false), 2).await;
+
+    right_click(&mine, &card("Sol Ring")).await;
+    tap_on(&mine, "#pop [data-do=\"give\"]").await;
+    choose(&mine, "Sauron").await;
+    settled(&mine).await;
+    until(&theirs, &there(&on(2, "Sol Ring"))).await;
+
+    right_click(&mine, &on(2, "Sol Ring")).await;
+    until(&mine, &there("#pop [data-do=\"take\"]")).await;
+    assert_eq!(count(&mine, "#pop [data-do=\"give\"]").await, 0);
+    does(&mine, "#pop [data-do=\"take\"]").await;
+    until(&theirs, &there(&on(0, "Sol Ring"))).await;
 }

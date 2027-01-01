@@ -404,7 +404,6 @@ impl Room {
                 let new_seq = table.lines().last().map_or(0, |l| l.seq);
                 if !added.is_empty() {
                     let event_seq = added[0].seq;
-                    let undoes = table.undoes(event_seq);
                     let mut encoded_per_seat: HashMap<Seat, String> = HashMap::new();
                     for (&s, before) in &before_views {
                         let after = table.state().seen_by(s);
@@ -416,12 +415,7 @@ impl Room {
                         let update = ServerMsg::Update {
                             seq: new_seq,
                             delta,
-                            log: LogEntry {
-                                seq: event_seq,
-                                text,
-                                by: table.by(event_seq),
-                                undoes,
-                            },
+                            log: Box::new(log_entry(table, event_seq, text)),
                             moves,
                             pointed,
                             shown,
@@ -701,6 +695,26 @@ impl Room {
     }
 }
 
+/// Line `seq` as the page's log holds it, in the words `text` for one seat.
+fn log_entry(table: &Table, seq: Seq, text: String) -> LogEntry {
+    let at = usize::try_from(seq).unwrap_or(usize::MAX);
+    let event = match table.lines().get(at).map(|line| &line.what) {
+        Some(What::Event(event)) => Some(event),
+        _ => None,
+    };
+    let next = table.lines().get(at.saturating_add(1));
+    let name = event.map_or_else(String::new, |e| e.name.clone());
+    LogEntry {
+        seq,
+        text,
+        by: table.by(seq),
+        undoes: table.undoes(seq),
+        player: event.filter(|e| e.name == "out").and_then(|e| e.player()),
+        event: name,
+        turned: next.is_some_and(|line| matches!(line.what, What::State(_))),
+    }
+}
+
 fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
     let seq = table.lines().last().map_or(0, |l| l.seq);
     let mut log = Vec::new();
@@ -708,12 +722,7 @@ fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
         if matches!(line.what, What::Event(_))
             && let Some(text) = table.text_for(seat, line.seq)
         {
-            log.push(LogEntry {
-                seq: line.seq,
-                text,
-                by: table.by(line.seq),
-                undoes: table.undoes(line.seq),
-            });
+            log.push(log_entry(table, line.seq, text));
         }
     }
     ServerMsg::Snapshot {
@@ -818,6 +827,8 @@ fn prepare_action(
             }
         }
         Action::Player(pc) => match pc {
+            PlayerChange::CommanderDamage { commander, .. }
+                if table::player::is_named(table.state(), *commander) => {}
             PlayerChange::CommanderDamage { commander, .. }
             | PlayerChange::CommanderTax { commander, .. } => {
                 // Player changes never clash between seats, but still remap own-seat id changes.

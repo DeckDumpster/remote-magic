@@ -4,7 +4,10 @@ import { ICON, KEYWORDS, meaning } from "./icons.js";
 import { esc, picture, PLAYER, symbol, tip } from "./text.js";
 
 const FRAME = { W: ["#f7f0d8", "#cbbd8f", "white"], U: ["#5ba6dd", "#1f5f96", "blue"], B: ["#6d6472", "#2b2630", "black"], R: ["#e0745a", "#96321f", "red"], G: ["#5cab77", "#22623d", "green"] };
-const COUNTERS = { "+1/+1": ["#5fd38d", "▲"], "−1/−1": ["#c77b6d", "▼"], charge: ["#f0c565", "⚡"], shield: ["#8fc7ff", "◆"], stun: ["#c7a2ff", "✷"] };
+export const COUNTERS = { "+1/+1": ["#5fd38d", "▲"], "−1/−1": ["#c77b6d", "▼"], charge: ["#f0c565", "⚡"], shield: ["#8fc7ff", "◆"], stun: ["#c7a2ff", "✷"], loyalty: ["#e8dcc0", "⬟"] };
+
+// A counter of any other name is drawn plain.
+const drawnAs = (name) => (Object.hasOwn(COUNTERS, name) ? COUNTERS[name] : ["#ddd", "✷"]);
 
 const frame = (c) => {
   const colors = (c.down ? [] : c.land ? c.makes : c.colors).filter((m) => FRAME[m]);
@@ -51,7 +54,7 @@ export function tile(ids, c, { x, y, w, z, cls = "", lean, portraits, names, sel
   const deep = [10, 5].filter((_, i) => ids.length > 2 - i).map((by) => `<div class="deep" style="translate:calc(${by}px*var(--k)) calc(-${by}px*var(--k))"></div>`).join("");
   return `<div class="${classes}" data-ids="${ids.join(",")}" role="img" aria-label="${esc(c.name)}" style="${style}">
     ${deep}<div class="in"><h6>${esc(c.name)}</h6><div class="art" style="${picture(c.art)}"></div></div>
-    ${rail(c)}${coins.length ? `<div class="coins">${coins.map(([name, n]) => `<span class="coin" ${tip(`${n} ${name} counter${n === 1 ? "" : "s"}`, meaning(name))} style="--c:${COUNTERS[name]?.[0] ?? "#ddd"}">${COUNTERS[name]?.[1] ?? "✷"}${n}</span>`).join("")}</div>` : ""}
+    ${rail(c)}${coins.length ? `<div class="coins">${coins.map(([name, n]) => `<span class="coin" ${tip(`${n} ${name} counter${n === 1 ? "" : "s"}`, meaning(name))} style="--c:${drawnAs(name)[0]}">${drawnAs(name)[1]}${n}</span>`).join("")}</div>` : ""}
     ${makes && !c.creature ? `<div class="mana">${makes}</div>` : ""}${c.tapped ? `<div class="tapmark" ${tip("Tapped")} style="${picture(symbol("T"))}"></div>` : ""}
     ${c.note ? `<div class="note">${esc(c.note)}</div>` : ""}${pt ? `<div class="pt ${pt.way > 0 ? "up" : pt.way < 0 ? "dn" : ""}" ${ptTip(c, pt)}>${esc(pt.text[0])}<u>/</u>${hurt}</div>` : ""}
     ${c.owner !== c.controller ? `<div class="from" ${tip(`${names[c.owner]} own${c.owner === names.you ? "" : "s"} this`, "It goes to its owner when it leaves")} style="--p:${PLAYER[c.owner]};${picture(portraits[c.owner])}"></div>` : ""}${ids.length > 1 ? `<div class="qty" ${tip(`${ids.length} together`, "Click to spread them out. Shift-click to tap one")}>${picked && picked < ids.length ? `${picked} of ${ids.length}` : `×${ids.length}`}</div>` : ""}</div>`;

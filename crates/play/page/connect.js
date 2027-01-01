@@ -38,7 +38,18 @@ function show(news) {
   if (view) on.show(view, news);
 }
 
-const entry = (line) => line.undoes === undefined && log.push(line.seq);
+// The latest thing left to chance, until the next one or the next turn.
+export let result = null;
+const CHANCE = ["die_roll", "coin_flip", "random_card"];
+// The line that last took each player out.
+export const outs = new Map();
+
+const entry = (line) => {
+  if (line.undoes === undefined) log.push(line.seq);
+  if (line.event === "out") outs.set(line.player, line.seq);
+  if (CHANCE.includes(line.event)) result = line;
+  else if (line.turned || (result && line.undoes === result.seq)) result = null;
+};
 
 function send(message, wait) {
   const id = ++asked;
@@ -74,6 +85,8 @@ export function connect(join, page) {
     else if (message.type === "snapshot") {
       [base, seq] = [message.view, message.seq];
       log.length = 0;
+      outs.clear();
+      result = null;
       message.log.forEach(entry);
       show({ reset: true });
     } else if (message.type === "update") {

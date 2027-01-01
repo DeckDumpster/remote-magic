@@ -108,6 +108,15 @@ pub struct LogEntry {
     pub by: Option<Seat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undoes: Option<Seq>,
+    /// What kind of line it is, as the record names it.
+    #[serde(default)]
+    pub event: String,
+    /// The player an `out` line took out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<Seat>,
+    /// Whether a new turn began with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turned: bool,
 }
 
 /// The diff between two [`record::View`] snapshots for one seat.
@@ -242,7 +251,7 @@ pub enum ServerMsg {
     Update {
         seq: Seq,
         delta: ViewDelta,
-        log: LogEntry,
+        log: Box<LogEntry>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         moves: Vec<CardMove>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,7 +341,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
                 struct Body {
                     seq: Seq,
                     delta: ViewDelta,
-                    log: LogEntry,
+                    log: Box<LogEntry>,
                     #[serde(default)]
                     moves: Vec<CardMove>,
                     #[serde(default)]
@@ -449,5 +458,6 @@ pub fn refusal_code(r: Refusal) -> &'static str {
         Refusal::TooFewSides => "too_few_sides",
         Refusal::EmptyZone => "empty_zone",
         Refusal::LaterTurn => "later_turn",
+        Refusal::NoSuchToken => "no_such_token",
     }
 }
