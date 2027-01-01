@@ -801,10 +801,19 @@ fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
     let seq = table.lines().last().map_or(0, |l| l.seq);
     let marks = table.marks();
     let mut log = Vec::new();
+    // The ids that have changed, where the seat may know both: what a page open all along has heard.
+    let mut renamed = HashMap::new();
     for line in table.lines() {
         if matches!(line.what, What::Event(_))
             && let Some(text) = table.text_for(seat, line.seq)
         {
+            for moved in table.moves_for(seat, line.seq) {
+                if let (Some(from), Some(to)) = (moved.from_id, moved.to_id)
+                    && from != to
+                {
+                    renamed.insert(from, to);
+                }
+            }
             let mark = marks.of(seat, line.seq);
             log.push(LogEntry {
                 seq: line.seq,
@@ -815,6 +824,11 @@ fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
                 turn: mark.turn,
                 cards: mark.cards,
             });
+        }
+    }
+    for id in log.iter_mut().flat_map(|l| &mut l.cards) {
+        while let Some(&next) = renamed.get(id) {
+            *id = next;
         }
     }
     ServerMsg::Snapshot {

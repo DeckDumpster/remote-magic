@@ -148,6 +148,3 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 
 /* a player who has lost connection */
 .facewrap{position:relative}.away{position:absolute;right:-6px;top:-4px;z-index:2;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:#8a2a1d;border:1px solid #ffb3a5}.away svg{width:15px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linecap:round}
-
-/* once the game has ended, nothing offers to change it */
-body.ended :is(#bar,#pop,#windows,#turn,.stand:not(.logs),[data-back],#stack .row){display:none}

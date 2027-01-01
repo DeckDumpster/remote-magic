@@ -3484,6 +3484,30 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
     proxy.set(Wire::Carries);
     until(&mine, CAUGHT_UP).await;
 
+    // An action cut off on its way is neither kept on the screen nor sent again.
+    proxy.set(Wire::Silent);
+    let tapped = format!("{ring}.tapped");
+    click_with(&mine, centre(&mine, &ring).await, SHIFT).await;
+    until(&mine, &there(&tapped)).await;
+    proxy.set(Wire::Cut);
+    until(&mine, LOST).await;
+    until(&mine, &gone(&tapped)).await;
+    proxy.set(Wire::Carries);
+    until(&mine, CAUGHT_UP).await;
+    // Something sent again would arrive ahead of this.
+    let lotho = card("Lotho, Corrupt Shirriff");
+    click_with(&mine, centre(&mine, &lotho).await, SHIFT).await;
+    until(
+        &theirs,
+        &there(".tile.tapped[aria-label=\"Lotho, Corrupt Shirriff\"]"),
+    )
+    .await;
+    assert_eq!(
+        count(&theirs, ".tile.tapped[aria-label=\"Sol Ring\"]").await,
+        0
+    );
+    assert_eq!(count(&mine, &tapped).await, 0);
+
     // The server restarts, and the page finds the new one.
     proxy.set(Wire::Cut);
     until(&mine, LOST).await;
@@ -3615,7 +3639,9 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
 async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
     let live = serve().await;
     let browser = live.browser().await;
-    let table = live.table(creatures(2));
+    let mut state = creatures(2);
+    add(&mut state, 0, Graveyard, "Big Score");
+    let table = live.table(state);
     let proxy = Proxy::before(live.addr).await;
     let mine = seated(&browser, &live.url(&table, 0)).await;
     let theirs = seated(&browser, &live.url(&table, 1)).await;
@@ -3646,5 +3672,13 @@ async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
         assert_eq!(count(page, ".seat[data-seat=\"0\"] .tile").await, 1);
         let offered = "[...document.querySelectorAll('#turn, [data-end], [data-leave]')].some((b) => b.checkVisibility())";
         assert_eq!(eval(page, offered).await, json!(false));
+        // A pile can still be looked through, and a card picked, with nothing to do to them.
+        page.bring_to_front().await.unwrap();
+        tap_on(page, "[data-pile='graveyard:0'] .img").await;
+        until(page, &there("#dlg .card")).await;
+        assert_eq!(count(page, "#dlg .where button").await, 0);
+        tap_on(page, "#dlg [data-finish]").await;
+        tap_on(page, ".seat[data-seat=\"0\"] .tile").await;
+        assert_eq!(count(page, "#bar button").await, 0);
     }
 }

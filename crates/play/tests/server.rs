@@ -2238,6 +2238,33 @@ async fn two_passing_an_absent_players_turn_pass_it_once() {
     assert_eq!(c1.view.as_ref().unwrap().moment.active, Some(0));
 }
 
+#[tokio::test]
+async fn a_snapshot_names_a_logged_card_by_the_id_it_has_now() {
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        ..Config::default()
+    })
+    .await;
+    let mut state = make_game(2);
+    let bear = add_card(&mut state, 0, Battlefield, "Bear");
+    let table = live.server.create_started(state).unwrap();
+    let url = live.ws_url(&table.join_id, &table.seats[0].1);
+    let mut c0 = Client::connect(&url).await;
+    c0.recv().await;
+    c0.act_ok(tap(&[bear], true)).await;
+    c0.act_ok(move_cards(&[bear], 0, Graveyard, Place::Top))
+        .await;
+    let now = *c0.view.as_ref().unwrap().objects.keys().max().unwrap();
+    assert_ne!(now, bear);
+
+    let mut again = Client::connect(&url).await;
+    let ServerMsg::Snapshot { log, .. } = again.recv().await else {
+        panic!("no snapshot");
+    };
+    assert_eq!(log[0].cards, [now]);
+}
+
 const COMMANDER: &str = include_str!("../../deck/tests/lists/commander.txt");
 const GOBLINS: &str = include_str!("../../deck/tests/lists/goblins.txt");
 const SOLDIERS: &str = include_str!("../../deck/tests/lists/soldiers.txt");

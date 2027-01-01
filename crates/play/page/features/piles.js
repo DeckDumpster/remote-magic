@@ -26,8 +26,9 @@ const revealedBy = (view, seat) =>
 
 const labelOf = (c) => (c.down ? c.known || "Face down" : c.name);
 const matches = (c, q) => !q || labelOf(c).toLowerCase().includes(q) || c.knownTypes.join(" ").toLowerCase().includes(q);
+// Once the game is over a card is only looked at.
 const cardTile = (c, controls = "") =>
-  `<div class="it"><div class="card" role="img" aria-label="${esc(labelOf(c))}">${knownFace(c)}</div>${controls ? `<div class="where">${controls}</div>` : ""}</div>`;
+  `<div class="it"><div class="card" role="img" aria-label="${esc(labelOf(c))}">${knownFace(c)}</div>${controls && !ui.over ? `<div class="where">${controls}</div>` : ""}</div>`;
 
 // Cached undo_info answers for cards shown in pile browsers.
 const undoCache = new Map();
@@ -268,6 +269,7 @@ function renderWindows() {
     }
     paint(el.querySelector("h3"), esc(winTitle(win)));
     paint(el.querySelector(".grid"), winGrid(win));
+    if (ui.over) el.querySelector("[data-shuf]")?.closest("label").remove();
   }
 }
 
@@ -402,7 +404,7 @@ drawn.push(() => {
   if (!view) return;
   // Keep your own reveal open across updates and reloads, and close when stopped.
   const own = revealedBy(view, view.you);
-  if (own.length) renderOwnReveal(own);
+  if (own.length && !ui.over) renderOwnReveal(own);
   else if (mode?.kind === "until") closeDlg();
   if (mode?.kind === "browse") paintBrowse();
 

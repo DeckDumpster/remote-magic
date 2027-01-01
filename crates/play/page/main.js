@@ -23,9 +23,10 @@ const away = (seats) => {
   ui.away = new Set(seats);
   redraw();
 };
-// Nothing more can be done, so nothing offers it.
+// Nothing more can be done, so nothing drawn from here on offers it.
 const ended = () => {
-  document.body.classList.add("ended");
+  ui.over = true;
+  document.querySelector("#pop").hidden = true;
   document.querySelector("#dlg").close();
   redraw();
 };

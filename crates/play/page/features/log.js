@@ -4,6 +4,7 @@ import { log, now, undone } from "../connect.js";
 import { drawn } from "../lists.js";
 import { paint } from "../paint.js";
 import * as play from "../play.js";
+import { ui } from "../table.js";
 import { esc, PLAYER } from "../text.js";
 
 const side = document.querySelector("#side");
@@ -12,7 +13,7 @@ let pointed = null;
 
 const row = (l) => {
   const back = undone.has(l.seq), cls = `line ${back ? "undone" : ""} ${l.turn ? "turn" : ""}`;
-  const button = back || l.stays ? "" : `<button data-back="${l.seq}">Undo</button>`;
+  const button = back || l.stays || ui.over ? "" : `<button data-back="${l.seq}">Undo</button>`;
   return `<div class="${cls}" data-line="${l.seq}" style="--p:${PLAYER[l.by] ?? "var(--line)"}"><span>${esc(l.text)}</span>${button}</div>`;
 };
 

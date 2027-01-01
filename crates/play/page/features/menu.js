@@ -55,6 +55,8 @@ export function showRow(title, attr) {
 
 // Opens `#pop` at `[x, y]` with `html` and routes clicks inside it to `onClick`.
 export function openPop(html, [x, y], onClick) {
+  // Every small menu is a choice of something to do.
+  if (ui.over) return;
   pop.innerHTML = html;
   pop.hidden = false;
   // The close-up would cover what is being chosen from.
@@ -127,8 +129,8 @@ function drawBar() {
     bar.style.top = `${$("#me section").offsetTop - bar.offsetHeight / 2}px`;
     return;
   }
-  paint(bar, ids.length ? `<b>${esc(ids.length > 1 ? `${ids.length} selected` : play.card(ids[0]).name)}</b>${menu.map((m) => m.offer(ctx) || "").join("")}` : "");
-  if (!ids.length) return;
+  paint(bar, ids.length && !ui.over ? `<b>${esc(ids.length > 1 ? `${ids.length} selected` : play.card(ids[0]).name)}</b>${menu.map((m) => m.offer(ctx) || "").join("")}` : "");
+  if (!ids.length || ui.over) return;
   const w = bar.offsetWidth, h = bar.offsetHeight, mid = $("#me section").offsetTop;
   const el = elementOf(ids.includes(at.card) ? at.card : ids[0]);
   let x = innerWidth / 2 - w / 2, y = mid - h / 2;
@@ -183,7 +185,9 @@ function drawTable(view) {
   // Leaving is for your own seat, and the last one in ends the game instead.
   const seats = Object.entries(view.players), last = seats.every(([seat, p]) => p.out || Number(seat) === view.you);
   const go = last ? `<button class="stand depart" data-end>End the game</button>` : view.players[view.you].out ? "" : `<button class="stand depart" data-leave>Leave</button>`;
-  paint(turn, `<button id="turn" class="${yours || pass ? "" : "wait"}">${label}<small>turn ${view.moment.turn}</small></button>${stand}${go}<button class="stand logs" data-log>Log</button>${view.moment.turn === 1 ? `<button class="stand mulligan" data-mulligan ${tip("Mulligan", "Shuffles your hand back and deals you seven")}>Mulligan</button>` : ""}${warn}`);
+  const log = `<button class="stand logs" data-log>Log</button>`;
+  if (ui.over) return paint(turn, log);
+  paint(turn, `<button id="turn" class="${yours || pass ? "" : "wait"}">${label}<small>turn ${view.moment.turn}</small></button>${stand}${go}${log}${view.moment.turn === 1 ? `<button class="stand mulligan" data-mulligan ${tip("Mulligan", "Shuffles your hand back and deals you seven")}>Mulligan</button>` : ""}${warn}`);
 }
 
 // Asks once before doing `run`.

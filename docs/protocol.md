@@ -200,6 +200,8 @@ Begins the game from the lobby once at least two seats are filled and each has a
 - If the acting seat's own earlier actions after `last_seq` gave a card a new object id, and the
   seat may know both ids and no other seat changed that card, the server remaps the old id to the
   current id so quick actions from one player never clash with each other.
+- `next_turn` is refused as `clash` (`"the turn has already passed"`) if another seat passed the
+  turn after `last_seq`, so that two players passing it for one who is away pass it once.
 - Any card not visible to the seat now is refused as `no_such_card` (whether it changed, left, was
   forgotten in a pick, or never existed).
 - If another seat changed a card that this action changes or aims at (such as an attachment's host,
@@ -224,7 +226,33 @@ the game (and when one player remains, only that player may end it). Appends a f
 and an `end` event line, compresses the record to `{id:05}.game.gz` via a temporary file and
 rename, removes the running and seat files, and notifies every connected seat.
 
+#### `pong`
+```json
+{ "type": "pong" }
+```
+Answers a `ping`. It carries no `id` and gets no reply.
+
+### Lost connections
+
+The server sends each connection a `ping` every 5 seconds, and closes one it has heard nothing from
+for 15. A page that has heard nothing for 15 seconds takes its connection as lost, and opens another
+a second later, asking `GET /api/tables/{join_id}` first: `404` means the game has ended. What was
+sent and not answered is not sent again; the `snapshot` on return shows whether it counted.
+
 ### Server -> Client
+
+#### `ping`
+```json
+{ "type": "ping" }
+```
+Asks for a `pong`.
+
+#### `away`
+```json
+{ "type": "away", "seats": [1] }
+```
+The seats with no connection at all. Sent to a connection to a running game after its `snapshot`,
+and to every connection when the list changes.
 
 #### `lobby`
 Sent on connect before the game starts and broadcast whenever a player joins or a seat's deck
@@ -264,6 +292,16 @@ begins. Holds the seat's entire `record::View` and complete per-seat log so far.
 ```
 `by` is the seat that acted, which the text already names. `undoes` is included on undo log entries
 and omitted otherwise.
+
+Each log entry may also carry, omitted when false or empty:
+- `stays: true`: the line can never be put back, such as a shuffle, a mulligan or a die roll.
+- `turn: true`: the line passed the turn.
+- `cards`: ids of the cards the line changed, of those the seat saw then and has not lost track of.
+  In a `snapshot` each is the id the card has now, as far as the seat may follow it; in an `update`
+  it is the id the line left, and later `moves` say how it changes.
+
+`snapshot` and `update` carry `undone`, the numbers of the lines that have been put back whole, as
+they stand. It is omitted when there are none.
 
 #### `update`
 Broadcast to every connection of each seat after an action is written and synced to disk. Holds
