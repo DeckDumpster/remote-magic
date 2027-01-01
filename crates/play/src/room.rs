@@ -14,6 +14,7 @@ use table::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+use crate::identity::Person;
 use crate::opening;
 use crate::protocol::{EndedBy, LogEntry, SeatPublic, ServerMsg, ViewDelta, refusal_code};
 use crate::store::{
@@ -184,34 +185,89 @@ impl Room {
             .map_err(|_| ("save_failed", "could not save the action".to_string()))
     }
 
-    /// The seat `person` holds here.
-    pub fn seat_of(&self, person: &str) -> Option<Seat> {
-        let held = self.seats.iter().find(|s| s.person == person);
+    /// The seat `person` is in here: with sign-in, the one of the account's seats that this
+    /// browser shows.
+    pub(crate) fn seat_of(&self, person: &Person) -> Option<Seat> {
+        let held = self.seats.iter().find(|s| {
+            s.person == person.key
+                && person
+                    .browser
+                    .as_ref()
+                    .is_none_or(|b| s.browsers.contains(b))
+        });
         held.map(|s| s.seat)
     }
 
-    /// Seats `person`: the seat they already hold, or else the next in order (up to 4) while still
-    /// in the lobby.
-    pub fn join(&mut self, name: String, person: String) -> Result<Seat, (u16, &'static str)> {
-        if let Some(seat) = self.seat_of(&person) {
+    /// Every seat the account or browser `key` holds here.
+    pub fn seats_held(&self, key: &str) -> Vec<Seat> {
+        let held = self.seats.iter().filter(|s| s.person == key);
+        held.map(|s| s.seat).collect()
+    }
+
+    /// Answers with the seat `person` is in, whatever was asked, as one browser shows one seat.
+    /// Else takes them back to their seat `back`, or seats them next in order (up to 4) while
+    /// still in the lobby.
+    pub(crate) fn join(
+        &mut self,
+        name: &str,
+        back: Option<Seat>,
+        person: &Person,
+    ) -> Result<Seat, (u16, &'static str)> {
+        if let Some(seat) = self.seat_of(person) {
             return Ok(seat);
         }
-        if self.is_started() {
-            return Err((409, "the game has already begun"));
-        }
-        if self.seats.len() >= 4 {
-            return Err((409, "the table is full"));
-        }
-        let seat = self.seats.len() as Seat;
+        let held = self.seats_held(&person.key);
         let mut candidate = self.seats.clone();
-        candidate.push(SeatRecord {
-            seat,
-            name,
-            person,
-            deck: None,
-        });
+        let seat = match back {
+            Some(seat) => {
+                if !held.contains(&seat) {
+                    return Err((403, "that seat isn't yours"));
+                }
+                let theirs = candidate.iter_mut().find(|s| s.seat == seat);
+                if let Some(s) = theirs {
+                    s.browsers.extend(person.browser.clone());
+                }
+                seat
+            }
+            None => {
+                if self.is_started() {
+                    return Err((409, "the game has already begun"));
+                }
+                if self.seats.len() >= 4 {
+                    return Err((409, "the table is full"));
+                }
+                let seat = self.seats.len() as Seat;
+                let name = if held.is_empty() {
+                    name.to_string()
+                } else {
+                    self.numbered(name)
+                };
+                candidate.push(SeatRecord {
+                    seat,
+                    name,
+                    person: person.key.clone(),
+                    browsers: person.browser.clone().into_iter().collect(),
+                    deck: None,
+                });
+                seat
+            }
+        };
         self.save_seats(candidate)?;
         Ok(seat)
+    }
+
+    /// `name` with the first number from 2 that no seat goes by, which tells one account's seats
+    /// apart.
+    fn numbered(&self, name: &str) -> String {
+        let taken = self.public_seats();
+        let mut number = 2;
+        loop {
+            let numbered = format!("{name} {number}");
+            if taken.iter().all(|s| s.name != numbered) {
+                return numbered;
+            }
+            number += 1;
+        }
     }
 
     /// Gives `seat` its deck, or takes it away while another is being looked up.

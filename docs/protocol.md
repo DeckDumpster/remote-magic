@@ -6,7 +6,9 @@ never leave the server.
 
 ## Who is asking
 
-A seat belongs to a person, and no request, answer or address names one by a secret.
+A seat belongs to a person, and no request, answer or address names one by a secret. A browser is
+known by the `play_browser` cookie (`HttpOnly`, `SameSite=Lax`) the server sets on one that has
+none, and the server keeps only its hash, in the table's seats file and never in the game record.
 
 - **With sign-in** (the `PLAY_OIDC_*` settings of `dumpster-kit-oidc`), the person is the signed-in
   account's `sub`, carried by the kit's session cookie. The kit's `/auth/login`, `/auth/callback`,
@@ -14,9 +16,17 @@ A seat belongs to a person, and no request, answer or address names one by a sec
   `/page/open/`, and everything else needs a session of an account in
   the required group: without one, a `GET` is sent to sign in (`303`) and back again, and anything
   else is `401`; outside the group, everything is `403` with the kit's "Access denied" page.
-- **Without sign-in**, the person is the browser, known by the `play_browser` cookie (`HttpOnly`,
-  `SameSite=Lax`) the server sets on a browser that has none. The server keeps only its hash, and
-  listens on this machine only.
+- **Without sign-in**, the person is the browser, and the server listens on this machine only.
+
+### An account's seats
+
+With sign-in, one account may hold several seats at a table, and each of its browsers shows one of
+them: that is the browser's own seat, which it keeps through reloads, lost connections, restarts
+and signing in again. Below, "the caller's seat" is that one. A browser of the account that has no
+seat at the table yet has none until it joins: it takes a new seat, or goes back to one the account
+holds. Several browsers may show one seat, and going back to a seat takes it from none of them.
+Without sign-in a browser has one seat. A table saved before seats had browsers takes every browser
+of its accounts as new to it.
 
 Either way, a request or socket whose `Origin` is not the server's own is `403` before anything
 else: the origin of `PLAY_OIDC_REDIRECT_URL` with sign-in, this machine's own addresses and port
@@ -114,11 +124,15 @@ Response (`200 OK`):
   "life": 40,
   "seats": [{ "seat": 0, "name": "Alice", "ready": true }, { "seat": 1, "name": "Bob", "ready": false }],
   "started": false,
-  "you": null
+  "you": null,
+  "held": []
 }
 ```
 
-`you` is the caller's own seat, or `null`. The names are those the seats go by now. Returns
+`you` is the caller's own seat, or `null`. `held` lists the seats the caller's account holds while
+this browser has none of them, such as `[0, 2]`, and is otherwise empty. The page asks which to go
+back to, or whether to take another while there is room; where there is no room and the account
+holds one seat, it goes back to it unasked. The names are those the seats go by now. Returns
 `404 Not Found` if the table does not exist, and `410 Gone` if it has ended while this server has
 run, with who ended it: `{ "seat": 1, "name": "Bob" }`. Never says who holds a seat.
 
@@ -126,9 +140,13 @@ run, with who ended it: `{ "seat": 1, "name": "Bob" }`. Never says who holds a s
 
 `POST /api/tables/{join_id}/join`
 
-Request:
+Request, for a new seat:
 ```json
 { "name": "Bob" }
+```
+or to go back to a seat the caller's account holds:
+```json
+{ "seat": 1 }
 ```
 
 Response (`200 OK`):
@@ -142,10 +160,14 @@ Response (`200 OK`):
 }
 ```
 
-Seats the caller in seat order (`1`, `2`, `3`) up to four seats. A person who already has a seat
-here is answered with it, and with the name it goes by now, also once the table is full or the game
-has begun. Otherwise refused with `409 Conflict` if the
-table already has four seats or has already begun, `400 Bad Request` for an empty name, and
+A browser that has a seat here is answered with it, whatever it asks, and with the name the seat
+goes by now, also once the table is full or the game has begun.
+
+Otherwise `seat` takes the browser back to that seat, at any time, and is `403 Forbidden` where the
+caller does not hold it. Without `seat`, the caller is seated in seat order (`1`, `2`, `3`) up to
+four seats. Where the account already holds a seat, the new one's name has the first number from 2
+that makes a name no seat goes by: `Bob 2`, then `Bob 3`. This is refused with `409 Conflict` if
+the table already has four seats or has already begun, and `400 Bad Request` for an empty name.
 `404 Not Found` if no such table exists. Connected lobby sockets receive an updated `lobby` message.
 
 ### Give a seat its deck
