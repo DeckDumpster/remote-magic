@@ -1573,6 +1573,16 @@ async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
         } if r == "game_ended"
     ));
 
+    // Asking after the table says it has ended, and not only that there is none.
+    let (base, path) = (
+        format!("http://{}", live.addr),
+        format!("/api/tables/{}", started.join_id),
+    );
+    let (status, _) = tokio::task::spawn_blocking(move || get_via_http(&base, &path))
+        .await
+        .unwrap();
+    assert_eq!(status, 410);
+
     // Verify `.game.gz` opens with `record::load`, has our Header, ends with `end` event,
     // passes `record::check` with >= 1 state compared, and running/seats files are gone!
     verify_ended_files(dir.path(), started.id, "conceded");

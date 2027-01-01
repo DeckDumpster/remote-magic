@@ -20,6 +20,9 @@ const row = (l) => {
 function light() {
   const cards = new Set((log.find((l) => l.seq === pointed)?.cards ?? []).map(now));
   for (const e of document.querySelectorAll("#table [data-ids]")) e.classList.toggle("lit", e.dataset.ids.split(",").some((id) => cards.has(Number(id))));
+  // A pile draws no card of its own for most of what it holds, so the pile itself lights.
+  const lies = [...cards].map((id) => ui.view?.objects[id]).filter(Boolean).map((o) => `${o.zone}:${o.owner}`);
+  for (const e of document.querySelectorAll("#table .pile")) e.classList.toggle("lit", lies.includes(e.dataset.pile));
 }
 
 function write() {

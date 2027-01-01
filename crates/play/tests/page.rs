@@ -3723,6 +3723,7 @@ async fn a_line_of_the_log_is_put_back_after_a_later_one_in_every_browser() {
     let browser = live.browser().await;
     let mut state = dealt(2, false);
     add(&mut state, 0, Library, "Swamp");
+    let buried = id_of(&state, 0, "Lotho, Corrupt Shirriff");
     let table = live.table(state);
     let theirs = listening(&browser, live.url(&table, 1)).await;
     let mine = listening(&browser, live.url(&table, 0)).await;
@@ -3778,6 +3779,20 @@ async fn a_line_of_the_log_is_put_back_after_a_later_one_in_every_browser() {
     for n in [1, 2] {
         assert_eq!(count(&mine, &format!("{} [data-back]", line(n))).await, 0);
     }
+
+    // A card the line put in a pile lights the pile.
+    let from = json!({ "cards": [buried] });
+    let to = json!({ "seat": 0, "zone": "graveyard", "place": "top" });
+    send(
+        &live,
+        &table,
+        0,
+        json!({ "move": { "from": from, "to": to } }),
+    )
+    .await;
+    until(&mine, &holds(&line(1), "graveyard")).await;
+    point(&mine, &format!("{} span", line(1))).await;
+    until(&mine, &there(".pile.lit[data-pile=\"graveyard:0\"]")).await;
 
     tap_on(&mine, "[data-log]").await;
     until(&mine, "document.querySelector('#side').hidden").await;
@@ -4054,5 +4069,10 @@ async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
         assert_eq!(count(page, "#bar button").await, 0);
         press(page, "k").await;
         assert_eq!(count(page, "dialog[open]").await, 0);
+        // Nor does the log.
+        tap_on(page, "[data-log]").await;
+        until(page, &there("#side .line")).await;
+        assert_eq!(count(page, "#side [data-back]").await, 0);
+        tap_on(page, "[data-log]").await;
     }
 }

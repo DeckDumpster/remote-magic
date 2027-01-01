@@ -95,8 +95,8 @@ Response (`200 OK`):
 }
 ```
 
-`you` is the caller's own seat, or `null`. Returns `404 Not Found` if the table does not exist or
-has ended. Never says who holds a seat.
+`you` is the caller's own seat, or `null`. Returns `404 Not Found` if the table does not exist, and
+`410 Gone` if it has ended while this server has run. Never says who holds a seat.
 
 ### Join a table
 
@@ -260,7 +260,8 @@ Answers a `ping`. It carries no `id` and gets no reply.
 
 The server sends each connection a `ping` every 5 seconds, and closes one it has heard nothing from
 for 15. A page that has heard nothing for 15 seconds takes its connection as lost, and opens another
-a second later, asking `GET /api/tables/{join_id}` first: `404` means the game has ended. What was
+a second later, asking `GET /api/tables/{join_id}` first: `410` means the game has ended, and `404` that the server does
+not have the table, which the page says while it goes on trying. What was
 sent and not answered is not sent again; the `snapshot` on return shows whether it counted.
 
 ### Server -> Client
