@@ -65,7 +65,7 @@ pub fn add(state: &mut State, seat: Seat, zone: ZoneKind, name: &str) -> ObjectI
     let mut facts = BTreeMap::new();
     if !text("art").is_empty() {
         // Nothing answers there, so every card shows as one whose picture failed.
-        let art = format!("/pictures/{id}.jpg");
+        let art = format!("/pictures/{name}.jpg");
         facts.insert(PICTURES.to_string(), fact(json!({ "art": art })));
     }
     if !info["makes"].as_array().unwrap().is_empty() {

@@ -235,7 +235,7 @@ async fn a_tap_shows_in_the_other_browser_and_nothing_else_is_redrawn() {
     let other = other.browser().await;
     let theirs = open(&other, &live.url(&table, 1), size).await;
     until(&theirs, DRAWN).await;
-    let mark = "document.querySelectorAll('.tile').forEach((t) => (t.before = true))";
+    let mark = "document.querySelectorAll('.tile').forEach((t) => (t.marked = true))";
     eval(&theirs, mark).await;
 
     let secret = &table.seats[0].1;
@@ -254,7 +254,7 @@ async fn a_tap_shows_in_the_other_browser_and_nothing_else_is_redrawn() {
     let tapped = format!("!!document.querySelector('.tile.tapped[data-ids=\"{lotho}\"]')");
     until(&theirs, &tapped).await;
     until(&mine, &tapped).await;
-    let redrawn = "[...document.querySelectorAll('.tile')].filter((t) => !t.before).map((t) => t.dataset.ids)";
+    let redrawn = "[...document.querySelectorAll('.tile')].filter((t) => !t.marked).map((t) => t.dataset.ids)";
     assert_eq!(eval(&theirs, redrawn).await, json!([lotho.to_string()]));
 }
 
