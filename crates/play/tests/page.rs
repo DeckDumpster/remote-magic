@@ -4477,9 +4477,11 @@ async fn a_name_changed_at_the_table_and_mid_game_reaches_everyone_and_lasts_res
     until(&theirs, &holds(line, "Annie changed their name to Annabel")).await;
     until(&mine, &named("Annabel")).await;
     assert_eq!(listed(&mine).await, json!(["Annabel", "Bo"]));
-    // The same name again says nothing, and an empty one is refused.
-    call_yourself(&mine, "Annabel").await;
-    call_yourself(&mine, "").await;
+    // The same name again says nothing, and an empty one is refused. It is typed before the answer
+    // to the first can have come, which must leave it be.
+    let again = "document.querySelector('#pop [data-do=name]').click(); document.querySelector('#myname').value = ''";
+    eval(&mine, again).await;
+    tap_on(&mine, "#pop [data-do=name]").await;
     until(&mine, &holds("#toast.on", "a name can't be empty")).await;
     until(&mine, &named("Annabel")).await;
     press(&mine, "Escape").await;

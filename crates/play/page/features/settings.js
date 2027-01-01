@@ -54,11 +54,14 @@ function sure(spot, title, what, yes, run) {
 
 async function rename() {
   const box = pop.querySelector("#myname");
-  box.value = box.value.trim();
-  await play.setName(box.value);
-  // What the table now has, which is the old name if this one was refused.
+  const sent = (box.value = box.value.trim());
+  await play.setName(sent);
+  // What the table now has, which is the old name if this one was refused. Anything typed since it
+  // was sent stays.
   const now = pop.querySelector("#myname");
-  if (now) now.value = now.defaultValue = name();
+  if (!now) return;
+  now.defaultValue = name();
+  if (now.value === sent) now.value = now.defaultValue;
 }
 
 function open(spot) {
