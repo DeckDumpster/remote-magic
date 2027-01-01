@@ -13,6 +13,8 @@ use crate::{Refusal, board, combat, fact, sees, visible};
 pub const FRESH: &str = "fresh";
 pub const MARKERS: &str = "markers";
 pub const NOTE: &str = "note";
+/// The creature types players have given a card.
+pub const CREATURE_TYPES: &str = "creature_types";
 pub const BOOST: &str = "boost";
 pub const BACK_FACE: &str = "back_face";
 pub const OTHER_FACE: &str = "other_face";
@@ -47,6 +49,13 @@ pub enum Change {
         until_end_of_turn: bool,
     },
     Unmark {
+        name: String,
+    },
+    /// A creature type, which stays until taken off. One name in any capitals is one type.
+    AddType {
+        name: String,
+    },
+    RemoveType {
         name: String,
     },
     Note(Option<String>),
@@ -126,6 +135,23 @@ pub(crate) fn write_markers(o: &mut Object, map: BTreeMap<String, String>) {
         o.facts.remove(MARKERS);
     } else if let Ok(value) = serde_json::to_value(map) {
         o.facts.insert(MARKERS.into(), fact(value, Known::All));
+    }
+}
+
+/// Reads the creature types on an object: the name in small letters -> the name as first given.
+pub fn creature_types(o: &Object) -> BTreeMap<String, String> {
+    o.facts
+        .get(CREATURE_TYPES)
+        .and_then(|f| serde_json::from_value(f.value.clone()).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn write_creature_types(o: &mut Object, map: BTreeMap<String, String>) {
+    if map.is_empty() {
+        o.facts.remove(CREATURE_TYPES);
+    } else {
+        o.facts
+            .insert(CREATURE_TYPES.into(), fact(json!(map), Known::All));
     }
 }
 
@@ -312,6 +338,8 @@ impl CardChange {
             Change::Counter { .. } => "counter",
             Change::Mark { .. } => "mark",
             Change::Unmark { .. } => "unmark",
+            Change::AddType { .. } => "add_type",
+            Change::RemoveType { .. } => "remove_type",
             Change::Note(_) => "note",
             Change::SetPt(_) => "set_pt",
             Change::Boost { .. } => "boost",
@@ -336,7 +364,12 @@ impl CardChange {
     pub(crate) fn apply(&self, by: Seat, state: &mut State) -> Result<Vec<ObjectId>, Refusal> {
         let open_only = matches!(
             self.change,
-            Change::Counter { .. } | Change::Mark { .. } | Change::Unmark { .. } | Change::Note(_)
+            Change::Counter { .. }
+                | Change::Mark { .. }
+                | Change::Unmark { .. }
+                | Change::AddType { .. }
+                | Change::RemoveType { .. }
+                | Change::Note(_)
         );
         if open_only {
             check_cards(state, by, &self.cards, is_open_zone)?;
@@ -426,6 +459,19 @@ impl CardChange {
                     let mut map = markers(o);
                     map.remove(name);
                     write_markers(o, map);
+                }
+                Change::AddType { name } => {
+                    let o = state.objects.get_mut(&id).unwrap();
+                    let mut map = creature_types(o);
+                    map.entry(name.to_lowercase())
+                        .or_insert_with(|| name.clone());
+                    write_creature_types(o, map);
+                }
+                Change::RemoveType { name } => {
+                    let o = state.objects.get_mut(&id).unwrap();
+                    let mut map = creature_types(o);
+                    map.remove(&name.to_lowercase());
+                    write_creature_types(o, map);
                 }
                 Change::Note(text) => {
                     let o = state.objects.get_mut(&id).unwrap();

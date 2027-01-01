@@ -56,6 +56,9 @@ export function read(view, id) {
     damage: o.damage ?? 0,
     tapped: o.tapped ?? false,
     marks: Object.entries(fact(o, "markers") ?? {}),
+    creatureTypes: Object.values(fact(o, "creature_types") ?? {}),
+    // The same types whatever capitals they were typed in, to tell twins by.
+    typeKeys: Object.keys(fact(o, "creature_types") ?? {}).sort(),
     note: fact(o, "note") ?? "",
     fresh: fact(o, "fresh") !== undefined,
     at: fact(o, "position") ?? null,
@@ -70,13 +73,27 @@ export function read(view, id) {
   };
 }
 
+// The power and toughness one counter of this name gives, if its name reads as a signed pair such as
+// +1/+0. A hyphen is read as a minus sign.
+export function gives(name) {
+  const found = name.match(/^([+−-]\d+)\s*\/\s*([+−-]\d+)$/);
+  return found && found.slice(1).map((n) => Number(n.replace("−", "-")));
+}
+
+// What all of a card's counters give together.
+const given = (c) =>
+  Object.entries(c.counters).reduce((sum, [name, n]) => {
+    const each = gives(name);
+    return each ? sum.map((x, i) => x + each[i] * n) : sum;
+  }, [0, 0]);
+
 // What the power and toughness come to, from everything the players have put on the card.
 export function size(c) {
   if (!c.base) return null;
-  const n = (c.counters["+1/+1"] ?? 0) - (c.counters["−1/−1"] ?? 0);
-  const now = c.base.map((x, i) => (parseInt(x) || 0) + n + c.boost[i]);
+  const more = given(c);
+  const now = c.base.map((x, i) => (parseInt(x) || 0) + more[i] + c.boost[i]);
   const printed = c.printed.map((x) => parseInt(x) || 0);
-  const plain = !n && !c.boost[0] && !c.boost[1] && !c.setByHand;
+  const plain = !more.some(Boolean) && !c.boost[0] && !c.boost[1] && !c.setByHand;
   return { text: plain ? c.base : now, now, way: plain ? 0 : Math.sign(now[0] + now[1] - printed[0] - printed[1]) };
 }
 
@@ -108,9 +125,10 @@ export function pile(view, zone, seat) {
 export function story(view, c) {
   const lines = [], pt = size(c), add = (text, cls = "") => lines.push(`<li class="${cls}">${esc(text)}</li>`);
   const sign = (n) => (n < 0 ? "−" : "+") + Math.abs(n), boosted = c.boost.some(Boolean);
-  const plus = (c.counters["+1/+1"] ?? 0) - (c.counters["−1/−1"] ?? 0);
-  if (pt && (pt.way || plus || c.setByHand || c.damage || boosted)) add(`${pt.now.join("/")}${c.printed[0] != null ? ` (printed ${c.printed.join("/")})` : ""}`, "h");
+  const counted = given(c).some(Boolean);
+  if (pt && (pt.way || counted || c.setByHand || c.damage || boosted)) add(`${pt.now.join("/")}${c.printed[0] != null ? ` (printed ${c.printed.join("/")})` : ""}`, "h");
   if (c.known) add(c.known, "h");
+  if (c.creatureTypes.length) add(`Creature types: ${c.creatureTypes.join(", ")}`);
   Object.entries(c.counters).forEach(([name, n]) => add(`${n} ${name} counter${n === 1 ? "" : "s"}`));
   if (boosted) add(`${sign(c.boost[0])}/${sign(c.boost[1])}`, "t");
   if (c.setByHand && c.base) add(`Set to ${c.base.join("/")} by hand`);

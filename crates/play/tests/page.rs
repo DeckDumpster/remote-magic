@@ -171,8 +171,9 @@ async fn until(page: &Page, js: &str) {
     }
 }
 
-/// Nothing is flying.
-const STILL: &str = "document.getAnimations().every((a) => !a.id.startsWith('fly'))";
+/// Nothing is flying, and no menu is still growing into its place.
+const STILL: &str =
+    "document.getAnimations().every((a) => !a.id.startsWith('fly') && a.animationName !== 'in')";
 
 /// The middle of the first element `css` finds, once it has landed.
 async fn centre(page: &Page, css: &str) -> Point {
@@ -3686,6 +3687,161 @@ async fn at_four_seats_a_card_is_given_to_a_chosen_player_and_taken_back() {
     assert_eq!(count(&mine, "#pop [data-do=\"give\"]").await, 0);
     does(&mine, "#pop [data-do=\"take\"]").await;
     until(&theirs, &there(&on(0, "Sol Ring"))).await;
+}
+
+const GOBLIN: &str = "0c7f299e-4774-4e8b-bb0e-db27d57d2621";
+
+/// Opens a card's menu and waits for what its Undo would do: the menu is drawn again when that is
+/// heard, and a click that straddles the redraw is lost.
+async fn card_menu(page: &Page, css: &str) {
+    right_click(page, css).await;
+    settled(page).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    for _ in 0..2 {
+        add(&mut state, 0, Battlefield, GOBLIN);
+    }
+    add(&mut state, 1, Battlefield, "Sol Ring");
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    let goblin = on(0, "Goblin");
+    until(&theirs, &there(&goblin)).await;
+    assert_eq!(count(&theirs, &goblin).await, 1, "two alike share a pile");
+
+    // One +1/+0 counter: its token leaves the pile and shows 2/1 to both.
+    card_menu(&mine, &goblin).await;
+    let usual =
+        |name: &str| format!("#pop [data-do=\"counter\"][data-v=\"1\"][data-name=\"{name}\"]");
+    until(&mine, &there(&usual("+0/+1"))).await;
+    does(&mine, &usual("+1/+0")).await;
+    let pumped = format!("{goblin}:has([data-tip=\"1 +1/+0 counter\"]) .pt");
+    for page in [&mine, &theirs] {
+        says(page, &pumped, "2/1").await;
+    }
+    assert_eq!(count(&theirs, &goblin).await, 2);
+
+    let undo = "#pop [data-do=\"undo\"]:not([disabled])";
+    until(&mine, &there(undo)).await;
+    does(&mine, undo).await;
+    for page in [&mine, &theirs] {
+        until(page, &gone(&pumped)).await;
+        says(page, &format!("{goblin} .pt"), "1/1").await;
+    }
+    assert_eq!(count(&theirs, &goblin).await, 1);
+
+    // One of the two becomes a Knight, not kept after this turn: that alone splits the pile.
+    let knight = format!("{goblin}:has(.types)");
+    card_menu(&mine, &goblin).await;
+    type_into(&mine, "#pop #type", "Knight").await;
+    does(&mine, "#pop [data-do=\"typed\"]").await;
+    says(&theirs, &format!("{knight} .types"), "Knight").await;
+    assert_eq!(count(&theirs, &knight).await, 1);
+    assert_eq!(count(&theirs, &goblin).await, 2);
+    press(&mine, "Escape").await;
+    close_up(&mine, &format!("{knight} h6"), "Creature types: Knight").await;
+
+    press(&mine, "n").await;
+    says(&theirs, "#turn small", "turn 8").await;
+    says(&theirs, &format!("{knight} .types"), "Knight").await;
+
+    card_menu(&mine, &knight).await;
+    until(&mine, &there("#pop [data-do=\"untype\"]")).await;
+    does(&mine, "#pop [data-do=\"untype\"]").await;
+    until(&theirs, &gone(&knight)).await;
+    assert_eq!(count(&theirs, &goblin).await, 1);
+
+    // Undo puts it back.
+    until(&mine, &there(undo)).await;
+    does(&mine, undo).await;
+    says(&theirs, &format!("{knight} .types"), "Knight").await;
+    press(&mine, "Escape").await;
+
+    // Typed with a hyphen, it is the usual counter.
+    card_menu(&mine, &format!("{goblin}:not(:has(.types))")).await;
+    does(&mine, &usual("−1/−1")).await;
+    type_into(&mine, "#pop #counter", "-1/-1").await;
+    does(&mine, "#pop [data-do=\"named\"]").await;
+    let shrunk = format!("{goblin}:has([data-tip=\"2 −1/−1 counters\"]) .pt");
+    says(&theirs, &shrunk, "-1/-1").await;
+
+    // Any signed pair counts, mixed and of several digits; a name without both signs does not.
+    for (typed, kept) in [("+12/-1", "+12/−1"), ("1/1", "1/1")] {
+        type_into(&mine, "#pop #counter", typed).await;
+        does(&mine, "#pop [data-do=\"named\"]").await;
+        let has = format!("{goblin}:has([data-tip=\"1 {kept} counter\"])");
+        until(&theirs, &there(&has)).await;
+        says(&theirs, &format!("{has} .pt"), "11/-2").await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_token_dragged_onto_its_twin_joins_it_only_with_the_same_types() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    let spots = [
+        ([0.2, 0.4], Some(json!({ "knight": "Knight" }))),
+        ([0.5, 0.4], Some(json!({ "knight": "KNIGHT" }))),
+        ([0.8, 0.4], None),
+    ];
+    let [knight, twin, plain] = spots.map(|(at, types)| {
+        let id = add(&mut state, 0, Battlefield, GOBLIN);
+        let facts = &mut state.objects.get_mut(&id).unwrap().facts;
+        facts.insert("position".into(), fact(json!(at)));
+        if let Some(types) = types {
+            facts.insert("creature_types".into(), fact(types));
+        }
+        id
+    });
+    let table = live.table(state);
+    let page = listening(&browser, live.url(&table, 0)).await;
+    let tile = |id: ObjectId| format!("#me .tile[data-ids=\"{id}\"]");
+    let typed = "#me .tile:has(.types)";
+    // A little off the middle of what it is let go on, so that only joining puts it there exactly.
+    let onto = async |from: ObjectId, to: &str| {
+        let (from, to) = (centre(&page, &tile(from)).await, centre(&page, to).await);
+        drag(&page, from, by(to, 20.0, 0.0), 0).await;
+        settled(&page).await;
+    };
+
+    onto(twin, &tile(knight)).await;
+    until(&page, "document.querySelectorAll('#me .tile').length === 2").await;
+
+    onto(plain, typed).await;
+    let (pile, loose) = (
+        centre(&page, typed).await,
+        centre(&page, &tile(plain)).await,
+    );
+    assert_eq!(count(&page, "#me .tile").await, 2);
+    assert!(loose.x - pile.x > 10.0, "{} {}", pile.x, loose.x);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn long_and_many_creature_types_stay_inside_the_card_at_four_seats() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let long = "Extraordinarily-Long-Winded Brontosaurus Wrangler";
+    let mut state = dealt(4, true);
+    let types = json!({ "a": long, "b": "Knight", "c": "Wizard" });
+    for o in state.objects.values_mut() {
+        if o.zone == Battlefield && o.looks.types.iter().any(|t| t == "Creature") {
+            o.facts.insert("creature_types".into(), fact(types.clone()));
+        }
+    }
+    let table = live.table(state);
+    let page = open(&browser, live.url(&table, 0), SIZE).await;
+    until(&page, DRAWN).await;
+    let outside = "[...document.querySelectorAll('.types')].filter((e) => { const t = e.closest('.tile'), w = e.parentElement; return w.offsetLeft < 0 || w.offsetTop < t.querySelector('h6').offsetHeight || w.offsetLeft + w.offsetWidth > t.offsetWidth || e.offsetWidth > w.offsetWidth || e.scrollWidth <= e.clientWidth || !e.dataset.tip.endsWith('Knight, Wizard'); }).length";
+    assert!(count(&page, ".types").await >= 4);
+    assert_eq!(eval(&page, outside).await, json!(0));
+    assert_eq!(eval(&page, FAULTS).await, json!([]));
 }
 
 /// What the wire between a browser and the server does.

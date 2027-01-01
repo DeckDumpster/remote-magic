@@ -797,8 +797,8 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
     let alive = state.players.values().filter(|p| !p.out).count();
     match dice.under(14) {
         0..=5 => {
-            let open_change = dice.under(12);
-            let only_bf = open_change >= 4;
+            let open_change = dice.under(14);
+            let only_bf = (4..12).contains(&open_change);
             let cards = pick_visible(dice, state, seat, only_bf);
             let change = match open_change {
                 0 => {
@@ -826,6 +826,23 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                     return Action::Card(CardChange {
                         cards: vec![id],
                         change: Change::Unmark { name },
+                    });
+                }
+                12 => {
+                    let names = ["Knight", "knight", "Zombie"];
+                    Change::AddType {
+                        name: names[dice.under(names.len())].into(),
+                    }
+                }
+                13 => {
+                    // A type some card has, as with markers.
+                    let typed = state.objects.iter().find_map(|(id, o)| {
+                        Some((*id, table::cards::creature_types(o).pop_first()?.1))
+                    });
+                    let (id, name) = typed.unwrap_or((0, "Knight".into()));
+                    return Action::Card(CardChange {
+                        cards: vec![id],
+                        change: Change::RemoveType { name },
                     });
                 }
                 3 => Change::Note(if dice.chance(2) {
@@ -1264,6 +1281,8 @@ fn by_card(table: &Table) -> BTreeMap<ObjectId, Object> {
                     link.to = Target::Object(cards[&to]);
                 }
             }
+            // A card's links have no order.
+            o.links.sort_by_key(|l| format!("{l:?}"));
             o.card_known = Known::All;
             o.facts.values_mut().for_each(|f| f.known = Known::All);
             (cards[id], o)

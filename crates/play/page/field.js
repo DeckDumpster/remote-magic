@@ -10,7 +10,7 @@ export const spots = new Map();
 
 // Identical lands and tokens share one place. A face-down card never piles.
 const pilable = (c) => (c.token || c.land) && !c.down && !c.worn.length && !c.blocking && !c.blocked;
-const likeness = (c) => JSON.stringify([c.at, c.name, c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.marks, c.note, c.base, c.target, c.token]);
+const likeness = (c) => JSON.stringify([c.at, c.name, c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.marks, c.typeKeys, c.note, c.base, c.target, c.token]);
 
 // This seat's cards on the battlefield as [key, html]. `mine` is the board of the one looking: every
 // other is turned to face them, so that its front row is nearest the middle.

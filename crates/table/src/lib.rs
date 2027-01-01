@@ -3,7 +3,7 @@
 //!
 //! What the record has no field for is a fact on the object or player: `position` (a spot on its
 //! controller's board, as that player sees it), `face_down`, `printed` (the looks a face-down card
-//! gets back), `back_face`, `other_face`, `printed_pt`, `markers`, `note`, `boost`, `fresh`,
+//! gets back), `back_face`, `other_face`, `printed_pt`, `markers`, `creature_types`, `note`, `boost`, `fresh`,
 //! `commander`, `commander_damage`, `commander_tax`, and on a card turned over in a reveal
 //! `revealed`. The value of `face_down` is the seat that put the card down. `pictures` and `makes`
 //! come with the starting state and stay with the card, known only to those who may know it.

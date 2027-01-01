@@ -134,6 +134,20 @@ impl Words<'_> {
                 let (name, _) = self.marker(&cards);
                 format!("{who} took {name} off {}", self.names(&cards))
             }
+            "add_type" => {
+                let name = self.creature_type(&cards);
+                format!(
+                    "{who} added the creature type {name} to {}",
+                    self.names(&cards)
+                )
+            }
+            "remove_type" => {
+                let name = self.creature_type(&cards);
+                format!(
+                    "{who} took the creature type {name} off {}",
+                    self.names(&cards)
+                )
+            }
             "note" => {
                 let first = self.first(&self.after, &cards);
                 match first.and_then(cards::note) {
@@ -377,6 +391,21 @@ impl Words<'_> {
         }
         let gone = was.into_iter().find(|(name, _)| !now.contains_key(name));
         gone.unwrap_or_default()
+    }
+
+    /// The creature type a line gave or took off its first card.
+    fn creature_type(&self, cards: &[Sent]) -> String {
+        let types = |state| {
+            let o = self.first(state, cards);
+            o.map(cards::creature_types).unwrap_or_default()
+        };
+        let (was, now) = (types(&self.before), types(&self.after));
+        let added = now.iter().find(|(key, _)| !was.contains_key(*key));
+        let gone = || was.iter().find(|(key, _)| !now.contains_key(*key));
+        added
+            .or_else(gone)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_default()
     }
 
     /// The player a line is about, and a number of theirs before and after it.

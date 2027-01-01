@@ -1463,3 +1463,30 @@ fn a_log_marks_what_stays_what_was_put_back_and_only_the_cards_a_seat_saw() {
     undo(&mut t, 0, again, None);
     assert_eq!(t.marks().put_back(), [turn, again]);
 }
+
+#[test]
+fn a_creature_type_is_one_in_any_capitals_outlasts_the_turn_and_is_undone() {
+    let mut start = game(2);
+    let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");
+    let mut table = Table::new(start, 1).unwrap();
+    let give = |name: &str| change(&[bear], Change::AddType { name: name.into() });
+    let take = |name: &str| change(&[bear], Change::RemoveType { name: name.into() });
+    let types = |table: &Table| -> Vec<String> {
+        let map = cards::creature_types(&table.state().objects[&bear]);
+        map.into_values().collect()
+    };
+
+    let first = act(&mut table, 0, give("Knight"));
+    assert!(table.act(0, give("KNIGHT")).unwrap().is_empty());
+    assert_eq!(types(&table), ["Knight"]);
+    act(&mut table, 0, Action::NextTurn);
+    assert_eq!(types(&table), ["Knight"]);
+
+    let off = act(&mut table, 1, take("knight"));
+    assert!(types(&table).is_empty());
+    assert_eq!(table.can_undo(0, first, None), Err(Refusal::ChangedAgain));
+    undo(&mut table, 1, off, None);
+    assert_eq!(types(&table), ["Knight"]);
+    undo(&mut table, 0, first, None);
+    assert!(types(&table).is_empty());
+}
