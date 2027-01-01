@@ -372,19 +372,21 @@ fn search_frame_for_leaks(
             ));
         }
     }
+    let mut rest = frame.to_string();
     for name in all_names {
-        if frame.contains(name) && !known_names.contains(name) {
+        if rest.contains(name) && !known_names.contains(name) {
             return Err(format!(
                 "seat {seat} leaked hidden card name {name}: {frame}"
             ));
         }
+        rest = rest.replace(name, "");
     }
     for &id in all_ids {
         if known_ids.contains(&id) {
             continue;
         }
         let needle = id.to_string();
-        if contains_number_token(frame, &needle) {
+        if contains_number_token(&rest, &needle) {
             return Err(format!("seat {seat} leaked hidden object id {id}: {frame}"));
         }
     }
@@ -1250,9 +1252,14 @@ async fn kill_inside_two_line_next_turn_recovers_no_id_reuse_and_new_seed() {
             other => panic!("{label}: {other:?}"),
         }
 
-        // Game continues: NextTurn now succeeds!
+        // Game continues: NextTurn now succeeds (passes to seat 1, then back to seat 0)!
         c0_re.act_ok(Action::NextTurn).await;
         assert_eq!(c0_re.view.as_ref().unwrap().moment.turn, 2);
+        assert_eq!(c0_re.view.as_ref().unwrap().moment.active, Some(1));
+        assert!(c0_re.view.as_ref().unwrap().objects[&bear].tapped);
+        c0_re.act_ok(Action::NextTurn).await;
+        assert_eq!(c0_re.view.as_ref().unwrap().moment.turn, 3);
+        assert_eq!(c0_re.view.as_ref().unwrap().moment.active, Some(0));
         assert!(!c0_re.view.as_ref().unwrap().objects[&bear].tapped);
 
         // Creating a new token must NEVER reuse `gone_token_id`!
@@ -1715,15 +1722,17 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
     })
     .await;
 
-    // Build a 4-seat game with unique `<id>` names and ids >= 100_000.
+    // Build a 4-seat game with unique `<n>` names (distinct from object ids >= 100_000).
     let mut start = make_game(4);
     let mut all_names = BTreeSet::new();
     let mut all_ids = BTreeSet::new();
-    let mut next_num = 100_001u64;
+    let mut next_label = 1u64;
+    let mut next_id = 100_001u64;
     let mut add = |st: &mut State, owner: Seat, zone: ZoneKind, kind: &str| {
-        let name = format!("<{next_num}>");
-        let id = add_card(st, owner, zone, &name, kind, next_num);
-        next_num = id + 1;
+        let name = format!("<{next_label}>");
+        next_label += 1;
+        let id = add_card(st, owner, zone, &name, kind, next_id);
+        next_id = id + 1;
         all_names.insert(name);
         all_ids.insert(id);
         id
