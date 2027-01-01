@@ -1035,6 +1035,9 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
                         if b.tapped != a.tapped {
                             o.tapped = b.tapped;
                         }
+                        if b.seen != a.seen {
+                            o.seen = b.seen.clone();
+                        }
                         if b.links != a.links {
                             o.links = b.links.clone();
                         }
