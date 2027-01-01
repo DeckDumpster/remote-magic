@@ -1585,7 +1585,11 @@ async fn a_draw_a_cast_and_a_death_fly_from_place_to_place_in_both_browsers() {
     let entity = |m: &Moved| m.label == "Mirror Entity" && m.cls.contains("tile");
     let cast = flight(&mine, "my cast", entity).await;
     near("cast from", cast.from, from);
-    near("cast to", cast.to, centre(&mine, &card("Mirror Entity")).await);
+    near(
+        "cast to",
+        cast.to,
+        centre(&mine, &card("Mirror Entity")).await,
+    );
     assert_eq!(cast.duration, 430.0);
     eval(&mine, "window.__release()").await;
     settled(&mine).await;
@@ -1605,7 +1609,11 @@ async fn a_draw_a_cast_and_a_death_fly_from_place_to_place_in_both_browsers() {
     near("spell to", cast.to, centre(&mine, "#stack .sc").await);
     let seen = flight(&theirs, "their spell", spell).await;
     near("seen spell from", seen.from, centre(&theirs, backs).await);
-    near("seen spell to", seen.to, centre(&theirs, "#stack .sc").await);
+    near(
+        "seen spell to",
+        seen.to,
+        centre(&theirs, "#stack .sc").await,
+    );
     settled(&mine).await;
 
     // A creature dying: from its place on the board to its owner's graveyard.
@@ -1647,9 +1655,9 @@ async fn a_hidden_card_flies_from_the_backs_and_is_not_named() {
     // One of seat 1's that no other card shares a name with.
     let all: Vec<_> = state.objects.values().collect();
     let alone = |name: &str| all.iter().filter(|o| o.looks.name == name).count() == 1;
-    let hidden = all.iter().find(|o| {
-        o.zone == record::ZoneKind::Hand && o.controller == 1 && alone(&o.looks.name)
-    });
+    let hidden = all
+        .iter()
+        .find(|o| o.zone == record::ZoneKind::Hand && o.controller == 1 && alone(&o.looks.name));
     let name = hidden.unwrap().looks.name.clone();
     let id = id_of(&state, 1, &name);
     let table = live.table(state);
@@ -1698,8 +1706,17 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     let heard = "window.__heard";
 
     // Off each time the page opens.
-    assert_eq!(meaning(&mine, "#sound").await, "Sound is off\nClick to turn it on");
-    send(&mine, &table, 1, json!({ "player": { "life": { "seat": 1, "delta": -3 } } })).await;
+    assert_eq!(
+        meaning(&mine, "#sound").await,
+        "Sound is off\nClick to turn it on"
+    );
+    send(
+        &mine,
+        &table,
+        1,
+        json!({ "player": { "life": { "seat": 1, "delta": -3 } } }),
+    )
+    .await;
     let float = |m: &Moved| m.cls == "float";
     until(&mine, "window.__moves.some((m) => m.cls === 'float')").await;
     let rose = moves(&mine).await.into_iter().find(float).unwrap();
@@ -1710,9 +1727,18 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     assert_eq!(eval(&mine, heard).await, json!([]));
 
     tap_on(&mine, "#sound").await;
-    assert_eq!(meaning(&mine, "#sound").await, "Sound is on\nClick to turn it off");
+    assert_eq!(
+        meaning(&mine, "#sound").await,
+        "Sound is on\nClick to turn it off"
+    );
     forget(&mine).await;
-    send(&mine, &table, 1, json!({ "player": { "life": { "seat": 0, "delta": 2 } } })).await;
+    send(
+        &mine,
+        &table,
+        1,
+        json!({ "player": { "life": { "seat": 0, "delta": 2 } } }),
+    )
+    .await;
     until(&mine, "window.__heard.includes(520)").await;
 
     // Your own tap is not marked for you, and is for the other player.
@@ -1733,7 +1759,10 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     // A counter of your own is marked for you too.
     point(&mine, &card("Sol Ring")).await;
     press(&mine, "+").await;
-    assert_eq!(eval(&mine, &marked(&card("Sol Ring"))).await, json!("#f0c565"));
+    assert_eq!(
+        eval(&mine, &marked(&card("Sol Ring"))).await,
+        json!("#f0c565")
+    );
     settled(&mine).await;
 
     tap_on(&mine, "#sound").await;
@@ -1746,7 +1775,13 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     let cast = id_of(&dealt(2, false), 0, "Mirror Entity");
     eval(&mine, "window.__freeze = true").await;
     let to = json!({ "seat": 0, "zone": "battlefield", "place": "top" });
-    send(&mine, &table, 0, json!({ "move": { "from": { "cards": [cast] }, "to": to } })).await;
+    send(
+        &mine,
+        &table,
+        0,
+        json!({ "move": { "from": { "cards": [cast] }, "to": to } }),
+    )
+    .await;
     let flying = "#me .tile.flying[aria-label=\"Mirror Entity\"]";
     until(&mine, &format!("!!document.querySelector(`{flying}`)")).await;
     let halfway = format!(
@@ -1754,7 +1789,10 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     );
     let [x, y]: [f64; 2] = serde_json::from_value(eval(&mine, &halfway).await).unwrap();
     click_with(&mine, Point { x, y }, SHIFT).await;
-    assert_eq!(count(&mine, &format!("{}.tapped", card("Mirror Entity"))).await, 1);
+    assert_eq!(
+        count(&mine, &format!("{}.tapped", card("Mirror Entity"))).await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -1774,10 +1812,20 @@ async fn asked_for_less_motion_nothing_flies() {
     point(&page, &card("Lotho, Corrupt Shirriff")).await;
     press(&page, "g").await;
     settled(&page).await;
-    send(&page, &table, 1, json!({ "player": { "life": { "seat": 0, "delta": -3 } } })).await;
+    send(
+        &page,
+        &table,
+        1,
+        json!({ "player": { "life": { "seat": 0, "delta": -3 } } }),
+    )
+    .await;
     until(&page, "window.__heard.includes(140)").await;
     send(&page, &table, 1, json!("next_turn")).await;
-    until(&page, "document.querySelector('#turn').textContent.includes('turn 8')").await;
+    until(
+        &page,
+        "document.querySelector('#turn').textContent.includes('turn 8')",
+    )
+    .await;
     assert_eq!(eval(&page, "window.__moves").await, json!([]));
     assert_eq!(count(&page, "#fx *").await, 0);
 
@@ -1787,9 +1835,8 @@ async fn asked_for_less_motion_nothing_flies() {
     send(&page, &table, 1, tap).await;
     let ring = format!("{}.ping.tapped", card("Sol Ring"));
     until(&page, &format!("!!document.querySelector(`{ring}`)")).await;
-    let still = format!(
-        "getComputedStyle(document.querySelector(`{ring} .in`), '::after').animationName"
-    );
+    let still =
+        format!("getComputedStyle(document.querySelector(`{ring} .in`), '::after').animationName");
     assert_eq!(eval(&page, &still).await, json!("none"));
 }
 
