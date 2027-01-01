@@ -26,7 +26,10 @@ const mulligans = (n) => (n ? `, ${n} mulligan${n === 1 ? "" : "s"}` : "");
 function write() {
   const { view } = ui, hands = view.facts.first_hands?.value;
   box.hidden = !hands || ui.over;
-  if (box.hidden) return lay(cards, []);
+  if (box.hidden) {
+    paint(row, "");
+    return lay(cards, []);
+  }
   const you = view.you, seats = Object.keys(view.players).map(Number).sort((a, b) => a - b);
   const still = seats.filter((s) => !view.players[s].out), kept = hands.kept.includes(you), playing = still.includes(you);
   // The one chosen goes first, or if that one is out, the next still in.
