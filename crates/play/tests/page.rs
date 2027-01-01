@@ -151,18 +151,23 @@ async fn point(page: &Page, css: &str) {
 
 async fn click(page: &Page, at: Point, times: i64) {
     for n in 1..=times {
-        for kind in [
-            DispatchMouseEventType::MousePressed,
-            DispatchMouseEventType::MouseReleased,
-        ] {
-            let mouse = DispatchMouseEventParams::builder()
-                .r#type(kind)
-                .x(at.x)
-                .y(at.y)
-                .button(MouseButton::Left)
-                .click_count(n);
-            page.execute(mouse.build().unwrap()).await.unwrap();
-        }
+        nth_click(page, at, n).await;
+    }
+}
+
+/// One click, the `n`th of those that make up a double click and the like.
+async fn nth_click(page: &Page, at: Point, n: i64) {
+    for kind in [
+        DispatchMouseEventType::MousePressed,
+        DispatchMouseEventType::MouseReleased,
+    ] {
+        let mouse = DispatchMouseEventParams::builder()
+            .r#type(kind)
+            .x(at.x)
+            .y(at.y)
+            .button(MouseButton::Left)
+            .click_count(n);
+        page.execute(mouse.build().unwrap()).await.unwrap();
     }
 }
 
@@ -822,6 +827,10 @@ fn moved(before: &Places, after: &Places, card: &str, [dx, dy]: [f64; 2]) {
     );
 }
 
+/// No card of the hand is on its way elsewhere. Asked of the page, not of two positions some time
+/// apart: a machine that draws no frame in between leaves a card standing where it set out from.
+const HAND_STILL: &str = "document.getAnimations().every((a) => !a.effect.target.matches('.slot'))";
+
 /// Reaches for the hand until the card in it holds still under the pointer, and says where.
 async fn reach(page: &Page, name: &str) -> Point {
     let low = Point {
@@ -831,16 +840,17 @@ async fn reach(page: &Page, name: &str) -> Point {
     mouse(page, DispatchMouseEventType::MouseMoved, low, false, 0).await;
     let slot = format!("#hand .slot:has([aria-label=\"{name}\"])");
     let mut was = Point { x: 0.0, y: 0.0 };
-    for _ in 0..100 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    for _ in 0..10 {
+        until(page, HAND_STILL).await;
         let at = centre(page, &slot).await;
-        mouse(page, DispatchMouseEventType::MouseMoved, at, false, 0).await;
         if (at.x - was.x).abs() < 0.5 && (at.y - was.y).abs() < 0.5 {
             return at;
         }
+        // Moving there can open or shut the hand, and so move the card again.
+        mouse(page, DispatchMouseEventType::MouseMoved, at, false, 0).await;
         was = at;
     }
-    panic!("{name} never held still");
+    panic!("{name} never held still under the pointer");
 }
 
 /// Drags one of your cards by what is given.
@@ -902,7 +912,11 @@ async fn a_slid_card_stays_where_it_is_put_and_nothing_else_moves() {
     let at = reach(&page, "Mirror Entity").await;
     let next_frame = "document.getAnimations().filter((a) => a.effect.target.matches('.slot')).forEach((a) => a.finish())";
     eval(&page, next_frame).await;
-    click(&page, at, 2).await;
+    click(&page, at, 1).await;
+    // Another card has come under the pointer by the second click: the first one's is still played.
+    let shifted = "document.querySelector('#hand').style.translate = '-140px 0'";
+    eval(&page, shifted).await;
+    nth_click(&page, at, 2).await;
     assert_eq!(count(&page, &card("Mirror Entity")).await, 1);
     let shown = places(&page).await;
     stayed(&before, &shown, &[]);

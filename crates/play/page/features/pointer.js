@@ -237,9 +237,16 @@ addEventListener("pointerup", (e) => {
   }
 });
 
-table.addEventListener("dblclick", (e) => {
-  const el = e.target.closest(".slot")?.firstElementChild;
-  if (el?.dataset.ids) play.play(Number(el.dataset.ids));
+// A double click plays the card in hand that its first click was on: the hand moves as it opens, so
+// the second can find another card under the pointer.
+let first;
+table.addEventListener("mousedown", (e) => {
+  if (e.detail < 2) first = e.target.closest(".slot")?.firstElementChild?.dataset.ids;
+});
+table.addEventListener("dblclick", () => {
+  if (!ui.view?.objects[first]) return;
+  shut();
+  play.play(Number(first));
 });
 
 // A click on your library offers to draw; cast.js has what the other piles do.
