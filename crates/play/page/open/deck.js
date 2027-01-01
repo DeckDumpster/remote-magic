@@ -31,4 +31,8 @@ const wrong = receive(location.hash.slice(1));
 if (wrong) {
   document.querySelector("[role=status]").textContent = wrong;
   document.querySelector("#on").hidden = false;
-} else location.replace("/");
+} else {
+  // The next request says where it came from, which must not be the deck.
+  history.replaceState(null, "", location.pathname);
+  location.replace("/");
+}
