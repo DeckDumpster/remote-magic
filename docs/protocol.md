@@ -219,12 +219,13 @@ begins. Holds the seat's entire `record::View` and complete per-seat log so far.
     "facts": {}
   },
   "log": [
-    { "seq": 2, "text": "You tapped Bear" },
-    { "seq": 3, "text": "You put back ...", "undoes": 2 }
+    { "seq": 2, "text": "You tapped Bear", "by": 0 },
+    { "seq": 3, "text": "You put back ...", "by": 0, "undoes": 2 }
   ]
 }
 ```
-`undoes` is included on undo log entries and omitted otherwise.
+`by` is the seat that acted, which the text already names. `undoes` is included on undo log entries
+and omitted otherwise.
 
 #### `update`
 Broadcast to every connection of each seat after an action is written and synced to disk. Holds
@@ -241,7 +242,7 @@ only what changed in that seat's view, that seat's log line, and moved cards.
     "unseen": [{ "zone": "hand", "owner": 0, "count": 1 }],
     "facts": {}
   },
-  "log": { "seq": 4, "text": "You moved Bear onto the battlefield" },
+  "log": { "seq": 4, "text": "You moved Bear onto the battlefield", "by": 0 },
   "moves": [
     {
       "from_id": 10,

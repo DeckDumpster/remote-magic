@@ -10,8 +10,9 @@ export function seat() {
   return { join, secret: localStorage.getItem(key) };
 }
 
-// Puts what an update says has changed into a view.
-function apply(view, delta) {
+// A view with what an update says has changed. The one drawn before stays as it was, to be compared.
+function apply(was, delta) {
+  const view = { ...was, players: { ...was.players }, objects: { ...was.objects }, facts: { ...was.facts } };
   if (delta.moment) view.moment = delta.moment;
   Object.assign(view.players, delta.players);
   for (const id of delta.gone ?? []) delete view.objects[id];
@@ -21,6 +22,7 @@ function apply(view, delta) {
     if (fact) view.facts[name] = fact;
     else delete view.facts[name];
   }
+  return view;
 }
 
 // Lines that did not undo another, newest last; what `undo the last thing` works back through.
@@ -33,15 +35,16 @@ const renamed = new Map();
 export const now = (id) => (renamed.has(id) ? now(renamed.get(id)) : id);
 
 // The server's view with this page's unanswered actions done to it. Each says what should be, not
-// what to add, so doing one again to a view that already has it changes nothing.
-function show() {
+// what to add, so doing one again to a view that already has it changes nothing. `news` says what
+// brought the change, for the page to show it moving.
+function show(news) {
   const guesses = [...waiting.values()].filter((w) => w.guess);
   let view = base;
   if (guesses.length) {
     view = structuredClone(base);
     for (const w of guesses) w.guess(view, now);
   }
-  on.show(view);
+  on.show(view, news);
 }
 
 const entry = (line) => line.undoes === undefined && log.push(line.seq);
@@ -51,7 +54,7 @@ function send(message, wait) {
   return new Promise((answer) => {
     waiting.set(id, { ...wait, answer });
     // The action may be worked out from the table as it will look.
-    if (wait.guess) show();
+    if (wait.guess) show({ by: base.you, mine: true });
     socket.send(JSON.stringify({ ...message(), id }));
   });
 }
@@ -78,9 +81,9 @@ export function connect(join, secret, page) {
       [base, seq] = [message.view, message.seq];
       log.length = 0;
       message.log.forEach(entry);
-      show();
+      show({ reset: true });
     } else if (message.type === "update") {
-      apply(base, message.delta);
+      base = apply(base, message.delta);
       seq = message.seq;
       entry(message.log);
       for (const { from_id, to_id } of message.moves ?? []) {
@@ -88,7 +91,7 @@ export function connect(join, secret, page) {
         renamed.set(from_id, to_id);
         on.renamed(from_id, to_id);
       }
-      show();
+      show({ by: message.log.by, moves: message.moves ?? [], undid: message.log.undoes !== undefined });
     } else {
       const wait = waiting.get(message.id);
       waiting.delete(message.id);
