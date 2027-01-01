@@ -77,7 +77,7 @@ export function attach(ids, host) {
 // `cards` are [id, spot] on the board of `seat`.
 export function slide(seat, cards) {
   const moving = new Set(cards.map(([id]) => id)), seen = spots.get(seat);
-  const others = arranged(seat) ? [] : board(seat).filter((c) => !moving.has(c.id) && seen.has(c.id)).map((c) => [c.id, [seen.get(c.id).x, seen.get(c.id).y].map((v) => within(v, 0, 1))]);
+  const others = arranged(seat) ? [] : board(seat).filter((c) => !moving.has(c.id) && !c.attached && seen.has(c.id)).map((c) => [c.id, [seen.get(c.id).x, seen.get(c.id).y].map((v) => within(v, 0, 1))]);
   act({ slide: { seat, cards, others } }, guess.slide(seat, cards, others));
 }
 

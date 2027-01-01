@@ -52,6 +52,8 @@ export function read(view, id) {
     attacking: link(o, "attacks") !== undefined,
     target: link(o, "attacks") ?? null,
     blocking: link(o, "blocks") !== undefined,
+    // To a card or a player: such a card has no place of its own on a board.
+    attached: link(o, "attached_to") !== undefined,
   };
 }
 

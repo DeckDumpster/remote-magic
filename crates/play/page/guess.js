@@ -35,7 +35,6 @@ export const move = (ids, to, spots = []) => (view, now) => {
         untie(view, id);
         if (o.zone === "battlefield" && o.kind !== "card") return delete view.objects[id];
         Object.assign(o, { tapped: false, damage: 0, counters: {}, links: [] });
-        for (const name of ["markers", "note", "boost", "fresh", "face_down"]) delete o.facts?.[name];
         if (to.zone === "battlefield") put(o, "fresh", true);
       }
       if (to.zone === "library") {

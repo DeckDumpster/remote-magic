@@ -93,7 +93,7 @@ function slide(h, seat, field) {
   const seen = spots.get(seat), r = field.getBoundingClientRect(), sign = seat === ui.view.you ? 1 : -1;
   const dx = (sign * h.dx) / r.width, dy = (sign * h.dy) / r.height;
   const lead = h.all.at(-1), whole = h.one && !h.alone ? h.all : h.ids;
-  const ids = whole.filter((id) => seen.has(id) && play.card(id).host === null);
+  const ids = whole.filter((id) => seen.has(id) && !play.card(id).attached);
   if (!ids.length) return redraw();
   const goal = new Map(ids.map((id) => {
     const p = seen.get(id);

@@ -2,7 +2,6 @@
 export const menu = []; // what a card's menu offers
 export const keys = []; // { key, run(event) }
 export const drawn = []; // run after every draw
-export const drops = []; // where something dragged can be let go
 
 // A key goes to each in turn until one says it has dealt with it. Letters go by either case.
 addEventListener("keydown", (event) => {

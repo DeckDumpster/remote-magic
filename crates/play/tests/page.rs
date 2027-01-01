@@ -904,6 +904,55 @@ async fn a_slid_card_stays_where_it_is_put_and_nothing_else_moves() {
     tap_on(&page, "[data-tidy]").await;
     settled(&page).await;
     assert_eq!(count(&page, "[data-tidy]").await, 0);
+
+    // An opponent's card slides too, on a board drawn turned.
+    let theirs = "#opps .tile[aria-label=\"Sol Ring\"]";
+    let seat = format!("document.querySelector(`{theirs}`).closest('.seat').dataset.seat");
+    let seat = eval(&page, &seat).await.as_str().unwrap().to_string();
+    let was = centre(&page, theirs).await;
+    slide(&page, theirs, 30.0, 40.0).await;
+    settled(&page).await;
+    lands(centre(&page, theirs).await, by(was, 30.0, 40.0));
+
+    // One of yours dropped on their board lands there.
+    let mine = card("Nighthawk Scavenger");
+    let from = by(centre(&page, &mine).await, 0.0, 8.0);
+    let field = format!(".seat[data-seat=\"{seat}\"] .field");
+    let to = centre(&page, &field).await;
+    drag(&page, from, to, 0).await;
+    settled(&page).await;
+    let there = format!("{field} .tile[aria-label=\"Nighthawk Scavenger\"]");
+    lands(centre(&page, &there).await, by(to, 0.0, -8.0));
+
+    // A card attached to a player stays, and does not get the rest of what is slid refused.
+    let mut state = dealt(2, false);
+    let curse = add(&mut state, 0, Battlefield, "Arcane Signet");
+    let link = Link {
+        name: "attached_to".into(),
+        to: Target::Player(1),
+    };
+    state.objects.get_mut(&curse).unwrap().links.push(link);
+    let table = live.table(state);
+    let page = slow(&browser, &live.url(&table, 0)).await;
+    let lotho = card("Lotho, Corrupt Shirriff");
+    for name in ["Arcane Signet", "Lotho, Corrupt Shirriff"] {
+        click_with(&page, centre(&page, &card(name)).await, META).await;
+    }
+    let was = centre(&page, &lotho).await;
+    slide(&page, &lotho, 12.0, 40.0).await;
+    settled(&page).await;
+    lands(centre(&page, &lotho).await, by(was, 12.0, 40.0));
+}
+
+fn lands(at: Point, goal: Point) {
+    assert!(
+        (at.x - goal.x).abs() <= 3.0 && (at.y - goal.y).abs() <= 3.0,
+        "at {},{}, not {},{}",
+        at.x,
+        at.y,
+        goal.x,
+        goal.y
+    );
 }
 
 /// The `menus` part of `mockup/check-feel.mjs`: click opens the card's menu, shift-click taps.
@@ -986,6 +1035,38 @@ async fn a_click_opens_the_menu_and_shift_click_taps() {
     tap_on(&page, "#bar [data-do=play]").await;
     assert_eq!(count(&page, &card("Mirror Entity")).await, 1);
     assert_eq!(open().await, 0);
+    settled(&page).await;
+
+    // The other keys.
+    point(&page, &lotho).await;
+    press(&page, "-").await;
+    assert_eq!(count(&page, &format!("{lotho} .coin")).await, 0);
+    press(&page, "u").await;
+    assert_eq!(count(&page, &tapped).await, 0);
+    settled(&page).await;
+    slide(&page, &lotho, 12.0, 40.0).await;
+    settled(&page).await;
+    assert_eq!(count(&page, "[data-tidy]").await, 1);
+    press(&page, "y").await;
+    assert_eq!(count(&page, "[data-tidy]").await, 0);
+    settled(&page).await;
+    let sol = card("Sol Ring");
+    let captain = card("Captain Lannery Storm");
+    for (css, key, pile) in [
+        (&sol, "h", "hand"),
+        (&lotho, "g", "graveyard"),
+        (&captain, "e", "exile"),
+    ] {
+        point(&page, css).await;
+        press(&page, key).await;
+        assert_eq!(count(&page, css).await, 0, "{key}");
+        settled(&page).await;
+        let holds = match pile {
+            "hand" => "#hand [aria-label=\"Sol Ring\"]".to_string(),
+            _ => format!("#me .pile[data-pile^={pile}]:not(.none)"),
+        };
+        assert_eq!(count(&page, &holds).await, 1, "{key}");
+    }
 }
 
 /// The `piles` part of `mockup/check-feel.mjs`: each card in a pile can be handled by itself.
