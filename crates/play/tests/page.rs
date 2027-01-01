@@ -3765,6 +3765,7 @@ async fn a_card_with_no_power_and_toughness_shows_what_it_is_given() {
     for name in ["Buster Sword", "Swamp", LANNERY] {
         add(&mut state, 0, Battlefield, name);
     }
+    add(&mut state, 1, Battlefield, "Sol Ring");
     let (mine, theirs) = pair(&live, &browser, state, 1).await;
     let [sword, swamp, creature] = ["Buster Sword", "Swamp", LANNERY].map(|name| on(0, name));
     let step = |what: &str, by: i32| format!("#pop [data-do=\"{what}\"][data-v=\"{by}\"]");
