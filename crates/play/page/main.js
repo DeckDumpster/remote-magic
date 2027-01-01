@@ -2,7 +2,7 @@
 import { connect, seat } from "./connect.js";
 import "./features.js";
 import "./lists.js";
-import { draw } from "./table.js";
+import { draw, redraw } from "./table.js";
 
 const line = document.querySelector("#line");
 const say = (text) => {
@@ -10,13 +10,11 @@ const say = (text) => {
   line.hidden = !text;
 };
 
-let view = null;
-const show = (next) => {
-  view = next;
+const show = (view) => {
   say("");
   draw(view);
 };
-addEventListener("resize", () => view && draw(view));
+addEventListener("resize", redraw);
 
 const { join, secret } = seat();
 if (secret) connect(join, secret, { show, say });

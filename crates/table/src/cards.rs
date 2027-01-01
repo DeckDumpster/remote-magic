@@ -17,7 +17,8 @@ pub const BOOST: &str = "boost";
 pub const BACK_FACE: &str = "back_face";
 pub const OTHER_FACE: &str = "other_face";
 pub const PRINTED_PT: &str = "printed_pt";
-/// What the page draws of a card: `{"art": address, "back_art": address}`.
+/// What the page draws of a card: its art and its full picture, then those of its back face:
+/// `{"art": address, "image": address, "back_art": address, "back": address}`.
 pub const PICTURES: &str = "pictures";
 /// The mana a card can make, as colour letters.
 pub const MAKES: &str = "makes";

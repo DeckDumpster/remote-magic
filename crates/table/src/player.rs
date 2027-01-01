@@ -10,6 +10,26 @@ use crate::{Refusal, board, combat, fact, sees, turn, visible};
 
 pub const COMMANDER_DAMAGE: &str = "commander_damage";
 pub const COMMANDER_TAX: &str = "commander_tax";
+/// The game's fact naming each commander: `{"<root id>": {"name": name, "owner": seat}}`.
+pub const COMMANDERS: &str = "commanders";
+
+/// Commander damage and tax are kept by a commander's first id, which alone does not say which
+/// card that is. Names those that everyone knows as the game starts.
+pub(crate) fn name_commanders(state: &mut State) {
+    let named: serde_json::Map<String, serde_json::Value> = state
+        .objects
+        .iter()
+        .filter(|(_, o)| o.facts.contains_key("commander") && o.card_known == Known::All)
+        .map(|(id, o)| {
+            let named = serde_json::json!({ "name": o.name(), "owner": o.owner });
+            (id.to_string(), named)
+        })
+        .collect();
+    if !named.is_empty() {
+        let named = fact(serde_json::Value::Object(named), Known::All);
+        state.facts.insert(COMMANDERS.into(), named);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

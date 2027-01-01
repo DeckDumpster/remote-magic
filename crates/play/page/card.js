@@ -1,6 +1,10 @@
 // One card as the table draws it, read out of a seat's view.
+import { esc } from "./text.js";
+
 const fact = (o, name) => o.facts?.[name]?.value;
 const link = (o, name) => o.links?.find((l) => l.name === name)?.to;
+
+export const who = (view, seat) => (seat === view.you ? "You" : (view.players[seat]?.name ?? ""));
 
 export function read(view, id) {
   const o = view.objects[id];
@@ -11,6 +15,7 @@ export function read(view, id) {
   const looks = [o.looks.power, o.looks.toughness];
   const base = down && !set ? ["2", "2"] : looks;
   const printed = down ? ["2", "2"] : (set ?? looks);
+  const back = fact(o, "back_face");
   return {
     id: Number(id),
     place: o.place,
@@ -24,7 +29,10 @@ export function read(view, id) {
     colors: o.looks.colors ?? [],
     abilities: o.looks.abilities ?? [],
     makes: down ? [] : (fact(o, "makes") ?? []),
-    art: (fact(o, "back_face") && pictures?.back_art) || pictures?.art || null,
+    art: (back && pictures?.back_art) || pictures?.art || null,
+    full: (back && pictures?.back) || pictures?.image || null,
+    // Which card a face-down one is, for a seat that may know.
+    known: down ? (o.card?.name ?? "") : "",
     base: base[0] == null ? null : base,
     printed,
     setByHand: set !== undefined,
@@ -38,6 +46,7 @@ export function read(view, id) {
     at: fact(o, "position") ?? null,
     host: link(o, "attached_to")?.object ?? null,
     attacking: link(o, "attacks") !== undefined,
+    target: link(o, "attacks") ?? null,
     blocking: link(o, "blocks") !== undefined,
   };
 }
@@ -50,6 +59,43 @@ export function size(c) {
   const printed = c.printed.map((x) => parseInt(x) || 0);
   const plain = !n && !c.boost[0] && !c.boost[1] && !c.setByHand;
   return { text: plain ? c.base : now, now, way: plain ? 0 : Math.sign(now[0] + now[1] - printed[0] - printed[1]) };
+}
+
+// The card itself, large. Its name and numbers lie under its picture, and show where that can't.
+export function face(c) {
+  if (!c || c.down) return `<div class="b"></div>`;
+  const pt = size(c);
+  return `<b>${esc(c.name)}</b>${pt ? `<i>${esc(pt.text.join("/"))}</i>` : ""}${c.full ? `<img src="${esc(c.full)}" alt="" draggable="false">` : ""}`;
+}
+
+// A seat's cards in one zone, from the bottom of the pile up: null where this seat may not know.
+export function pile(view, zone, seat) {
+  const seen = Object.entries(view.objects).filter(([, o]) => o.zone === zone && o.owner === seat);
+  const unseen = view.unseen.filter((u) => u.zone === zone && u.owner === seat).reduce((n, u) => n + u.count, 0);
+  const cards = Array(seen.length + unseen).fill(null);
+  for (const [id, o] of seen) cards[o.place] = read(view, id);
+  return cards;
+}
+
+// Everything that is going on with a card, in words: each small badge has its line here.
+export function story(view, c) {
+  const lines = [], pt = size(c), add = (text, cls = "") => lines.push(`<li class="${cls}">${esc(text)}</li>`);
+  const sign = (n) => (n < 0 ? "−" : "+") + Math.abs(n), boosted = c.boost.some(Boolean);
+  const plus = (c.counters["+1/+1"] ?? 0) - (c.counters["−1/−1"] ?? 0);
+  if (pt && (pt.way || plus || c.setByHand || c.damage || boosted)) add(`${pt.now.join("/")}${c.printed[0] != null ? ` (printed ${c.printed.join("/")})` : ""}`, "h");
+  if (c.known) add(c.known, "h");
+  Object.entries(c.counters).forEach(([name, n]) => add(`${n} ${name} counter${n === 1 ? "" : "s"}`));
+  if (boosted) add(`${sign(c.boost[0])}/${sign(c.boost[1])}`, "t");
+  if (c.setByHand && c.base) add(`Set to ${c.base.join("/")} by hand`);
+  if (c.damage) add(`${c.damage} damage this turn`, "r");
+  c.marks.forEach(([name, lasts]) => add(lasts === "turn" ? name : `Gained: ${name}`, lasts === "turn" ? "t" : ""));
+  for (const [id, o] of Object.entries(view.objects)) if (link(o, "attached_to")?.object === c.id) add(`Wearing ${read(view, id).name}`);
+  if (c.target) add(`Attacking ${c.target.player !== undefined ? who(view, c.target.player) : view.objects[c.target.object] ? read(view, c.target.object).name : ""}`, "r");
+  if (c.blocking) add("Blocking", "b");
+  if (c.fresh) add("Arrived this turn");
+  if (c.owner !== c.controller) add(c.owner === view.you ? "You own this" : `${who(view, c.owner)} owns this`);
+  if (c.note) add(c.note);
+  return lines.join("");
 }
 
 // The commander's picture stands for its owner, where this seat may know it.

@@ -152,9 +152,16 @@ fn drawn(source: &Object) -> Facts {
     }
     if back_face(source)
         && let Some(pictures) = kept.get_mut(PICTURES)
-        && let Some(back) = pictures.value.get("back_art")
     {
-        pictures.value = serde_json::json!({ "art": back });
+        let mut front = serde_json::Map::new();
+        for (face, back) in [("art", "back_art"), ("image", "back")] {
+            if let Some(address) = pictures.value.get(back) {
+                front.insert(face.into(), address.clone());
+            }
+        }
+        if !front.is_empty() {
+            pictures.value = front.into();
+        }
     }
     kept
 }

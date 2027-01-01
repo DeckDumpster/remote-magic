@@ -22,8 +22,16 @@ is never sent to the server as part of the page's address, and remembers it in t
 Two facts on a card, supplied in the starting state and kept with the card across zones, each known
 only to those who may know which card it is:
 
-- `pictures`: `{ "art": "<address>", "back_art": "<address>" }` (`back_art` only for two faces)
+- `pictures`: `{ "art": "<address>", "image": "<address>", "back_art": "<address>", "back": "<address>" }`:
+  the art and the full card, then those of the back face (`back_art` and `back` only for two faces).
+  A copy of a turned-over card carries the back's as its `art` and `image`.
 - `makes`: the mana it can make, such as `["W", "B"]`
+
+### What a view carries for the page
+
+The game's `commanders` fact, known to all, names the commanders everyone knew as the game started:
+`{ "<id>": { "name": "<name>", "owner": 0 } }`. A player's `commander_damage` and `commander_tax`
+facts count by those ids.
 
 ### Create a table
 

@@ -7,11 +7,11 @@ const sizes = new Map(); // the card size each arranged board was last drawn at
 
 // Identical lands and tokens share one place. A face-down card never piles.
 const pilable = (c) => (c.token || c.land) && !c.down && !c.worn.length && !c.blocking;
-const likeness = (c) => JSON.stringify([c.at, c.name, c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.marks, c.note, c.base, c.attacking, c.token]);
+const likeness = (c) => JSON.stringify([c.at, c.name, c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.marks, c.note, c.base, c.target, c.token]);
 
 // This seat's cards on the battlefield as [key, html]. `mine` is the board of the one looking: every
 // other is turned to face them, so that its front row is nearest the middle.
-export function field(seat, cards, W, H, { mine, portraits }) {
+export function field(seat, cards, W, H, { mine, portraits, names }) {
   const K = Math.min(1.35, innerHeight / 800), out = [], groups = [];
   for (const c of cards) {
     const g = pilable(c) && groups.find((x) => pilable(x[0]) && likeness(x[0]) === likeness(c));
@@ -46,7 +46,7 @@ export function field(seat, cards, W, H, { mine, portraits }) {
   if (arranged && was?.W === W && was.H === H) p = plan(was.w);
   sizes.set(seat, { W, H, w: p.w });
 
-  const show = (ids, c, at) => out.push([ids.join(), tile(ids, c, { ...at, portraits })]);
+  const show = (ids, c, at) => out.push([ids.join(), tile(ids, c, { ...at, portraits, names })]);
   const put = (g, cx, cy, w) => {
     const c = g[0], h = w / WIDE, step = (c.attacking ? 14 : c.blocking ? 20 : 0) * (mine ? -1 : 1);
     const x = Math.max(4, Math.min(W - w - 4, cx - w / 2)), y = Math.max(2, Math.min(H - h - 2, cy - h / 2));

@@ -966,8 +966,19 @@ fn commander_damage_and_tax_persist_across_death_and_recast_for_partners() {
     let mut start = game(2);
     let c1 = add_commander(&mut start, 0, Command, "Thrasios");
     let c2 = add_commander(&mut start, 0, Command, "Tymna");
+    let unseen = add_commander(&mut start, 0, Library, "Kraum");
     let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");
     let mut table = Table::new(start, 1).unwrap();
+
+    // Damage is kept by a commander's first id; the game names those everyone knows.
+    let view = table.state().seen_by(1);
+    let named = &view.facts[table::player::COMMANDERS].value;
+    assert_eq!(
+        named[c1.to_string()],
+        serde_json::json!({ "name": "Thrasios", "owner": 0 })
+    );
+    assert_eq!(named[c2.to_string()]["name"], "Tymna");
+    assert!(named.get(unseen.to_string()).is_none(), "{named}");
 
     // Non-commander is refused.
     assert_eq!(
@@ -1293,7 +1304,9 @@ fn a_card_keeps_its_pictures_and_a_copy_takes_the_face_it_shows() {
         ["1", "1"],
         ["3", "2"],
     );
-    let pictures = serde_json::json!({ "art": "front", "back_art": "back" });
+    let pictures = serde_json::json!({
+        "art": "front", "image": "front-full", "back_art": "back", "back": "back-full"
+    });
     start.objects.get_mut(&dfc).unwrap().facts.insert(
         cards::PICTURES.into(),
         Fact {
@@ -1308,6 +1321,8 @@ fn a_card_keeps_its_pictures_and_a_copy_takes_the_face_it_shows() {
         found.any(|o| o.facts.contains_key(cards::PICTURES))
     };
     assert!(!told(&table), "a card in another's hand has no picture");
+    let sent = serde_json::to_string(&table.state().seen_by(1)).unwrap();
+    assert!(!sent.contains("-full"), "{sent}");
 
     act(&mut table, 0, move_cards(&[dfc], 0, Battlefield));
     let on_board = find(&table, "Delver");
@@ -1321,7 +1336,8 @@ fn a_card_keeps_its_pictures_and_a_copy_takes_the_face_it_shows() {
     act(&mut table, 0, copy);
     let mut copies = table.state().objects.values();
     let copy = copies.find(|o| o.kind == "copy").unwrap();
-    assert_eq!(copy.facts[cards::PICTURES].value["art"], "back");
+    let back = serde_json::json!({ "art": "back", "image": "back-full" });
+    assert_eq!(copy.facts[cards::PICTURES].value, back);
 
     act(&mut table, 0, move_cards(&[on_board], 0, Graveyard));
     let mut left = table.state().objects.values();
