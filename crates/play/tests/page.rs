@@ -3904,7 +3904,7 @@ async fn abilities_and_effects_are_given_by_name_and_show_as_words() {
     assert_eq!(count(&theirs, ".effects img, #pop img").await, 0);
     assert_eq!(count(&mine, chip).await, 2);
     press(&mine, "Escape").await;
-    press(&mine, "n").await;
+    press(&theirs, "n").await;
     says(&theirs, "#turn small", "turn 9").await;
     until(&theirs, &gone(&brief)).await;
     says(&theirs, &line, "Protection from red").await;
