@@ -1761,7 +1761,11 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
     assert_eq!(status, 200);
 
     let mut c0 = Client::connect(ws_request(&base1, &created.table, "ck-alice")).await;
-    assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+    let ServerMsg::Snapshot { log: rolls, .. } = c0.recv().await else {
+        panic!("no snapshot");
+    };
+    // No seed here, so either seat may have won; seat 1 has no connection, so seat 0 may choose.
+    c0.act_ok(Action::First(0)).await;
     c0.act_ok(Action::Player(PlayerChange::Life { seat: 0, delta: -7 }))
         .await;
     c0.act_ok(Action::NextTurn).await;
@@ -1778,7 +1782,8 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
         ServerMsg::Snapshot { view, log, .. } => {
             assert_eq!(view.players[&0].life, 33);
             assert_eq!(view.moment.turn, 2);
-            assert_eq!(log.len(), 2);
+            // The rolls, the choice, the life and the turn.
+            assert_eq!(log.len(), rolls.len() + 3);
         }
         other => panic!("{other:?}"),
     }
