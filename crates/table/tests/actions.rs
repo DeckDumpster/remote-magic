@@ -1477,7 +1477,7 @@ fn a_creature_type_is_one_in_any_capitals_outlasts_the_turn_and_is_undone() {
     };
 
     let first = act(&mut table, 0, give("Knight"));
-    act(&mut table, 0, give("KNIGHT"));
+    assert!(table.act(0, give("KNIGHT")).unwrap().is_empty());
     assert_eq!(types(&table), ["Knight"]);
     act(&mut table, 0, Action::NextTurn);
     assert_eq!(types(&table), ["Knight"]);
