@@ -332,28 +332,30 @@ impl Truth {
 
     /// The search must fail on each of these, made of something `seat` was really sent.
     pub fn assert_finds_a_leak(&self, seat: Seat, told: &[Told], unchanging: &BTreeSet<String>) {
-        let (frame, seq) = told
+        // The latest update with a card in another player's library or hand, whose name no card
+        // this seat sees shares. Players who are out took theirs with them, so it is not the last.
+        let (frame, id, hidden) = told
             .iter()
             .rev()
             .find_map(|t| {
                 let Told::Frame(frame) = t else { return None };
-                let value: Value = serde_json::from_str(frame).unwrap();
-                (value["type"] == "update").then(|| (value.clone(), value["seq"].as_u64().unwrap()))
+                let frame: Value = serde_json::from_str(frame).unwrap();
+                let seq = frame["seq"]
+                    .as_u64()
+                    .filter(|_| frame["type"] == "update")?;
+                let now = self.at(seq).unwrap();
+                let seen: BTreeSet<String> = now
+                    .objects
+                    .values()
+                    .filter(|o| sees(&o.seen, seat) || o.facts.contains_key("commander"))
+                    .flat_map(identity)
+                    .collect();
+                let (id, hidden) = now.objects.iter().find(|(_, o)| {
+                    !sees(&o.seen, seat) && o.owner != seat && !seen.contains(&o.looks.name)
+                })?;
+                Some((frame, id, hidden))
             })
-            .expect("no update to leak into");
-        let now = self.at(seq).unwrap();
-        // A card in another player's library, whose name no card this seat sees shares.
-        let seen: BTreeSet<String> = now
-            .objects
-            .values()
-            .filter(|o| sees(&o.seen, seat) || o.facts.contains_key("commander"))
-            .flat_map(identity)
-            .collect();
-        let (id, hidden) = now
-            .objects
-            .iter()
-            .find(|(_, o)| !sees(&o.seen, seat) && o.owner != seat && !seen.contains(&o.looks.name))
-            .expect("nothing is hidden from this seat");
+            .expect("nothing was ever hidden from this seat");
 
         let mut named = frame.clone();
         named["log"]["text"] = Value::from(format!("saw {}", hidden.looks.name));
