@@ -722,10 +722,16 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                     }
                 }
                 2 => {
-                    let names = ["Flying", "Haste", DOES_NOT_UNTAP, "goaded"];
-                    Change::Unmark {
-                        name: names[dice.under(names.len())].into(),
-                    }
+                    // A marker some card has, or there would rarely be one to take off.
+                    let marked = state
+                        .objects
+                        .iter()
+                        .find_map(|(id, o)| Some((*id, table::cards::markers(o).pop_first()?.0)));
+                    let (id, name) = marked.unwrap_or((0, "Flying".into()));
+                    return Action::Card(CardChange {
+                        cards: vec![id],
+                        change: Change::Unmark { name },
+                    });
                 }
                 3 => Change::Note(if dice.chance(2) {
                     Some(["copied", "pro red", "kept"][dice.under(3)].into())
