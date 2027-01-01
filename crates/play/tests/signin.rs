@@ -22,25 +22,30 @@ struct Site {
     server: Server,
     task: JoinHandle<()>,
     provider: FakeProvider,
+    /// The listening socket, held for as long as the site is: each server gets a handle on it, so
+    /// nothing else can take the port while one server has stopped and the next has not started.
+    port: std::net::TcpListener,
 }
 
 impl Site {
     async fn start(dir: &Path) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        port.set_nonblocking(true).unwrap();
+        let addr = port.local_addr().unwrap();
         let callback = format!("http://{addr}/auth/callback");
         let provider = FakeProvider::start_with_redirect(&callback).await;
         let config = provider.config();
-        Self::serve(dir, listener, provider, config).await
+        Self::serve(dir, port, provider, config).await
     }
 
     async fn serve(
         dir: &Path,
-        listener: tokio::net::TcpListener,
+        port: std::net::TcpListener,
         provider: FakeProvider,
         config: OidcConfig,
     ) -> Self {
-        let addr = listener.local_addr().unwrap();
+        let addr = port.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::from_std(port.try_clone().unwrap()).unwrap();
         let sign_in = SignIn::discover(config).await.unwrap();
         let (server, report) = Server::open(Config {
             dir: dir.to_path_buf(),
@@ -59,6 +64,7 @@ impl Site {
             server,
             task,
             provider,
+            port,
         }
     }
 
@@ -68,8 +74,7 @@ impl Site {
         change(&mut config);
         self.task.abort();
         let _ = self.task.await;
-        let listener = tokio::net::TcpListener::bind(self.addr).await.unwrap();
-        Self::serve(dir, listener, self.provider, config).await
+        Self::serve(dir, self.port, self.provider, config).await
     }
 
     fn origin(&self) -> String {
