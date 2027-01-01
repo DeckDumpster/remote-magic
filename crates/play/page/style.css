@@ -54,7 +54,7 @@ body{margin:0;background:#08070a;color:var(--ink);font:14px/1.35 ui-sans-serif,s
 .backs{display:flex;position:relative;padding-left:calc(var(--bw)*.45);cursor:pointer}.back{width:var(--bw);height:calc(var(--bw)*1.395);border-radius:calc(var(--bw,50px)*.08);background:var(--back);border:2px solid #120b06;box-shadow:0 2px 6px #000c;margin-left:calc(var(--bw)*-.45);rotate:var(--r);translate:0 var(--y)}.top-hand .back{margin-top:calc(var(--bw)*-.62)}
 .backs b{position:absolute;left:50%;translate:-50% 0;bottom:-15px;z-index:1;min-width:20px;text-align:center;border-radius:99px;background:#16130e;border:1px solid var(--gold);color:var(--gold);font-size:12px;padding:0 5px}
 #opps .piles{right:8px;top:9px;bottom:auto;gap:7px}#opps .seat:not(.wide) .pile{width:33px;font-size:8px;line-height:1}#opps .seat:not(.wide) .pile .img{height:44px;margin-bottom:2px}#opps .seat:not(.wide) .pile b{font-size:10.5px;min-width:16px;padding:0 3px;line-height:1.25}#opps .seat:not(.wide) .pile em{top:30px;font-size:8.5px}#opps .wide .piles{top:14px;right:12px}
-#opps .slim .hud{left:0;right:0;top:8px;flex-direction:column;gap:14px;text-align:center}#opps .slim .who{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:4px;align-self:stretch;padding:0 4px}#opps .slim .backs{order:3;align-self:center;--bw:26px;padding-left:20px}#opps .slim .back{margin-left:-20px}#opps .slim .piles{display:grid;grid-template-columns:33px 33px;justify-content:center;left:0;right:0;top:auto;bottom:12px;gap:10px 12px}#opps .slim{cursor:zoom-in;border-left:1px solid #000;border-right:1px solid #000}
+#opps .slim .hud{left:0;right:0;max-width:none;top:8px;flex-direction:column;gap:14px;text-align:center}#opps .slim .who{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:4px;align-self:stretch;padding:0 4px}#opps .slim .backs{order:3;align-self:center;--bw:26px;padding-left:20px}#opps .slim .back{margin-left:-20px}#opps .slim .piles{display:grid;grid-template-columns:33px 33px;justify-content:center;left:0;right:0;top:auto;bottom:12px;gap:10px 12px}#opps .slim{cursor:zoom-in;border-left:1px solid #000;border-right:1px solid #000}
 button,input{font:inherit;color:inherit}
 button{background:linear-gradient(#433c4f,#2a2533);border:1px solid #000;border-radius:8px;padding:5px 12px;font-weight:600;cursor:pointer;box-shadow:inset 0 1px 0 #ffffff38,0 2px 0 #0c0a10,0 3px 6px #0008;transition:filter .12s}button:hover{filter:brightness(1.28)}button:focus-visible,input:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 input{background:#0b090e;border:1px solid #000;border-radius:8px;padding:5px 10px;box-shadow:inset 0 2px 5px #000,0 1px 0 #ffffff26}input::placeholder{color:#8d8699}
@@ -96,7 +96,7 @@ body:not(.dragging) #hand .slot:hover~.slot .hc{translate:var(--push) -6px}body:
 button.on,button.go{background:linear-gradient(#ffdf94,#cf9a40);color:#1d1406;text-shadow:0 1px 0 #fff6}button:disabled{opacity:.4;cursor:default;filter:none}button:active{translate:0 2px}
 kbd{background:#0006;border:1px solid var(--line);border-radius:4px;padding:0 5px;font:12px ui-monospace,monospace}
 #turn{position:absolute;z-index:4;right:14px;top:14px;width:104px;height:64px;border-radius:14px;font-weight:700;line-height:1.2;background:linear-gradient(#ffdf94,#c9923a);color:#1d1406;border:1px solid #fff3;box-shadow:0 4px 0 #6b4714,0 8px 16px #000a}#turn small{display:block;font-weight:600;opacity:.75}#turn.wait{background:linear-gradient(#37323f,#1e1b24);color:var(--dim);box-shadow:0 4px 0 #0d0b10}
-.stand{position:absolute;z-index:4;right:14px;top:88px;width:104px;padding:3px 0;font-size:12.5px}.stand.mulligan{top:160px}#make{top:196px}#chance{top:230px}
+.stand{position:absolute;z-index:4;right:14px;top:86px;width:104px;padding:3px 0;font-size:12.5px}.stand.mulligan{top:144px}#make{top:173px}#chance{top:202px}
 /* the latest thing left to chance, on the line between the sides */
 #result{position:absolute;left:50%;translate:-50% -50%;z-index:9;max-width:60%;padding:5px 14px;border-radius:99px;background:#16130ef2;border:1px solid var(--gold);color:var(--gold);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;box-shadow:0 4px 14px #000a}
 #bar,#pop,dialog,.win{background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px var(--sel),0 12px 30px #000d;animation:in .1s ease-out}
@@ -134,7 +134,7 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 #banner{position:fixed;left:0;right:0;top:42%;text-align:center;font-size:44px;font-weight:800;letter-spacing:.02em;padding:14px;background:linear-gradient(90deg,transparent,#000d 30% 70%,transparent);color:var(--gold);text-shadow:0 2px 12px #000;opacity:0;pointer-events:none;z-index:40}
 /* the colour of whoever just touched a card */
 .tile.ping .in::after,.hc.ping::after,.sc.ping::after{content:"";position:absolute;inset:0;border-radius:inherit;animation:ping 1.5s ease-out var(--since,0ms) both;pointer-events:none;box-shadow:inset 0 0 0 3px var(--p),inset 0 0 26px var(--p)}@keyframes ping{0%,45%{opacity:1}100%{opacity:0}}
-#settings{top:124px}
+#settings{top:115px}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition:none!important}.tile.ping .in::after,.hc.ping::after,.sc.ping::after{animation:none}}
 
 /* before the game: one panel, raised like the menus */
@@ -157,7 +157,7 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 @media(max-width:600px){#lobby{padding:10px}#lobby .panel{padding:16px 14px}#lobby .list{grid-template-columns:1fr}#lobby .invite input{min-width:0}#lobby .row{flex-wrap:wrap}}
 
 /* the log, and what stands on your side for leaving */
-#turn.pass{font-size:12px}.stand.logs{top:264px}
+#turn.pass{font-size:12px}.stand.logs{top:231px}
 #pop .keys{display:grid;grid-template-columns:max-content 1fr;gap:3px 9px;align-items:baseline;max-height:38vh;overflow:auto;margin:0 0 8px;font-size:12.5px}#pop .keys dt{display:flex;gap:3px}#pop .keys dd{margin:0}
 #lobby .seats button{padding:1px 8px;margin-left:8px;font-size:12px}
 #side{position:fixed;right:132px;top:60px;bottom:120px;width:290px;z-index:19;background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d;border-radius:12px;overflow:auto;padding:6px 0}

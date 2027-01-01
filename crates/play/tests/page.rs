@@ -730,7 +730,7 @@ const OFF_MIDDLE: &str = r#"[...document.querySelectorAll('.seat')].flatMap((s) 
   return [...hand, off('land', s.querySelectorAll('.tile'))];
 })"#;
 
-/// What of a side's hand, portrait, piles and cards lies on another of them, or off its board.
+/// What of a side's hand, portrait, piles, buttons and cards lies on another of them, or off its board.
 const CROWDING: &str = r#"[...document.querySelectorAll('.seat')].flatMap((s) => {
   const board = s.getBoundingClientRect(), mine = !!s.closest('#me'), faults = [];
   const boxes = (css, root = s) => [...root.querySelectorAll(css)].map((e) => [e.className || e.tagName, e.getBoundingClientRect()]);
@@ -738,6 +738,7 @@ const CROWDING: &str = r#"[...document.querySelectorAll('.seat')].flatMap((s) =>
     hand: mine ? boxes('.hc', document.querySelector('#hand')) : boxes('.back, .backs b'),
     portrait: boxes('.face, .lifeN, .who > span, .who .zoom'),
     piles: boxes('.pile, .pile b'),
+    buttons: boxes('#turn, .stand'),
     cards: boxes('.tile'),
   };
   const names = Object.keys(parts);
@@ -775,7 +776,7 @@ async fn every_side_has_its_hand_and_cards_in_the_middle_and_nothing_crowds() {
                 }
             }
             let table = live.table(state);
-            for size in [[1288, 713], [1512, 840]] {
+            for size in [[1280, 720], [1288, 713], [1512, 840]] {
                 let what = format!("{seats} seats, {lands} lands, {size:?}");
                 let page = open(&browser, live.url(&table, 0), size).await;
                 until(&page, DRAWN).await;
