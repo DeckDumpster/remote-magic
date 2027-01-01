@@ -2765,7 +2765,15 @@ async fn the_rolls_wait_through_a_reload_and_a_restart_for_the_winner_to_choose(
             assert_eq!(held(view, seat), hands[usize::from(seat)]);
             clients.push(client);
         }
-        keep_all(&mut clients.iter_mut().collect::<Vec<_>>()).await;
+        let waiting = clients.iter_mut().enumerate();
+        let waiting = waiting.filter_map(|(seat, c)| (seat != other).then_some(c));
+        keep_all(&mut waiting.collect::<Vec<_>>()).await;
+        for _ in 1..players {
+            assert!(matches!(
+                clients[other].recv().await,
+                ServerMsg::Update { .. }
+            ));
+        }
         for client in &clients {
             let view = client.view.as_ref().unwrap();
             assert_eq!(view.moment.turn, 1);
