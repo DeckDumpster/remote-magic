@@ -9,6 +9,7 @@ import { esc, PLAYER } from "../text.js";
 
 const box = document.querySelector("#firsthand");
 const [title, cards, row] = box.children;
+const [buttons, list] = row.children;
 const TALL = 1.395, GAP = 12; // a card's shape
 // The card pointed at grows at least this much, and room is left at the ends of a row for it.
 const LEAST = 1.1;
@@ -29,7 +30,7 @@ function write() {
   const { view } = ui, hands = view.facts.first_hands?.value;
   box.hidden = !hands || ui.over;
   if (box.hidden) {
-    paint(row, "");
+    lay(buttons, []);
     return lay(cards, []);
   }
   const you = view.you, seats = Object.keys(view.players).map(Number).sort((a, b) => a - b);
@@ -46,7 +47,9 @@ function write() {
   });
   const waits = others.filter((s) => !hands.kept.includes(s)).map((s) => esc(who(view, s)));
   const keep = kept ? `<button disabled>Waiting for ${waits.join(" and ")}</button>` : `<button class="go" data-keep>Keep</button>`;
-  paint(row, `${playing ? `<button data-mulligan>Mulligan</button>${keep}` : ""}<ul>${states.join("")}</ul>`);
+  // Another player's choice must not move or replace a button that is being pressed.
+  lay(buttons, playing ? [["mulligan", `<button data-mulligan>Mulligan</button>`], ["keep", keep]] : []);
+  paint(list, states.join(""));
 
   const held = playing ? pile(view, "hand", you) : [];
   const table = box.parentElement.clientWidth, edges = getComputedStyle(box);

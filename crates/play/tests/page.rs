@@ -2770,10 +2770,20 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
     tap_on(page, &format!(".face[data-face=\"{first}\"]")).await;
     tap_on(page, "#pop [data-do=out]").await;
     until(page, &holds("#firsthand h2", "You play first")).await;
-    for seat in [next, third] {
-        pages[seat].bring_to_front().await.unwrap();
-        tap_on(&pages[seat], KEEP).await;
-        until(&pages[seat], &holds("#firsthand .row", "Waiting for")).await;
+    // Another's keep neither moves nor replaces a button, so that a press on one is not lost.
+    for (seat, watching, button) in [(next, third, KEEP), (third, next, "#firsthand [data-mulligan]")] {
+        let (page, other) = (&pages[seat], &pages[watching]);
+        until(other, STILL).await;
+        let place = format!("JSON.stringify(document.querySelector(`{button}`).getBoundingClientRect())");
+        let held = format!("(window.__button = document.querySelector(`{button}`), {place})");
+        let was = eval(other, &held).await;
+        page.bring_to_front().await.unwrap();
+        tap_on(page, KEEP).await;
+        until(page, &holds("#firsthand .row", "Waiting for")).await;
+        until(other, &there("#firsthand li.kept")).await;
+        let same = format!("window.__button === document.querySelector(`{button}`)");
+        assert_eq!(eval(other, &same).await, json!(true));
+        assert_eq!(eval(other, &place).await, was);
     }
 
     // The last one still choosing leaves, so the game begins.
