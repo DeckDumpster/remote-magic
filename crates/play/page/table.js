@@ -15,7 +15,9 @@ const SLIM = 104; // the width of an opponent's strip while another is zoomed in
 // What this screen alone is showing: the latest view, the opponents from left to right, and the one
 // zoomed in on, if any.
 // The cards picked, the pile spread out, and what the last draw worked out that dragging needs.
-export const ui = { view: null, others: [], zoom: null, sel: new Set(), fan: new Set(), portraits: {}, names: {} };
+// What is being aimed, the arrows of pointing until they fade, and how far each large cast card has
+// been dragged aside.
+export const ui = { view: null, others: [], zoom: null, sel: new Set(), fan: new Set(), portraits: {}, names: {}, aiming: null, pointed: [], aside: new Map() };
 export const shut = () => {
   ui.sel.clear();
   ui.fan.clear();
@@ -33,6 +35,8 @@ function boards(view) {
   cards.sort((a, b) => a.place - b.place || a.id - b.id);
   const ids = new Set(cards.map((c) => c.id)), attached = (c) => ids.has(c.host);
   const wearing = (id) => cards.filter((c) => c.host === id).flatMap((c) => [c, ...wearing(c.id)]);
+  const blocked = new Set(cards.map((c) => c.blocks));
+  for (const c of cards) c.blocked = blocked.has(c.id);
   const found = {};
   for (const c of cards.filter((c) => !attached(c))) (found[c.controller] ??= []).push(Object.assign(c, { worn: wearing(c.id) }));
   return found;
@@ -52,21 +56,34 @@ export function draw(view) {
   for (const set of [ui.sel, ui.fan]) for (const id of set) if (!view.objects[id]) set.delete(id);
   const seatClass = (i) => `seat ${view.moment.active === i ? "active" : ""} ${view.players[i].out ? "out" : ""}`;
 
-  const opps = $("#opps");
-  if (opps.children.length !== others.length) opps.innerHTML = others.map(() => `<section><div class="field"></div><div class="hud"></div><div class="piles"></div></section>`).join("");
-  let x = 0;
-  const places = others.map((i, n) => {
-    const section = opps.children[n], [f, h, p] = section.children;
+  const spans = {};
+  let left = 0;
+  for (const i of others) {
     const slim = ui.zoom !== null && ui.zoom !== i;
     const w = ui.zoom === null ? W / others.length : slim ? SLIM : W - SLIM * (others.length - 1);
+    spans[i] = { x: left, w, slim };
+    left += w;
+  }
+  // A board with blockers is laid out after the attackers they line up with, whose places `where`
+  // gathers.
+  const where = new Map(), laid = {}, late = (i) => (on[i] ?? []).some((c) => c.blocking);
+  for (const i of [...others, you].sort((a, b) => late(a) - late(b))) {
+    const mine = i === you, { x, w, slim } = mine ? { x: 0, w: W } : spans[i];
+    laid[i] = slim ? [] : field(i, on[i] ?? [], w, mine ? mh - PEEK : mid - 64, { mine, portraits, names, sel: ui.sel, fan: ui.fan, where, left: x });
+  }
+
+  const opps = $("#opps");
+  if (opps.children.length !== others.length) opps.innerHTML = others.map(() => `<section><div class="field"></div><div class="hud"></div><div class="piles"></div></section>`).join("");
+  const places = others.map((i, n) => {
+    const section = opps.children[n], [f, h, p] = section.children;
+    const { x, w, slim } = spans[i];
     const wide = w >= 1000, place = `left:${x}px;top:0;width:${w}px;height:${mid}px`;
-    x += w;
     section.dataset.seat = i;
     if (slim) section.dataset.zoom = i;
     else delete section.dataset.zoom;
     dress(section, `${seatClass(i)} ${slim ? "slim" : wide ? "wide" : ""}`, place);
     dress(f, "field", "top:64px");
-    lay(f, slim ? [] : field(i, on[i] ?? [], w, mid - 64, { mine: false, portraits, names, sel: ui.sel, fan: ui.fan }));
+    lay(f, laid[i]);
     paint(h, hud(view, i, wide ? 66 : 50, portraits, canZoom(i) ? { on: ui.zoom === i, key: n + 1 } : null));
     paint(p, piles(view, i));
     return [i, place];
@@ -78,7 +95,7 @@ export function draw(view) {
   section.dataset.seat = you;
   dress(section, seatClass(you), place);
   dress(mf, "field", `bottom:${PEEK}px`);
-  lay(mf, field(you, on[you] ?? [], W, mh - PEEK, { mine: true, portraits, names, sel: ui.sel, fan: ui.fan }));
+  lay(mf, laid[you]);
   paint(mhud, hud(view, you, 92, portraits));
   paint(mpiles, piles(view, you));
 

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use record::{Fact, Moment, Object, ObjectId, Player, Seat, Seq, Unseen, View};
 use serde::{Deserialize, Deserializer, Serialize};
-use table::{Action, CardMove, Refusal};
+use table::{Action, CardMove, Pointed, Refusal};
 
 /// Public information about a seated player (never includes the seat's secret).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +202,8 @@ pub enum ServerMsg {
         log: LogEntry,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         moves: Vec<CardMove>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pointed: Option<Pointed>,
     },
     Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,6 +286,8 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     log: LogEntry,
                     #[serde(default)]
                     moves: Vec<CardMove>,
+                    #[serde(default)]
+                    pointed: Option<Pointed>,
                 }
                 let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
                 Ok(ServerMsg::Update {
@@ -291,6 +295,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     delta: b.delta,
                     log: b.log,
                     moves: b.moves,
+                    pointed: b.pointed,
                 })
             }
             "reply" => {

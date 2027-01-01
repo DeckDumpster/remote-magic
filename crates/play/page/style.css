@@ -82,8 +82,8 @@ body:not(.dragging) #hand .slot:hover~.slot .hc{translate:var(--push) -6px}body:
 #tip2{position:fixed;z-index:75;max-width:230px;padding:6px 10px;border-radius:9px;font-size:12.5px;line-height:1.35;color:var(--dim);background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d;pointer-events:none;animation:in .09s ease-out}#tip2 b{display:block;color:var(--ink);font-size:13px}
 
 /* the spell everyone is looking at */
-#stack{position:absolute;right:148px;z-index:9;display:flex;translate:0 -50%}#stack .it{margin-left:-110px;animation:glow 2s infinite}#stack .it:first-child{margin-left:0}@keyframes glow{50%{filter:drop-shadow(0 0 16px #f0c565aa)}}
-.sc{position:relative;width:186px;height:260px;overflow:hidden;border-radius:10px;box-shadow:0 0 0 2px var(--gold),0 16px 40px #000d}
+#stack{position:absolute;right:148px;z-index:9;display:flex;translate:0 -50%}#stack .it{display:grid;gap:7px;justify-items:center;margin-left:-110px;animation:glow 2s infinite}#stack .row{display:flex;gap:5px}#stack .row button{padding:4px 9px}#stack .it:first-child{margin-left:0}@keyframes glow{50%{filter:drop-shadow(0 0 16px #f0c565aa)}}
+.sc{cursor:grab;touch-action:none;position:relative;width:186px;height:260px;overflow:hidden;border-radius:10px;box-shadow:0 0 0 2px var(--gold),0 16px 40px #000d}
 
 /* controls: raised like the cards, gold for the main choice */
 button.go{background:linear-gradient(#ffdf94,#cf9a40);color:#1d1406;text-shadow:0 1px 0 #fff6}button:disabled{opacity:.4;cursor:default;filter:none}button:active{translate:0 2px}
@@ -92,9 +92,16 @@ kbd{background:#0006;border:1px solid var(--line);border-radius:4px;padding:0 5p
 .stand{position:absolute;z-index:4;right:14px;top:88px;width:104px;padding:3px 0;font-size:12.5px}
 #bar,#pop{background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px var(--sel),0 12px 30px #000d;animation:in .1s ease-out}
 #bar{position:absolute;z-index:45;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;width:max-content;max-width:372px;padding:9px 11px;border-radius:13px}#bar:empty{display:none}#bar button{white-space:nowrap;padding:5px 9px}#bar b{width:100%;text-align:center;color:#cfc0ff;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#bar kbd{margin-left:5px;opacity:.55}
-#pop{position:fixed;z-index:55;border-radius:12px;padding:11px;width:max-content;max-width:318px;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d}#pop h4{margin:0 0 7px;font-size:14px;color:var(--gold)}#pop .row{display:flex;gap:4px}#pop button{padding:2px 8px;font-size:13px}
+#pop{position:fixed;z-index:55;border-radius:12px;padding:11px;width:max-content;max-width:318px;max-height:96vh;overflow:auto;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d}#pop h4{margin:0 0 7px;font-size:14px;color:var(--gold)}#pop .row{display:flex;flex-wrap:wrap;gap:4px}#pop button{padding:2px 8px;font-size:13px}
 #box{position:fixed;border:1px solid var(--sel);background:#a78bff26;z-index:20;pointer-events:none}.ghost{position:fixed!important;z-index:70;pointer-events:none;margin:0;translate:none!important;scale:1!important;filter:drop-shadow(0 14px 14px #000a);transition:none!important}.hc.ghost{rotate:0deg}
 .dragging #hand{pointer-events:auto}.dragging .field::before,.dragging .pile::before{content:"";position:absolute;inset:5px;border:2px dashed #ffffff3d;border-radius:12px;pointer-events:none}.dragging .pile::before{inset:-4px}.dragging .field.over::before,.dragging .pile.over::before{border:2px solid var(--gold);background:#f0c5651f}body.dragging #bar{display:none}
 #toast{position:fixed;left:50%;bottom:190px;translate:-50% 0;background:var(--ink);color:#111;border-radius:9px;padding:8px 14px;opacity:0;transition:opacity .2s;z-index:80;pointer-events:none;font-weight:600}#toast.on{opacity:1}
 /* A spread pile: cards keep their order under the pointer, and picked ones stand up. */
 .tile.fanned:hover{z-index:var(--z)!important;translate:0 -5px}.tile.fanned.sel,.tile.fanned.sel:hover{translate:0 -12px}.tile.fanned .in{box-shadow:inset 0 1px 0 #ffffff80,-5px 3px 12px #000c}.tile.fanned.sel .in{box-shadow:0 0 0 3px var(--sel),0 0 20px var(--sel)}
+
+/* combat and pointing */
+.tile.aimable:hover .in{box-shadow:0 0 0 3px var(--teal),0 0 22px var(--teal)}.face.aimable{outline:2px dashed var(--teal);outline-offset:4px;cursor:pointer}
+#arrows{position:absolute;inset:0;width:100%;height:100%;z-index:8;pointer-events:none}#arrows path.l{fill:none;stroke-width:6;stroke-linecap:round;marker-end:url(#tip);stroke-dasharray:14 9;animation:run .7s linear infinite;filter:drop-shadow(0 0 5px #000)}@keyframes run{to{stroke-dashoffset:-23}}
+#arrows .clash circle{fill:#1b1820;stroke:#9cc8ff;stroke-width:2.5}#arrows .clash path{fill:none;stroke:#fff;stroke-width:2.6;stroke-linecap:round}#arrows .clash{filter:drop-shadow(0 2px 5px #000)}
+#hint{position:absolute;z-index:4;left:14px;top:14px;width:212px;padding:8px 12px;border-radius:10px;background:#3d120ce6;box-shadow:inset 0 0 0 1px #ff5a4a88,0 4px 14px #000a;font-size:13px}#hint b{display:block;color:#ffb3a5;font-size:15px}
+#bar.aiming{max-width:none;align-items:center}#bar.aiming b{width:auto;max-width:260px}

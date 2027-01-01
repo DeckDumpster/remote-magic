@@ -8,8 +8,8 @@ use record::{
 use table::board::{self, FACE_DOWN, POSITION};
 use table::cards::{self, BACK_FACE, DOES_NOT_UNTAP, FRESH, OTHER_FACE};
 use table::{
-    Action, CardChange, Chance, Change, Combat, Make, Move, Place, PlayerChange, Refusal, Source,
-    Table, To,
+    Action, CardChange, Chance, Change, Combat, Make, Move, Place, PlayerChange, Point, Refusal,
+    Source, Table, To,
 };
 
 use ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library, Stack};
@@ -869,6 +869,35 @@ fn combat_attack_block_untap_and_end_combat() {
             .links
             .iter()
             .any(|l| l.name == "blocks" && l.to == Target::Object(bear))
+    );
+
+    // A blocker taken out of the block leaves the attack, and undo puts it back.
+    let out = act(
+        &mut table,
+        1,
+        Action::Combat(Combat::Unblock { cards: vec![wall] }),
+    );
+    assert!(table.state().objects[&wall].links.is_empty());
+    assert_eq!(
+        table.text_for(0, out).unwrap(),
+        "p1 took Wall out of the block"
+    );
+    undo(&mut table, 1, out, None);
+    assert!(!table.state().objects[&wall].links.is_empty());
+
+    // Pointing changes nothing, and each seat is told only of what it can see.
+    let point = Action::Point(Point {
+        card: bear,
+        at: Target::Object(wall),
+    });
+    let was = table.state().clone();
+    let lines = table.act(0, point).unwrap();
+    assert_eq!(*table.state(), was);
+    let told = table.pointed_for(1, lines[0].seq).unwrap();
+    assert_eq!(told.to, Target::Object(wall));
+    assert_eq!(
+        table.can_undo(0, lines[0].seq, None),
+        Err(Refusal::NothingMoved)
     );
 
     // End combat clears attacks and blocks without untapping; undo puts them back.

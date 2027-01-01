@@ -89,6 +89,7 @@ export function connect(join, secret, page) {
         on.renamed(from_id, to_id);
       }
       show();
+      if (message.pointed) on.pointed(message.pointed);
     } else {
       const wait = waiting.get(message.id);
       waiting.delete(message.id);
