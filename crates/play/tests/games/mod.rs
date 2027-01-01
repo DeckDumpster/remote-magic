@@ -456,7 +456,8 @@ impl Game {
     }
 
     async fn leave(&self, seat: Seat) {
-        self.does(seat, &["[data-leave]", "#pop [data-yes]"]).await;
+        let leave = ["[data-settings]", "#pop [data-do=leave]", "#pop [data-yes]"];
+        self.does(seat, &leave).await;
         self.everyone(&there(&format!(".seat.out[data-seat=\"{seat}\"]")))
             .await;
         self.everyone(&gone(&format!(".seat[data-seat=\"{seat}\"] .tile")))
@@ -641,9 +642,13 @@ impl Game {
     /// The last one in ends the game from the page, and what was saved and sent is checked.
     async fn end_and_check(self) {
         let id = self.id();
-        tap_on(self.page(0), "[data-end]").await;
+        settings(self.page(0)).await;
+        tap_on(self.page(0), "#pop [data-do=end]").await;
         tap_on(self.page(0), "#pop [data-yes]").await;
-        self.everyone(ENDED).await;
+        for (seat, page) in self.connected() {
+            let who = if seat == 0 { "You" } else { NAMES[0] };
+            until(page, &ended_by(who)).await;
+        }
 
         let lines = record::load(&record::file(&self.games(), id)).unwrap();
         let turns = record::turns(&lines);
