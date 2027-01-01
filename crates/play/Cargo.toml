@@ -21,5 +21,6 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 async-tungstenite = { version = "0.32", features = ["tokio-runtime"] }
 chromiumoxide = "0.9"
 tempfile = "3"
+tokio = { version = "1", features = ["io-util"] }
 tungstenite = "0.28"
 ureq = "3"
