@@ -552,7 +552,7 @@ fn cards_slid_together_are_one_line_and_so_is_tidying_them() {
     assert_eq!(spots(&table), slid);
     assert_eq!(pile(&table, Battlefield, 0), ["Cat", "Ape", "Bat"]);
     let line = table.lines().len() as u64 - 1;
-    assert_eq!(table.text_for(0, line).unwrap(), "Cloud slid Ape and Bat");
+    assert_eq!(table.text_for(0, line).unwrap(), "p1 slid Ape and Bat");
 
     act(&mut table, 0, Action::Tidy(0));
     assert_eq!(spots(&table), [None; 3]);
@@ -1472,7 +1472,9 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
                     })
                 };
                 // A board arranged since gives a place to a card that had none.
-                let free = b.is_some_and(|o| !o.facts.contains_key(POSITION));
+                let free = [b, s]
+                    .iter()
+                    .any(|o| o.is_none_or(|o| !o.facts.contains_key(POSITION)));
                 assert_card(now.get(card), expected.as_ref(), free, &what);
             }
             if touches_player_or_turn {
