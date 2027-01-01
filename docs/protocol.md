@@ -157,9 +157,22 @@ a wrong line. A seat is
 `POST /api/tables/{join_id}/begin`
 
 No body. Any seated player may begin once at least two players are seated and each has a deck. Commanders start in the
-command zone, every other card in its owner's shuffled library; a random player is active on turn 1
-and each seat is dealt seven cards. Each seat's player fact `tokens`, the tokens its deck makes, is
+command zone, every other card in its owner's library, and each seat rolls a d20 for who chooses who
+goes first; seats tied for highest roll again until one is highest. Nothing is shuffled or dealt yet:
+the turn is 0 and nobody is active. Each seat's player fact `tokens`, the tokens its deck makes, is
 known only to that seat.
+
+Until the choice, the view's `opening` fact, known to all, holds the rolls, one list of `[seat, roll]`
+for each time dice were rolled, and who chooses:
+```json
+{ "rounds": [[[0, 17], [1, 17]], [[0, 4], [1, 12]]], "winner": 1 }
+```
+The choice is the action `{ "first": <seat> }`: libraries are shuffled, each seat is dealt seven
+cards, turn 1 begins with that seat active, and the fact is gone. With two seats the page offers it as
+**Play first** (the winner's own seat) or **Draw first** (the other). The winner chooses; any other
+seat may only while the winner has no connection, and is otherwise refused `not_yours_to_choose`.
+Every other action before it is refused `choose_first`, and a second choice `already_chosen`. Neither
+a roll nor the choice can be put back.
 
 Response (`200 OK`):
 ```json
@@ -214,6 +227,7 @@ Begins the game from the lobby once at least two seats are filled and each has a
   - `{ "stop": "battlefield" | "stack" | "hand" | "rest" }`
   - `{ "show": { "what": "hand" | "library" | { "cards": [...] }, "to": 1 } }` (`to` optional / `null` for everyone)
   - `{ "shuffle": 0 }`
+  - `{ "first": 0 }`: who goes first, as under "Begin a game"
   - `"mulligan"`: shuffles the acting seat's hand back and deals it seven. One log line, naming no
     card, and no `moves`; it cannot be undone
   - `{ "slide": { "seat": 0, "cards": [[5, [0.2, 0.4]]], "others": [[6, [0.5, 0.5]]] } }`: cards of `seat`'s board, each to its own spot, which lie on top. `others` is where that board's other cards are drawn, kept if it is not yet arranged
@@ -326,7 +340,8 @@ Each log entry may also carry, omitted when false or empty:
 
 `snapshot` and `update` carry two lists of line numbers, each as it stands and omitted when empty:
 - `undone`: the lines that have been put back whole.
-- `stays`: the lines that can never be put back, such as a shuffle, a mulligan, a die roll, or a
+- `stays`: the lines that can never be put back, such as a shuffle, a mulligan, a die roll, the
+  rolls and the choice of who goes first, or a
   draw from a library shuffled since.
 
 #### `update`
@@ -402,6 +417,7 @@ Fixed server refusal reasons (in addition to `table::Refusal` snake_case codes):
 - `game_not_over`: `"at least two players are still in the game"`
 - `not_in_game`: `"only the last player still in may end the game"`
 - `game_ended`: `"the game has ended"`
+- `not_yours_to_choose`: `"the winner of the roll chooses who goes first"`
 
 #### `undo_info`
 Sent only to the connection that sent `undo_info`.

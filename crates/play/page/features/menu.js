@@ -217,7 +217,8 @@ function drawTable(view) {
   const seats = Object.entries(view.players), last = seats.every(([seat, p]) => p.out || Number(seat) === view.you);
   const go = last ? `<button class="stand depart" data-end>End the game</button>` : view.players[view.you].out ? "" : `<button class="stand depart" data-leave>Leave</button>`;
   const log = `<button class="stand logs" data-log>Log</button>`;
-  if (ui.over) return paint(turn, log);
+  // Until someone goes first there is nothing else to use.
+  if (ui.over || view.facts.opening) return paint(turn, log);
   paint(turn, `<button id="turn" class="${pass ? "pass" : yours ? "" : "wait"}">${label}<small>turn ${view.moment.turn}</small></button>${stand}${go}${log}${view.moment.turn === 1 ? `<button class="stand mulligan" data-mulligan ${tip("Mulligan", "Shuffles your hand back and deals you seven")}>Mulligan</button>` : ""}${warn}`);
 }
 

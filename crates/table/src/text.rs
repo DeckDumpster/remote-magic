@@ -270,6 +270,11 @@ impl Words<'_> {
                 let turn = self.after.moment.turn;
                 format!("{who} passed the turn to {to}: turn {turn}")
             }
+            "opening_roll" => {
+                let result = self.event.amount.unwrap_or_default();
+                format!("{who} rolled {result} for who goes first")
+            }
+            "first_player" => self.first_player(&who),
             "die_roll" => {
                 let sides = read::<u32>(self.event, "sides").unwrap_or_default();
                 let result = self.event.amount.unwrap_or_default();
@@ -287,6 +292,34 @@ impl Words<'_> {
                 format!("{who} picked at random from {whose} {zone}: {card}")
             }
             other => format!("{who}: {other}"),
+        }
+    }
+
+    /// What was chosen, and for whom if the winner of the roll did not choose it.
+    fn first_player(&self, who: &str) -> String {
+        let first = self.event.player().unwrap_or(self.seat);
+        let winner = read::<Seat>(self.event, "winner").unwrap_or(first);
+        let chose_own = self.event.by() == Some(winner);
+        let goes = |what: &str, seat: Seat| {
+            let s = if seat == self.seat { "" } else { "s" };
+            format!("{} {what}{s} first", self.player(seat))
+        };
+        // With two seats the winner says whether to play or to draw.
+        let result = match self.after.players.len() {
+            2 if first == winner => goes("play", winner),
+            2 => goes("draw", winner),
+            _ if first == self.seat => "you go first".into(),
+            _ => format!("{} goes first", self.name(first)),
+        };
+        if !chose_own {
+            let winner = self.player(winner);
+            return format!("{who} chose for {winner}: {result}");
+        }
+        match self.after.players.len() {
+            2 if first == winner => format!("{who} chose to play first"),
+            2 => format!("{who} chose to draw first"),
+            _ if first == winner => format!("{who} chose to go first"),
+            _ => format!("{who} chose {} to go first", self.player(first)),
         }
     }
 

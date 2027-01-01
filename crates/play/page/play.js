@@ -184,6 +184,11 @@ export function tidy() {
   if (arranged(you)) act({ tidy: you }, guess.tidy(you));
 }
 
+// Says who goes first. The cards are the server's to deal.
+export function first(seat) {
+  act({ first: seat });
+}
+
 // Nothing of it can be guessed.
 export function mulligan() {
   act("mulligan");
@@ -222,6 +227,7 @@ export const passable = () => {
 
 export function nextTurn() {
   const { view } = ui, { active, turn } = view.moment;
+  if (view.facts.opening) return hint("Who goes first has not been chosen yet.");
   if (active !== view.you && !passable()) return hint(`It is ${who(view, active)}'s turn.`);
   const seats = Object.keys(view.players).map(Number).sort((a, b) => a - b), from = seats.indexOf(active);
   const next = [...seats.slice(from + 1), ...seats.slice(0, from + 1)].find((s) => !view.players[s].out);

@@ -156,3 +156,11 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 
 /* a player who has lost connection */
 .facewrap{position:relative}.away{position:absolute;right:-6px;top:-4px;z-index:2;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:#8a2a1d;border:1px solid #ffb3a5}.away svg{width:15px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linecap:round}
+
+/* who goes first: the rolls and the question, in the middle of the table */
+#opening{position:absolute;left:50%;top:45%;translate:-50% -50%;z-index:10;width:min(420px,90%);padding:16px 20px;border-radius:14px;display:grid;gap:10px;background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d}
+#opening[hidden]{display:none}#opening h2{margin:0;font-size:18px;color:var(--gold)}#opening p{margin:0;color:var(--dim)}
+#opening ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}#opening li{display:flex;gap:10px;justify-content:flex-end;border-left:3px solid var(--p);background:#0006;border-radius:6px;padding:5px 10px}
+#opening li span{margin-right:auto}#opening li b{min-width:24px;text-align:right}#opening li.won{box-shadow:inset 0 0 0 1px var(--gold)}
+#table:has(#opening:not([hidden])) :is(#chance,#make,.lifeB){display:none}
+#opening .row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}#opening button{padding:6px 14px}

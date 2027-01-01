@@ -2420,6 +2420,16 @@ async fn send_lists(page: &Page, lists: &[&str]) {
     until(page, ready).await;
 }
 
+/// Rolls are on the table: the winner, by seat, once `page` shows them.
+async fn winner(page: &Page) -> usize {
+    until(page, "!!document.querySelector('#opening li.won')").await;
+    number(
+        page,
+        "+document.querySelector('#opening li.won').dataset.rolls",
+    )
+    .await as usize
+}
+
 /// Begins, and checks that both see the same table: `life`, seven cards of their own and a count of
 /// the other's.
 async fn begin_and_compare(mine: &Page, theirs: &Page, life: u32, commanders: u32) {
@@ -2429,8 +2439,33 @@ async fn begin_and_compare(mine: &Page, theirs: &Page, life: u32, commanders: u3
     )
     .await;
     tap_on(mine, "#lobby [data-begin]").await;
-    for page in [mine, theirs] {
+    // Both see the rolls, and only the winner has buttons. No hand is there before the choice.
+    let pages = [mine, theirs];
+    let won = winner(mine).await;
+    assert_eq!(winner(theirs).await, won);
+    for (seat, page) in pages.into_iter().enumerate() {
+        assert_eq!(count(page, "#opening li").await, 2);
+        assert_eq!(count(page, "#hand .hc").await, 0);
+        let buttons = count(page, "#opening [data-first]").await;
+        assert_eq!(buttons, if seat == won { 2 } else { 0 });
+    }
+    let said = text(pages[won], "#opening .row").await;
+    assert!(
+        said.contains("Play first") && said.contains("Draw first"),
+        "{said}"
+    );
+    let choosing = text(pages[1 - won], "#opening p").await;
+    assert!(
+        choosing.ends_with("is choosing who goes first."),
+        "{choosing}"
+    );
+    tap_on(pages[won], &format!("#opening [data-first=\"{won}\"]")).await;
+    for page in pages {
         until(page, "document.querySelectorAll('#hand .hc').length === 7").await;
+        assert_eq!(
+            eval(page, "document.querySelector('#opening').hidden").await,
+            json!(true)
+        );
         assert_eq!(
             eval(page, "document.querySelector('#lobby').hidden").await,
             json!(true)
@@ -2527,6 +2562,54 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     begin_and_compare(&mine, &theirs, 20, 0).await;
     let library = text(&mine, "[data-pile=\"library:0\"] b").await;
     assert_eq!(library, "33");
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn four_browsers_roll_and_the_winner_names_another_player() {
+    let commander = include_str!("../../deck/tests/lists/commander.txt");
+    let live = serve().await;
+    let browsers = [
+        live.browser().await,
+        live.browser_keeping("bo").await,
+        live.browser_keeping("cy").await,
+        live.browser_keeping("dee").await,
+    ];
+    let (mine, theirs) = sit_down(&live, &browsers[0], &browsers[1], 40).await;
+    let link = eval(&mine, "location.href").await;
+    let mut pages = vec![mine, theirs];
+    for (browser, name) in browsers[2..].iter().zip(["Cy", "Dee"]) {
+        let page = open(browser, link.as_str().unwrap(), [1440, 800]).await;
+        until(&page, "!!document.querySelector('#lobby [name=who]')").await;
+        paste(&page, "#lobby [name=who]", name).await;
+        tap_on(&page, "#lobby button.go").await;
+        until(&page, "!!document.querySelector('#lobby textarea')").await;
+        pages.push(page);
+    }
+    for page in &pages {
+        send_lists(page, &[commander]).await;
+    }
+    let all = "!document.querySelector('#lobby [data-begin]').disabled && document.querySelectorAll('#lobby .seats .ready').length === 4";
+    until(&pages[0], all).await;
+    tap_on(&pages[0], "#lobby [data-begin]").await;
+    let won = winner(&pages[0]).await;
+    for (seat, page) in pages.iter().enumerate() {
+        assert_eq!(winner(page).await, won);
+        assert_eq!(count(page, "#opening li").await, 4);
+        assert_eq!(count(page, "#hand .hc").await, 0);
+        let buttons = count(page, "#opening [data-first]").await;
+        assert_eq!(buttons, if seat == won { 4 } else { 0 });
+        // Nothing else stands there to be used, but the log.
+        let usable = "[...document.querySelectorAll('#turn, #me .stand:not([data-log]), .lifeB')].filter((e) => e.offsetParent).length";
+        assert_eq!(number(page, usable).await, 0);
+    }
+    let first = (won + 1) % 4;
+    tap_on(&pages[won], &format!("#opening [data-first=\"{first}\"]")).await;
+    for page in &pages {
+        until(page, "document.querySelectorAll('#hand .hc').length === 7").await;
+        let active = format!(".seat.active[data-seat=\"{first}\"]");
+        until(page, &format!("!!document.querySelector('{active}')")).await;
+    }
 }
 
 #[tokio::test]

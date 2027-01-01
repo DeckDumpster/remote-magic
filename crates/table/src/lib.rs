@@ -18,6 +18,7 @@ pub mod board;
 pub mod cards;
 mod chance;
 mod combat;
+mod first;
 mod forget;
 mod look;
 mod make;
@@ -81,6 +82,9 @@ pub enum Action {
     Shuffle(Seat),
     /// Shuffles your hand into your library and deals you seven.
     Mulligan,
+    /// Says who goes first, which shuffles the libraries and deals the opening hands. Nothing else
+    /// can be done in a game from [`Table::open`] until then.
+    First(Seat),
     Slide(Slide),
     /// Groups the cards of this seat's board by kind again.
     Tidy(Seat),
@@ -162,6 +166,8 @@ pub enum Refusal {
     EmptyZone,
     LaterTurn,
     NoSuchToken,
+    ChooseFirst,
+    AlreadyChosen,
 }
 
 impl fmt::Display for Refusal {
@@ -195,6 +201,8 @@ impl fmt::Display for Refusal {
             Refusal::EmptyZone => "that zone holds no cards",
             Refusal::LaterTurn => "put back the later turns first",
             Refusal::NoSuchToken => "your deck makes no such token",
+            Refusal::ChooseFirst => "who goes first has not been chosen yet",
+            Refusal::AlreadyChosen => "who goes first has been chosen already",
         })
     }
 }
@@ -250,21 +258,6 @@ impl Table {
             next,
             rng: chance::Rng::new(seed),
         })
-    }
-
-    /// The opening of a game: a player picked by chance goes first on turn 1, and each library of
-    /// `start` is shuffled and deals seven. A header as for [`Table::with_header`].
-    pub fn deal(header: Header, mut start: State, seed: u64) -> Option<Table> {
-        valid_seats(&start)?;
-        let mut rng = chance::Rng::new(seed);
-        start.moment.turn = 1;
-        start.moment.active = Some(rng.under(start.players.len() as u64) as Seat);
-        for seat in 0..start.players.len() as Seat {
-            shuffle::deal(seat, &mut start, &mut rng);
-        }
-        let mut table = Table::with_header(header, start, seed)?;
-        table.rng = rng;
-        Some(table)
     }
 
     /// Rebuilds a table from saved record lines, continuing chance from `seed` and never reusing
@@ -405,6 +398,9 @@ impl Table {
             ..Did::default()
         };
         let result: Result<(), Refusal> = (|| {
+            if first::waiting(&after) && !matches!(action, Action::First(_)) {
+                return Err(Refusal::ChooseFirst);
+            }
             match action {
                 Action::Move(action) => {
                     did.name = "move";
@@ -520,6 +516,13 @@ impl Table {
                     let renewed = shuffle::mulligan(seat, &mut after, &mut next, &mut rng);
                     did.moved = Some(renewed);
                     did.to.push(Target::Player(seat));
+                }
+                Action::First(first) => {
+                    let winner = first::choose(first, &mut after, &mut rng)?;
+                    did.name = "first_player";
+                    did.to.push(Target::Player(first));
+                    did.whole = true;
+                    facts.insert("winner".into(), fact(winner, Known::All));
                 }
                 Action::Slide(action) => {
                     did.name = "slide";

@@ -724,6 +724,9 @@ fn pick_visible(dice: &mut Dice, state: &State, seat: Seat, only_bf: bool) -> Ve
 /// Any action but an undo.
 fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) {
     let seat = dice.under(seats as usize) as Seat;
+    if state.facts.contains_key("opening") && dice.chance(3) {
+        return (seat, Action::First(dice.under(seats as usize) as Seat));
+    }
     let seen = |zone: Option<ZoneKind>| {
         let all = state.objects.iter();
         all.filter(|(_, o)| sees(&o.seen, seat) && zone.is_none_or(|zone| o.zone == zone))
@@ -1867,8 +1870,9 @@ fn searched_game(seats: Seat) -> State {
 /// number that is not a count of cards, as an id or a place in a library would be. A line about a
 /// number, such as a life total, may say it; there only a number as big as an id is looked for.
 fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String> {
-    let before = State::at(table.lines(), line).unwrap();
     let after = State::at(table.lines(), line + 1).unwrap();
+    // Nothing is before the first state of a game with a header.
+    let before = State::at(table.lines(), line).unwrap_or_else(|| after.clone());
     let known: BTreeSet<&str> = [&before, &after]
         .into_iter()
         .flat_map(|state| state.objects.values())
@@ -1880,7 +1884,16 @@ fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String
     let numbers = match &table.lines()[line as usize].what {
         What::Event(event) => !matches!(
             event.name.as_str(),
-            "move" | "send" | "look" | "reveal" | "stop" | "show" | "shuffle" | "mulligan" | "undo"
+            "move"
+                | "send"
+                | "look"
+                | "reveal"
+                | "stop"
+                | "show"
+                | "shuffle"
+                | "mulligan"
+                | "undo"
+                | "first_player"
         ),
         _ => false,
     };
@@ -1941,7 +1954,21 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
     for game_number in 0..6 {
         let seats = 2 + (game_number % 3) as Seat;
         let mut dice = Dice(7000 + game_number);
-        let mut table = Table::new(searched_game(seats), game_number).unwrap();
+        let mut start = searched_game(seats);
+        // Half the games start as a real one does, with the dice and no hand yet.
+        let mut table = if game_number < 3 {
+            start.objects.retain(|_, o| o.zone != Hand);
+            let table = Table::open(header(), start, game_number).unwrap();
+            for line in 2..table.lines().len() as u64 {
+                happened.insert("opening_roll".to_string());
+                for s in 0..seats {
+                    search(&table, s, line, &table.text_for(s, line).unwrap()).unwrap();
+                }
+            }
+            table
+        } else {
+            Table::new(start, game_number).unwrap()
+        };
         while table.lines().len() < 200 {
             let last = table.lines().len() as u64 - 1;
             let (seat, action) = if last > 0 && dice.chance(8) {
@@ -2062,6 +2089,8 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         "random_card",
         "slide",
         "tidy",
+        "opening_roll",
+        "first_player",
     ];
     for name in every
         .iter()
@@ -2392,31 +2421,106 @@ fn libraries() -> State {
     start
 }
 
+fn header() -> record::Header {
+    record::Header {
+        version: record::VERSION,
+        source: "test".into(),
+        format: "commander".into(),
+        facts: Default::default(),
+    }
+}
+
+/// What the dice said: a list of `[seat, roll]` for each time they were rolled, and who won.
+fn rolled(table: &Table) -> (Vec<Vec<(Seat, u32)>>, Seat) {
+    let value = &table.state().facts["opening"].value;
+    let rounds = serde_json::from_value(value["rounds"].clone()).unwrap();
+    (rounds, table.chooser().unwrap())
+}
+
 #[test]
-fn the_opening_repeats_with_its_seed_and_deals_seven() {
-    let dealt = |seed| {
-        let header = record::Header {
-            version: record::VERSION,
-            source: "test".into(),
-            format: "commander".into(),
-            facts: Default::default(),
-        };
-        let table = Table::deal(header, libraries(), seed).unwrap();
+fn every_seat_rolls_and_those_tied_for_highest_roll_again() {
+    let mut tied_seats = BTreeSet::new();
+    for seats in [2, 4] {
+        for seed in 0..200 {
+            let mut start = game(seats);
+            add(&mut start, 0, Library, "card", "Land");
+            let table = Table::open(header(), start, seed).unwrap();
+            let (rounds, winner) = rolled(&table);
+            let mut rolling: Vec<Seat> = (0..seats).collect();
+            for round in &rounds {
+                let who: Vec<Seat> = round.iter().map(|(seat, _)| *seat).collect();
+                assert_eq!(who, rolling, "seed {seed}");
+                assert!(round.iter().all(|(_, n)| (1..=20).contains(n)));
+                let best = round.iter().map(|(_, n)| *n).max().unwrap();
+                rolling = round.iter().filter(|r| r.1 == best).map(|r| r.0).collect();
+            }
+            assert_eq!(rolling, [winner], "seed {seed}");
+            if rounds.len() > 1 {
+                tied_seats.insert(seats);
+            }
+
+            // A line for each die, which stays, and no card dealt.
+            let dice = rounds.iter().map(Vec::len).sum::<usize>();
+            assert_eq!(table.lines().len(), 2 + dice);
+            let stays = table.marks().stays();
+            for line in 2..2 + dice as u64 {
+                assert!(stays.contains(&line));
+                assert!(table.can_undo(winner, line, None).is_err());
+                assert!(table.text_for(0, line).unwrap().contains("rolled"));
+            }
+            assert_eq!(table.state().moment.turn, 0);
+            assert!(table.state().moment.active.is_none());
+            assert_eq!(pile(&table, Library, 0).len(), 1);
+            rebuilds(&table);
+        }
+    }
+    assert_eq!(tied_seats, [2, 4].into(), "no tie was rolled");
+}
+
+#[test]
+fn nothing_else_is_done_until_someone_goes_first_and_then_seven_are_dealt() {
+    let dealt = |seed, first| {
+        let mut table = Table::open(header(), libraries(), seed).unwrap();
+        let before = table.lines().len();
+        for action in [
+            top(0, 1, to(0, Hand)),
+            Action::Shuffle(0),
+            Action::Mulligan,
+            Action::NextTurn,
+            Action::Look(Look { count: Some(1) }),
+            Action::Player(PlayerChange::Out { seat: 0 }),
+        ] {
+            assert_eq!(table.act(0, action), Err(Refusal::ChooseFirst));
+        }
+        assert_eq!(table.act(0, Action::First(2)), Err(Refusal::NoSuchSeat));
+        assert_eq!(table.lines().len(), before);
+
+        let winner = table.chooser().unwrap();
+        let line = table.act(winner, Action::First(first)).unwrap()[0].seq;
+        rebuilds(&table);
         record::leaks(table.state()).unwrap();
+        record::check(table.lines()).unwrap();
+        assert_eq!(table.chooser(), None);
+        assert!(!table.state().facts.contains_key("opening"));
         assert_eq!(table.state().moment.turn, 1);
+        assert_eq!(table.state().moment.active, Some(first));
         for seat in 0..2 {
             assert_eq!(pile(&table, Hand, seat).len(), 7);
             assert_eq!(pile(&table, Library, seat).len(), 13);
         }
-        table.state().clone()
+        assert!(table.marks().stays().contains(&line));
+        assert!(table.can_undo(winner, line, None).is_err());
+        assert_eq!(
+            table.act(winner, Action::First(first)),
+            Err(Refusal::AlreadyChosen)
+        );
+        table
     };
-    assert_eq!(dealt(3), dealt(3));
-    let mut firsts = BTreeSet::new();
+    assert_eq!(dealt(3, 0).state(), dealt(3, 0).state());
     let mut hands = BTreeSet::new();
     for seed in 0..16 {
-        let state = dealt(seed);
-        firsts.insert(state.moment.active);
-        let mut held: Vec<_> = state
+        let mut held: Vec<_> = dealt(seed, 1)
+            .state()
             .zone(0, Hand)
             .map(Object::name)
             .map(str::to_string)
@@ -2424,8 +2528,49 @@ fn the_opening_repeats_with_its_seed_and_deals_seven() {
         held.sort();
         hands.insert(held);
     }
-    assert_eq!(firsts, [Some(0), Some(1)].into());
     assert!(hands.len() > 1);
+}
+
+#[test]
+fn the_log_says_what_was_chosen_and_who_chose_for_whom() {
+    let said = |seats: Seat, by: fn(Seat) -> Seat, first: fn(Seat) -> Seat| {
+        let mut table = Table::open(header(), game(seats), 1).unwrap();
+        let winner = table.chooser().unwrap();
+        let (by, first) = (by(winner), first(winner));
+        let line = table.act(by, Action::First(first)).unwrap()[0].seq;
+        let told = table.text_for(by, line).unwrap();
+        let other = table.text_for((by + 1) % seats, line).unwrap();
+        (told, other, winner, by, first)
+    };
+    let own = |w| w;
+    let next = |w: Seat| (w + 1) % 2;
+    let (told, other, winner, ..) = said(2, own, own);
+    assert_eq!(told, "You chose to play first");
+    assert_eq!(other, format!("p{winner} chose to play first"));
+    let (told, ..) = said(2, own, next);
+    assert_eq!(told, "You chose to draw first");
+    let (told, other, winner, by, _) = said(2, next, own);
+    assert_eq!(
+        told,
+        format!("You chose for p{winner}: p{winner} plays first")
+    );
+    assert_eq!(other, format!("p{by} chose for you: you play first"));
+    let (told, _, winner, ..) = said(2, next, next);
+    assert_eq!(
+        told,
+        format!("You chose for p{winner}: p{winner} draws first")
+    );
+
+    let (told, other, winner, _, first) = said(4, own, |w| (w + 1) % 4);
+    assert_eq!(told, format!("You chose p{first} to go first"));
+    assert_eq!(other, format!("p{winner} chose you to go first"));
+    let (told, ..) = said(4, own, own);
+    assert_eq!(told, "You chose to go first");
+    let (told, _, winner, _, first) = said(4, |w| (w + 1) % 4, |w| (w + 2) % 4);
+    assert_eq!(
+        told,
+        format!("You chose for p{winner}: p{first} goes first")
+    );
 }
 
 #[test]
