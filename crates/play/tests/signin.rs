@@ -431,9 +431,7 @@ async fn nothing_on_the_way_keeps_a_copy_of_any_answer() {
         } else {
             "main.js"
         };
-        let path = route
-            .replace("{join_id}", &table)
-            .replace("{*file}", file);
+        let path = route.replace("{join_id}", &table).replace("{*file}", file);
         let kept = if route == "/healthz" || route.starts_with("/api/") {
             NEVER
         } else {
