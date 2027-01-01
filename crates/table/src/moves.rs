@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use record::{Known, Link, Object, ObjectId, Seat, State, Target, ZoneKind};
 
 use crate::reveal::REVEALED;
-use crate::{Refusal, board, fact, visible};
+use crate::{Refusal, board, cards, combat, fact, visible};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Move {
@@ -100,6 +100,9 @@ impl Move {
             }
             let (mut spot, mut last) = (*at, None);
             for id in moved {
+                if state.objects.get(&id).is_some_and(board::attached) {
+                    continue;
+                }
                 if last.is_some_and(|last| !board::pile(state, last, id)) {
                     spot = spot.map(|v| (v + STEP).min(1.0));
                 }
@@ -178,7 +181,8 @@ pub(crate) fn place(
         for other in state.objects.values_mut() {
             other.links.retain(|l| l.to != Target::Object(id));
         }
-        if card.zone == ZoneKind::Battlefield && card.kind == "token" {
+        combat::prune_blocks(state);
+        if card.zone == ZoneKind::Battlefield && matches!(card.kind.as_str(), "token" | "copy") {
             return None;
         }
         new = *next;
@@ -194,7 +198,7 @@ pub(crate) fn place(
     if !matches!(to.zone, ZoneKind::Hand | ZoneKind::Library) {
         card.tapped |= to.tapped;
         if to.face_down && !board::face_down(&card) {
-            turn_down(&mut card, by);
+            cards::turn_down(&mut card, by);
         }
     }
     let mut pile = stack_of(state, to.zone, seat);
@@ -209,19 +213,30 @@ pub(crate) fn place(
     Some(new)
 }
 
-/// The new object a card is in the zone it has changed to: face up, with only what stays with a card.
+/// The new object a card is in the zone it has changed to: front face up, with only what stays with
+/// a card.
 fn fresh(old: Object, was: ObjectId, zone: ZoneKind) -> Object {
     let known = match zone {
         ZoneKind::Library => Known::Only(BTreeSet::new()),
         ZoneKind::Hand => Known::Only([old.owner].into()),
         _ => Known::All,
     };
-    let printed = old.facts.get(PRINTED);
-    let printed = printed.and_then(|f| serde_json::from_value(f.value.clone()).ok());
-    let commander = old.facts.get("commander").map(|f| {
-        let fact = fact(f.value.clone(), Known::All);
-        ("commander".to_string(), fact)
-    });
+    let (looks, other_face) = cards::front_looks(&old);
+    let mut facts = std::collections::BTreeMap::new();
+    if let Some(commander) = old.facts.get("commander") {
+        facts.insert(
+            "commander".to_string(),
+            fact(commander.value.clone(), Known::All),
+        );
+    }
+    if let Some(other) = other_face
+        && let Ok(val) = serde_json::to_value(other)
+    {
+        facts.insert(cards::OTHER_FACE.into(), fact(val, known.clone()));
+    }
+    if zone == ZoneKind::Battlefield {
+        facts.insert(cards::FRESH.into(), fact(true, Known::All));
+    }
     Object {
         kind: old.kind,
         owner: old.owner,
@@ -229,7 +244,7 @@ fn fresh(old: Object, was: ObjectId, zone: ZoneKind) -> Object {
         zone,
         place: 0,
         seen: known.clone(),
-        looks: printed.unwrap_or(old.looks),
+        looks,
         card: old.card,
         card_known: known,
         tapped: false,
@@ -239,24 +254,8 @@ fn fresh(old: Object, was: ObjectId, zone: ZoneKind) -> Object {
             name: "was".into(),
             to: Target::Object(was),
         }],
-        facts: commander.into_iter().collect(),
+        facts,
     }
 }
 
 pub(crate) const PRINTED: &str = "printed";
-
-/// Hides which card it is from everyone but `by`.
-fn turn_down(card: &mut Object, by: Seat) {
-    let mine = Known::Only([by].into());
-    let looks = std::mem::take(&mut card.looks);
-    if let Ok(looks) = serde_json::to_value(looks) {
-        card.facts.insert(PRINTED.into(), fact(looks, mine.clone()));
-    }
-    // That it is a commander would say which card it is.
-    if let Some(commander) = card.facts.get_mut("commander") {
-        commander.known = mine.clone();
-    }
-    card.card_known = mine;
-    card.facts
-        .insert(board::FACE_DOWN.into(), fact(by, Known::All));
-}

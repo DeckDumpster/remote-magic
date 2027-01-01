@@ -1,35 +1,50 @@
 //! A game of Magic on a table that knows no rules. A [`Table`] holds the state and the record lines
 //! that made it; [`Table::act`] is the only way either changes, so the lines always rebuild the state.
 //!
-//! What the record has no field for is a fact on the object: `position` (a spot on its controller's
-//! board, as that player sees it), `face_down`, `printed` (the looks a face-down card gets back) and
-//! `commander`, and on a card turned over in a reveal `revealed`. The value of `face_down` is the
-//! seat that put the card down.
+//! What the record has no field for is a fact on the object or player: `position` (a spot on its
+//! controller's board, as that player sees it), `face_down`, `printed` (the looks a face-down card
+//! gets back), `back_face`, `other_face`, `printed_pt`, `markers`, `note`, `boost`, `fresh`,
+//! `commander`, `commander_damage`, `commander_tax`, and on a card turned over in a reveal
+//! `revealed`. The value of `face_down` is the seat that put the card down.
 //!
-//! A line says who did it in its `by` fact, which cards it was about in `cards`, which it moved in
-//! `moved`, who lost track of which in `lost`, and an undo which line it put back in `undoes`.
-//! Only `by`, `undoes` and `shown` are for any seat to see; [`Table::text_for`] words the rest.
+//! A line says who did it in its `by` fact, which cards it was about in `cards`, which it moved or
+//! changed in `moved`, who lost track of which in `lost`, and an undo which line it put back in
+//! `undoes`. Of these only `by`, `undoes` and `shown` are for any seat to see, as is what a die,
+//! coin or random pick says of itself; [`Table::text_for`] words the rest.
 
 pub mod board;
+pub mod cards;
+mod chance;
+mod combat;
 mod forget;
 mod look;
+mod make;
 mod moves;
+pub mod player;
 mod reveal;
 mod show;
 mod shuffle;
 mod text;
+mod turn;
 mod undo;
 
 use std::fmt;
 
-use record::{Event, Fact, Facts, Known, Line, Object, ObjectId, Seat, Seq, State, Target, What};
+use record::{
+    Event, Fact, Facts, Known, Line, Object, ObjectId, Seat, Seq, Set, State, Target, What,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use forget::Lost;
 
+pub use cards::{CardChange, Change};
+pub use chance::Chance;
+pub use combat::Combat;
 pub use look::{Dest, Look, Send};
+pub use make::Make;
 pub use moves::{Move, Place, Source, To};
+pub use player::PlayerChange;
 pub use reveal::Last;
 pub use show::{Show, Shown};
 pub use undo::Undo;
@@ -38,6 +53,12 @@ pub use undo::Undo;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Move(Move),
+    Card(CardChange),
+    Combat(Combat),
+    Make(Make),
+    Player(PlayerChange),
+    NextTurn,
+    Chance(Chance),
     Undo(Undo),
     Look(Look),
     Send(Send),
@@ -60,8 +81,20 @@ struct Did {
     moved: Option<Vec<ObjectId>>,
     lost: Lost,
     to: Vec<Target>,
+    amount: Option<i64>,
     /// Written even if nothing changed.
     always: bool,
+    /// The whole state is written after the line.
+    whole: bool,
+}
+
+impl Did {
+    /// For a line about exactly the cards it changed.
+    fn changed(&mut self, ids: Vec<ObjectId>) {
+        self.cards = same(ids.clone());
+        self.moved = Some(ids);
+        self.always = false;
+    }
 }
 
 /// Cards that stay where they are, as [`Did::cards`] holds them.
@@ -101,6 +134,15 @@ pub enum Refusal {
     NotInLibrary,
     NothingRevealed,
     NotYourCard,
+    WrongZone,
+    NotKnown,
+    FaceDown,
+    AttachLoop,
+    NotAttacking,
+    NotACommander,
+    TooFewSides,
+    EmptyZone,
+    LaterTurn,
 }
 
 impl fmt::Display for Refusal {
@@ -124,6 +166,15 @@ impl fmt::Display for Refusal {
             Refusal::NotInLibrary => "that card is not in a library",
             Refusal::NothingRevealed => "nothing is being revealed",
             Refusal::NotYourCard => "that is not yours to show",
+            Refusal::WrongZone => "that card is not in a zone that allows this",
+            Refusal::NotKnown => "you do not know which card that is",
+            Refusal::FaceDown => "a face-down card can't be turned over",
+            Refusal::AttachLoop => "a card can't be attached to itself or in a ring",
+            Refusal::NotAttacking => "that card is not attacking",
+            Refusal::NotACommander => "that card is not a commander",
+            Refusal::TooFewSides => "a die needs at least two sides",
+            Refusal::EmptyZone => "that zone holds no cards",
+            Refusal::LaterTurn => "put back the later turns first",
         })
     }
 }
@@ -136,8 +187,8 @@ pub struct Table {
     lines: Vec<Line>,
     /// The id of the next new object; none is ever used again.
     next: ObjectId,
-    /// Where chance has got to.
-    chance: u64,
+    /// Seeded source of chance; never written to any line or refusal.
+    rng: chance::Rng,
 }
 
 impl Table {
@@ -154,7 +205,7 @@ impl Table {
             state: start,
             lines: vec![Line { seq: 0, what }],
             next,
-            chance: seed,
+            rng: chance::Rng::new(seed),
         })
     }
 
@@ -166,6 +217,42 @@ impl Table {
         &self.lines
     }
 
+    /// The first object id a card ever had, following its `was` links across zone changes.
+    pub fn card_of(&self, id: ObjectId) -> ObjectId {
+        undo::root_of(&self.lines, id)
+    }
+
+    /// How much commander damage `seat` has taken from `commander` (by any id it has had).
+    pub fn commander_damage(&self, seat: Seat, commander: ObjectId) -> i32 {
+        let Some(p) = self.state.players.get(&seat) else {
+            return 0;
+        };
+        player::commander_damage(p, self.card_of(commander))
+    }
+
+    /// The commander tax accumulated on `commander` (by any id it has had).
+    pub fn commander_tax(&self, commander: ObjectId) -> i32 {
+        let root = self.card_of(commander);
+        let owner = self
+            .state
+            .objects
+            .get(&commander)
+            .map(|o| o.owner)
+            .or_else(|| {
+                self.lines.iter().find_map(|l| match &l.what {
+                    What::State(s) => s.objects.get(&root).map(|o| o.owner),
+                    What::Event(e) => e.sets.iter().find_map(|s| match s {
+                        Set::Object { id, now } if *id == root => Some(now.owner),
+                        _ => None,
+                    }),
+                    _ => None,
+                })
+            });
+        owner
+            .and_then(|s| self.state.players.get(&s))
+            .map_or(0, |p| player::commander_tax(p, root))
+    }
+
     /// Does `action` for `seat` and returns the lines it added, none if nothing changed. A refused
     /// action changes nothing.
     pub fn act(&mut self, seat: Seat, action: Action) -> Result<Vec<Line>, Refusal> {
@@ -174,7 +261,7 @@ impl Table {
         }
         let mut after = self.state.clone();
         let mut next = self.next;
-        let mut chance = self.chance;
+        let mut rng = self.rng.clone();
         let seq = self.lines.len() as Seq;
         let mut facts = Facts::new();
         let nobody = || Known::Only(Default::default());
@@ -211,6 +298,51 @@ impl Table {
                 did.moved = Some(action.apply(&self.lines, seat, &mut after, &mut next)?);
                 facts.insert(undo::UNDOES.into(), fact(action.line, Known::All));
             }
+            Action::Card(action) => {
+                did.name = action.event_name();
+                did.amount = action.amount();
+                let changed = action.apply(seat, &mut after)?;
+                did.changed(changed);
+            }
+            Action::Combat(action) => {
+                did.name = action.event_name();
+                let changed = action.apply(seat, &mut after)?;
+                did.changed(changed);
+            }
+            Action::Make(action) => {
+                did.name = action.event_name();
+                let created = action.apply(seat, &mut after, &mut next)?;
+                did.changed(created);
+            }
+            Action::Player(action) => {
+                did.name = action.event_name();
+                let lines = &self.lines;
+                let (target, passed) =
+                    action.apply(seat, &mut after, |id| undo::root_of(lines, id))?;
+                did.changed(changed_object_ids(&self.state.until(&after)));
+                did.cards = same(action.commander().into_iter().collect());
+                did.to.push(Target::Player(target));
+                did.whole = passed;
+            }
+            Action::NextTurn => {
+                let Some(next_seat) = turn::advance(&mut after) else {
+                    return Ok(Vec::new());
+                };
+                did.name = "next_turn";
+                did.changed(changed_object_ids(&self.state.until(&after)));
+                did.cards = Vec::new();
+                did.to.push(Target::Player(next_seat));
+                did.amount = Some(after.moment.turn.into());
+                did.whole = true;
+            }
+            Action::Chance(action) => {
+                let roll = action.apply(&after, &mut rng)?;
+                did.name = roll.name;
+                did.to = roll.to;
+                did.amount = roll.amount;
+                did.moved = Some(Vec::new());
+                facts = roll.facts;
+            }
             Action::Look(action) => {
                 did.name = "look";
                 did.cards = same(action.apply(seat, &mut after)?);
@@ -221,7 +353,7 @@ impl Table {
             }
             Action::Stop(last) => {
                 did.name = "stop";
-                did.cards = reveal::stop(last, seat, &mut after, &mut next, &mut chance)?;
+                did.cards = reveal::stop(last, seat, &mut after, &mut next, &mut rng)?;
                 did.moved = Some(now(&did.cards));
             }
             Action::Show(action) => {
@@ -237,7 +369,7 @@ impl Table {
             }
             Action::Shuffle(whose) => {
                 did.name = "shuffle";
-                shuffle::apply(whose, &mut after, &mut chance)?;
+                shuffle::apply(whose, &mut after, &mut rng)?;
                 did.to.push(Target::Player(whose));
             }
         }
@@ -264,14 +396,23 @@ impl Table {
                 name: did.name.into(),
                 because: None,
                 to: did.to,
-                amount: None,
+                amount: did.amount,
                 facts,
                 sets,
             }),
         };
-        (self.state, self.next, self.chance) = (after, next, chance);
-        self.lines.push(line.clone());
-        Ok(vec![line])
+        let mut added = vec![line.clone()];
+        self.lines.push(line);
+        if did.whole {
+            let whole = Line {
+                seq: self.lines.len() as Seq,
+                what: What::State(Box::new(after.clone())),
+            };
+            self.lines.push(whole.clone());
+            added.push(whole);
+        }
+        (self.state, self.next, self.rng) = (after, next, rng);
+        Ok(added)
     }
 
     /// Puts a line back for `seat`, or only its part in the cards `only`.
@@ -294,12 +435,22 @@ impl Table {
         Undo { line, only }.check(&self.lines, &self.state, seat)
     }
 
-    /// The newest line that moved this card and has not been put back; undo lines are passed over,
-    /// as are picks this seat could not follow.
+    /// The newest line that moved or changed this card and has not been put back; undo lines are
+    /// passed over, as are picks this seat could not follow, and a new turn that changed the card
+    /// ends the search.
     pub fn last_on(&self, seat: Seat, card: ObjectId) -> Result<Option<Seq>, Refusal> {
         visible(&self.state, seat, card)?;
         Ok(undo::last_on(&self.lines, seat, card))
     }
+}
+
+fn changed_object_ids(sets: &[Set]) -> Vec<ObjectId> {
+    sets.iter()
+        .filter_map(|s| match s {
+            Set::Object { id, .. } | Set::Gone(id) => Some(*id),
+            _ => None,
+        })
+        .collect()
 }
 
 fn fact(value: impl Into<Value>, known: Known) -> Fact {
@@ -327,11 +478,19 @@ fn reveal_to(state: &mut State, id: ObjectId, to: Option<Seat>) {
     let more = to.map_or(Known::All, |to| Known::Only([to].into()));
     o.seen = union(&o.seen, &more);
     o.card_known = union(&o.card_known, &more);
-    if board::face_down(o) {
-        for name in [moves::PRINTED, "commander"] {
-            if let Some(fact) = o.facts.get_mut(name) {
-                fact.known = union(&fact.known, &more);
-            }
+    let hidden: &[&str] = if board::face_down(o) {
+        &[
+            moves::PRINTED,
+            "commander",
+            cards::OTHER_FACE,
+            cards::BACK_FACE,
+        ]
+    } else {
+        &[cards::OTHER_FACE]
+    };
+    for name in hidden {
+        if let Some(fact) = o.facts.get_mut(*name) {
+            fact.known = union(&fact.known, &more);
         }
     }
 }

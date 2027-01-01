@@ -5,15 +5,16 @@ use std::collections::BTreeSet;
 use record::{Known, ObjectId, Seat, State, ZoneKind};
 
 use crate::Refusal;
+use crate::chance::Rng;
 use crate::moves::{renumber, stack_of};
 use crate::reveal::REVEALED;
 
-pub(crate) fn apply(seat: Seat, state: &mut State, chance: &mut u64) -> Result<(), Refusal> {
+pub(crate) fn apply(seat: Seat, state: &mut State, rng: &mut Rng) -> Result<(), Refusal> {
     if !state.players.contains_key(&seat) {
         return Err(Refusal::NoSuchSeat);
     }
     let mut library = stack_of(state, ZoneKind::Library, seat);
-    mix(chance, &mut library);
+    mix(rng, &mut library);
     renumber(state, &library);
     for id in library {
         forget(state, id);
@@ -30,13 +31,9 @@ pub(crate) fn forget(state: &mut State, id: ObjectId) {
     }
 }
 
-/// Puts the cards in an order that follows from the seed alone (splitmix64, Fisher and Yates).
-pub(crate) fn mix(chance: &mut u64, ids: &mut [ObjectId]) {
+/// Puts the cards in an order that follows from the seed alone (Fisher and Yates).
+pub(crate) fn mix(rng: &mut Rng, ids: &mut [ObjectId]) {
     for left in (2..=ids.len()).rev() {
-        *chance = chance.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = *chance;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ids.swap(left - 1, ((z ^ (z >> 31)) % left as u64) as usize);
+        ids.swap(left - 1, rng.under(left as u64) as usize);
     }
 }

@@ -4,6 +4,7 @@
 
 use record::{Known, ObjectId, Seat, Seq, State, ZoneKind};
 
+use crate::chance::Rng;
 use crate::moves::{Place, To, place, stack_of};
 use crate::{Refusal, board, fact, reveal_to, shuffle};
 
@@ -36,7 +37,7 @@ pub(crate) fn stop(
     by: Seat,
     state: &mut State,
     next: &mut ObjectId,
-    chance: &mut u64,
+    rng: &mut Rng,
 ) -> Result<Vec<(ObjectId, Option<ObjectId>)>, Refusal> {
     let turned = |id: &ObjectId| state.objects[id].facts.get(REVEALED)?.value.as_u64();
     let library = stack_of(state, ZoneKind::Library, by).into_iter();
@@ -65,7 +66,7 @@ pub(crate) fn stop(
     {
         sent.push((id, place(state, next, by, id, &to(zone, Place::Top))));
     }
-    shuffle::mix(chance, &mut rest);
+    shuffle::mix(rng, &mut rest);
     for id in rest {
         let now = place(state, next, by, id, &to(ZoneKind::Library, Place::Bottom));
         shuffle::forget(state, id);
