@@ -11,11 +11,46 @@ use table::{Action, CardMove, Refusal};
 pub struct SeatPublic {
     pub seat: Seat,
     pub name: String,
+    /// Whether their deck has been read.
+    pub ready: bool,
+}
+
+/// What a player is told of their own deck, and nobody else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeckSummary {
+    pub commanders: Vec<String>,
+    /// Commanders included, sideboard not.
+    pub cards: u32,
+}
+
+/// One pasted list, or two that are played as one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeckReq {
+    pub lists: Vec<String>,
+}
+
+/// A line of a pasted list that could not become a card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrongLine {
+    /// Which list, from 0.
+    pub list: usize,
+    /// Its place in that list, from 1.
+    pub line: usize,
+    pub text: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WrongLines {
+    pub wrong: Vec<WrongLine>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateTableReq {
     pub name: String,
+    /// 40 or 20, for every player.
+    #[serde(default = "crate::store::commander_life")]
+    pub life: i32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +81,7 @@ pub struct JoinTableResp {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TableInfoResp {
     pub table: String,
+    pub life: i32,
     pub seats: Vec<SeatPublic>,
     pub started: bool,
 }
@@ -187,7 +223,10 @@ pub enum ClientMsg {
 pub enum ServerMsg {
     Lobby {
         table: String,
+        life: i32,
         you: Seat,
+        /// The receiver's own deck, once read.
+        yours: Option<DeckSummary>,
         seats: Vec<SeatPublic>,
         started: bool,
     },
@@ -250,14 +289,18 @@ impl<'de> Deserialize<'de> for ServerMsg {
                 #[derive(Deserialize)]
                 struct Body {
                     table: String,
+                    life: i32,
                     you: Seat,
+                    yours: Option<DeckSummary>,
                     seats: Vec<SeatPublic>,
                     started: bool,
                 }
                 let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
                 Ok(ServerMsg::Lobby {
                     table: b.table,
+                    life: b.life,
                     you: b.you,
+                    yours: b.yours,
                     seats: b.seats,
                     started: b.started,
                 })

@@ -406,7 +406,9 @@ impl History {
 
                     for (id, before) in before_cards {
                         let after = look(&state, id);
-                        let changed = Changed::between(before.as_ref(), after.as_ref());
+                        let mut changed = Changed::between(before.as_ref(), after.as_ref());
+                        // A card redrawn has been through the library, though it is back in hand.
+                        changed.zone |= event.name == "mulligan";
                         done.moved.insert(history.card(id), changed);
                     }
                     let lost: Lost = read(event, LOST).unwrap_or_default();
@@ -424,7 +426,7 @@ impl History {
                     }
                     done.turn_changed = before_moment != state.moment;
                     done.undoes = event.facts.get(UNDOES).and_then(|f| f.value.as_u64());
-                    done.shuffle = event.name == "shuffle";
+                    done.shuffle = matches!(event.name.as_str(), "shuffle" | "mulligan");
                     done.shuffled = event.player().filter(|_| done.shuffle);
 
                     if let Some(target) = done.undoes.and_then(|t| history.done.get(t as usize)) {

@@ -8,17 +8,17 @@ mod scryfall;
 use std::collections::BTreeSet;
 use std::{fmt, io};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-pub use card::Card;
+pub use card::{Card, Side};
 pub use list::LineError;
 pub use scryfall::{Clock, Request, Scryfall, Sender};
 
 use list::{Line, Section};
 use scryfall::Wanted;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deck {
     pub commanders: Vec<Entry>,
     pub cards: Vec<Entry>,
@@ -28,13 +28,13 @@ pub struct Deck {
 }
 
 /// So many of one card, as one line of the list said.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub count: u32,
     pub card: Card,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Token {
     /// The same for every printing of one token.
     pub id: String,

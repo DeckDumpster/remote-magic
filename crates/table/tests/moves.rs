@@ -756,6 +756,7 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
         9..=17 => random_move(dice, state, seats, seat),
         18 => random_slide(dice, state, seats, seat),
         19 if dice.chance(2) => Action::Tidy(dice.under(seats as usize) as Seat),
+        20 if dice.chance(3) => Action::Mulligan,
         _ => random_change(dice, state, seats, seat),
     };
     (seat, action)
@@ -802,7 +803,14 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                 } else {
                     None
                 }),
-                4 => Change::Tap(dice.chance(2)),
+                4 if dice.chance(2) => Change::Tap(true),
+                4 => {
+                    let tapped = state.objects.iter().find(|(_, o)| o.tapped);
+                    return Action::Card(CardChange {
+                        cards: vec![tapped.map_or(0, |(id, _)| *id)],
+                        change: Change::Tap(false),
+                    });
+                }
                 5 => Change::SetPt(if dice.chance(2) {
                     Some(["5".into(), "4".into()])
                 } else {
@@ -814,7 +822,17 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                 },
                 7 => Change::Damage([-2, -1, 1, 3][dice.under(4)]),
                 8 => Change::TurnOver,
-                9 => Change::FaceDown(dice.chance(2)),
+                9 if dice.chance(2) => Change::FaceDown(true),
+                9 => {
+                    // One this seat may turn up, or there would rarely be one.
+                    let down = state.objects.iter().find(|(_, o)| {
+                        o.facts.contains_key(FACE_DOWN) && sees(&o.card_known, seat)
+                    });
+                    return Action::Card(CardChange {
+                        cards: vec![down.map_or(0, |(id, _)| *id)],
+                        change: Change::FaceDown(false),
+                    });
+                }
                 10 => Change::Control(dice.under(seats as usize) as Seat),
                 _ => {
                     let bf: Vec<_> = state
@@ -828,10 +846,21 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                         1 => Some(Target::Player(dice.under(seats as usize) as Seat)),
                         _ => None,
                     };
-                    match target {
-                        None if dice.chance(2) => Change::TakeOff(dice.spot()),
-                        target => Change::Attach(target),
+                    if target.is_none() {
+                        // One that is attached, or there would rarely be one to take off.
+                        let worn = state.objects.iter().find(|(_, o)| {
+                            o.links.iter().any(|l| l.name == "attached_to") && sees(&o.seen, seat)
+                        });
+                        let change = match dice.chance(2) {
+                            true => Change::TakeOff(dice.spot()),
+                            false => Change::Attach(None),
+                        };
+                        return Action::Card(CardChange {
+                            cards: vec![worn.map_or(0, |(id, _)| *id)],
+                            change,
+                        });
                     }
+                    Change::Attach(target)
                 }
             };
             Action::Card(CardChange { cards, change })
@@ -1274,7 +1303,8 @@ fn random_line(dice: &mut Dice, table: &mut Table, seats: Seat) -> (u64, Seat) {
         };
         let lines_first = lines.first().map_or(0, |line| line.seq);
         let moves = lines.iter().any(|line| match &line.what {
-            What::Event(event) => event.facts.contains_key("moved"),
+            // A mulligan moves cards and, like a shuffle, stays.
+            What::Event(event) => event.facts.contains_key("moved") && event.name != "mulligan",
             _ => false,
         });
         if moves {
@@ -1787,7 +1817,7 @@ fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String
     let numbers = match &table.lines()[line as usize].what {
         What::Event(event) => !matches!(
             event.name.as_str(),
-            "move" | "send" | "look" | "reveal" | "stop" | "show" | "shuffle" | "undo"
+            "move" | "send" | "look" | "reveal" | "stop" | "show" | "shuffle" | "mulligan" | "undo"
         ),
         _ => false,
     };
@@ -1915,6 +1945,7 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         "stop",
         "show",
         "shuffle",
+        "mulligan",
         "undo",
         "tap",
         "untap",
@@ -2235,4 +2266,93 @@ fn a_shuffle_is_forgotten_by_all_and_repeats_with_its_seed() {
     };
     assert_eq!(shuffled(9), shuffled(9));
     assert_ne!(shuffled(9), shuffled(10));
+}
+
+/// Two libraries of twenty, and nothing else.
+fn libraries() -> State {
+    let mut start = game(2);
+    for seat in 0..2 {
+        for n in 0..20 {
+            add(
+                &mut start,
+                seat,
+                Library,
+                &format!("card {seat}.{n}"),
+                "Land",
+            );
+        }
+    }
+    start
+}
+
+#[test]
+fn the_opening_repeats_with_its_seed_and_deals_seven() {
+    let dealt = |seed| {
+        let header = record::Header {
+            version: record::VERSION,
+            source: "test".into(),
+            format: "commander".into(),
+            facts: Default::default(),
+        };
+        let table = Table::deal(header, libraries(), seed).unwrap();
+        record::leaks(table.state()).unwrap();
+        assert_eq!(table.state().moment.turn, 1);
+        for seat in 0..2 {
+            assert_eq!(pile(&table, Hand, seat).len(), 7);
+            assert_eq!(pile(&table, Library, seat).len(), 13);
+        }
+        table.state().clone()
+    };
+    assert_eq!(dealt(3), dealt(3));
+    let mut firsts = BTreeSet::new();
+    let mut hands = BTreeSet::new();
+    for seed in 0..16 {
+        let state = dealt(seed);
+        firsts.insert(state.moment.active);
+        let mut held: Vec<_> = state
+            .zone(0, Hand)
+            .map(Object::name)
+            .map(str::to_string)
+            .collect();
+        held.sort();
+        hands.insert(held);
+    }
+    assert_eq!(firsts, [Some(0), Some(1)].into());
+    assert!(hands.len() > 1);
+}
+
+#[test]
+fn a_mulligan_deals_seven_anew_and_stays() {
+    let mut table = Table::new(libraries(), 5).unwrap();
+    act(&mut table, 0, top(0, 7, to(0, Hand)));
+    act(&mut table, 0, show(Shown::Hand, Some(1)));
+    let shown: Vec<_> = table
+        .state()
+        .zone(0, Hand)
+        .map(|o| o.name().to_string())
+        .collect();
+    assert_eq!(shown.len(), 7);
+    let held: Vec<_> = table
+        .state()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.zone == Hand)
+        .map(|(id, _)| *id)
+        .collect();
+
+    let line = table.act(0, Action::Mulligan).unwrap()[0].seq;
+    rebuilds(&table);
+    record::leaks(table.state()).unwrap();
+    assert_eq!(pile(&table, Hand, 0).len(), 7);
+    assert_eq!(pile(&table, Library, 0).len(), 13);
+    assert!(
+        held.iter()
+            .all(|id| !table.state().objects.contains_key(id))
+    );
+    assert!(table.state().seen_by(1).objects.is_empty());
+    assert_eq!(table.text_for(1, line).unwrap(), "p0 took a mulligan");
+    assert!(table.moves_for(1, line).is_empty());
+    assert_eq!(table.can_undo(0, line, None), Err(Refusal::ShuffleStays));
+    // The draw before it went through that library.
+    assert!(table.can_undo(0, 1, None).is_err());
 }

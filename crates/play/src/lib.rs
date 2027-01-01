@@ -1,6 +1,7 @@
 //! Live server for sharing a [`table::Table`] across two to four browser pages over WebSockets,
 //! with durable per-action disk saving and crash recovery.
 
+mod opening;
 pub mod protocol;
 mod room;
 mod seed;

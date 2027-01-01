@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use deck::{Deck, Scryfall};
 use futures_util::StreamExt;
 use record::{Seat, State};
 use serde::Deserialize;
@@ -20,14 +21,16 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
 use tungstenite::Message;
 
+use crate::opening;
 use crate::protocol::{
-    BeginTableReq, BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, JoinTableReq,
-    JoinTableResp, TableInfoResp,
+    BeginTableReq, BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq,
+    JoinTableReq, JoinTableResp, TableInfoResp, WrongLine, WrongLines,
 };
 use crate::room::{Room, record_header, recover_game};
 use crate::seed::SeedSource;
 use crate::store::{
-    DiskHooks, Journal, NoopHooks, SeatRecord, SeatsFile, clean_tmp_files, scan_dir, write_seats,
+    DiskHooks, Journal, NoopHooks, SeatRecord, SeatsFile, clean_tmp_files, commander_life,
+    scan_dir, write_seats,
 };
 use crate::ws::{self, ServerSocket};
 
@@ -42,6 +45,8 @@ pub struct Config {
     pub seed: Option<u64>,
     /// Optional disk fault/kill hooks for tests.
     pub hooks: Arc<dyn DiskHooks>,
+    /// Looks cards up; `None` asks Scryfall and keeps its answers in `dir`.
+    pub scryfall: Option<Arc<Scryfall>>,
 }
 
 impl Default for Config {
@@ -50,6 +55,7 @@ impl Default for Config {
             dir: PathBuf::from(".runtime"),
             seed: None,
             hooks: Arc::new(NoopHooks),
+            scryfall: None,
         }
     }
 }
@@ -105,6 +111,7 @@ struct ServerInner {
     next_game_id: AtomicU64,
     rng: Mutex<SeedSource>,
     hooks: Arc<dyn DiskHooks>,
+    scryfall: Arc<Scryfall>,
 }
 
 impl Server {
@@ -134,6 +141,9 @@ impl Server {
         }
         let _ = clean_tmp_files(&config.dir);
 
+        let scryfall = config.scryfall;
+        let scryfall =
+            scryfall.unwrap_or_else(|| Arc::new(Scryfall::new(config.dir.join("cards"))));
         let server = Self {
             inner: Arc::new(ServerInner {
                 dir: config.dir,
@@ -141,6 +151,7 @@ impl Server {
                 next_game_id: AtomicU64::new(next_id),
                 rng: Mutex::new(rng),
                 hooks: config.hooks,
+                scryfall,
             }),
         };
         Ok((server, report))
@@ -161,22 +172,22 @@ impl Server {
                 seat,
                 name: player.name.clone(),
                 secret: secret.clone(),
+                deck: None,
             });
             secrets.push((seat, secret));
         }
         let sf = SeatsFile {
             id,
             join_id: join_id.clone(),
-            seats: seats.clone(),
+            life: commander_life(),
+            seats,
         };
         write_seats(&self.inner.dir, &sf).map_err(|e| e.to_string())?;
         let journal = Journal::create(&self.inner.dir, id, table.lines(), self.inner.hooks.clone())
             .map_err(|e| e.to_string())?;
         let room = Room::new_running(
-            id,
-            join_id.clone(),
             self.inner.dir.clone(),
-            seats,
+            sf,
             table,
             journal,
             self.inner.hooks.clone(),
@@ -202,6 +213,7 @@ impl Server {
             .route("/api/tables", post(create_table))
             .route("/api/tables/{join_id}", get(get_table))
             .route("/api/tables/{join_id}/join", post(join_table))
+            .route("/api/tables/{join_id}/deck", post(set_deck))
             .route("/api/tables/{join_id}/begin", post(begin_table))
             .route("/api/tables/{join_id}/ws", get(ws_table))
             .with_state(self.clone())
@@ -264,6 +276,9 @@ async fn create_table(
     if name.is_empty() {
         return (StatusCode::BAD_REQUEST, "name must not be empty").into_response();
     }
+    if ![20, 40].contains(&req.life) {
+        return (StatusCode::BAD_REQUEST, "life must be 20 or 40").into_response();
+    }
     let id = server.inner.next_game_id.fetch_add(1, Ordering::SeqCst);
     let join_id = server.next_token(16);
     let secret = server.next_token(32);
@@ -271,11 +286,13 @@ async fn create_table(
         seat: 0,
         name: name.to_string(),
         secret: secret.clone(),
+        deck: None,
     };
     let sf = SeatsFile {
         id,
         join_id: join_id.clone(),
-        seats: vec![seat_rec.clone()],
+        life: req.life,
+        seats: vec![seat_rec],
     };
     if write_seats(&server.inner.dir, &sf).is_err() {
         return (
@@ -284,13 +301,7 @@ async fn create_table(
         )
             .into_response();
     }
-    let room = Room::new_lobby(
-        id,
-        join_id.clone(),
-        server.inner.dir.clone(),
-        vec![seat_rec],
-        server.inner.hooks.clone(),
-    );
+    let room = Room::new_lobby(server.inner.dir.clone(), sf, server.inner.hooks.clone());
     let seats = room.public_seats();
     server
         .inner
@@ -323,6 +334,7 @@ async fn get_table(
     }
     Json(TableInfoResp {
         table: room.join_id.clone(),
+        life: room.life,
         seats: room.public_seats(),
         started: room.is_started(),
     })
@@ -358,11 +370,90 @@ async fn join_table(
             };
             (StatusCode::OK, Json(resp)).into_response()
         }
-        Err((code, msg)) => {
-            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::CONFLICT);
-            (status, msg).into_response()
+        Err(refused) => refusal(refused),
+    }
+}
+
+/// Looks up a seated player's lists and, if every line of them is read, makes them that player's
+/// deck. Until then the player has none.
+async fn set_deck(
+    AxumState(server): AxumState<Server>,
+    AxumPath(join_id): AxumPath<String>,
+    headers: HeaderMap,
+    Json(req): Json<DeckReq>,
+) -> Response {
+    let Some(room) = server.get_room(&join_id) else {
+        return (StatusCode::NOT_FOUND, "no such table").into_response();
+    };
+    if !(1..=2).contains(&req.lists.len()) {
+        return (StatusCode::BAD_REQUEST, "paste one or two decks").into_response();
+    }
+    let secret = bearer_secret(&headers).unwrap_or_default();
+    let seat = {
+        let mut room = room.lock().await;
+        let Some(seat) = room.seat_for_secret(&secret) else {
+            return (StatusCode::UNAUTHORIZED, "unknown secret").into_response();
+        };
+        if let Err(refused) = room.set_deck(seat, None) {
+            return refusal(refused);
+        }
+        seat
+    };
+    let scryfall = server.inner.scryfall.clone();
+    let read = tokio::task::spawn_blocking(move || read_lists(&scryfall, &req.lists)).await;
+    let deck = match read {
+        Ok(Ok(deck)) => deck,
+        Ok(Err(response)) => return *response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let summary = opening::summary(&deck);
+    match room.lock().await.set_deck(seat, Some(deck)) {
+        Ok(()) => Json(summary).into_response(),
+        Err(refused) => refusal(refused),
+    }
+}
+
+/// The lists as one deck, or the answer that says what is wrong with any of them.
+fn read_lists(scryfall: &Scryfall, lists: &[String]) -> Result<Deck, Box<Response>> {
+    let mut deck = Deck::default();
+    let mut wrong = Vec::new();
+    for (list, text) in lists.iter().enumerate() {
+        match scryfall.deck(text) {
+            Ok(read) => deck = deck.join(read),
+            Err(deck::Error::List(lines)) => {
+                wrong.extend(lines.into_iter().map(|l| WrongLine {
+                    list,
+                    line: l.line,
+                    text: l.text,
+                    reason: l.reason,
+                }));
+            }
+            Err(error) => {
+                let status = match error {
+                    deck::Error::Scryfall(_) => StatusCode::BAD_GATEWAY,
+                    _ => StatusCode::INTERNAL_SERVER_ERROR,
+                };
+                eprintln!("play: reading a deck: {error}");
+                let said = match status {
+                    StatusCode::BAD_GATEWAY => "Scryfall can't be reached. Try again.",
+                    _ => "could not keep the cards",
+                };
+                return Err(Box::new((status, said).into_response()));
+            }
         }
     }
+    if wrong.is_empty() {
+        return Ok(deck);
+    }
+    let body = Json(WrongLines { wrong });
+    Err(Box::new(
+        (StatusCode::UNPROCESSABLE_ENTITY, body).into_response(),
+    ))
+}
+
+fn refusal((code, message): (u16, &'static str)) -> Response {
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::CONFLICT);
+    (status, message).into_response()
 }
 
 async fn begin_table(
