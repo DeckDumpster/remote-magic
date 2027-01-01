@@ -11,15 +11,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Request, State as AxumState};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router};
 use deck::{Deck, Scryfall};
 use dumpster_kit_oidc::Oidc;
 use futures_util::{SinkExt, StreamExt};
 use record::{Seat, State};
+use sha2::{Digest, Sha256};
 use table::Table;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -261,22 +262,15 @@ impl Server {
         })
     }
 
+    /// The path of every route the server has but the sign-in kit's own.
+    pub fn route_paths() -> impl Iterator<Item = &'static str> {
+        let all = account_routes().into_iter().chain(open_routes());
+        all.map(|(path, _)| path)
+    }
+
     /// The routes, refusing any site but `own`.
     fn router(&self, own: Own) -> Router {
-        let routes = Router::new()
-            .route("/", get(serve_page))
-            .route("/table/{join_id}", get(serve_page))
-            .route("/page/{*file}", get(serve_file))
-            .route("/api/me", get(me))
-            .route("/api/tables", post(create_table))
-            .route("/api/tables/{join_id}", get(get_table))
-            .route("/api/tables/{join_id}/join", post(join_table))
-            .route("/api/tables/{join_id}/leave", post(leave_table))
-            .route("/api/tables/{join_id}/name", post(offer_name))
-            .route("/api/tables/{join_id}/deck", post(set_deck))
-            .route("/api/tables/{join_id}/begin", post(begin_table))
-            .route("/api/tables/{join_id}/ws", get(ws_table))
-            .with_state(self.clone());
+        let routes = mounted(account_routes()).with_state(self.clone());
         let sign_in = self.inner.sign_in.is_some();
         let server = self.clone();
         let routes = routes.layer(middleware::from_fn(move |req: Request, next: Next| {
@@ -293,14 +287,11 @@ impl Server {
         let own = Arc::new(own);
         // Added after the layers, so that neither needs an account: a check, and receiving a deck,
         // where being sent to sign in would lose what follows the `#`.
-        let open = Router::new()
-            .route("/healthz", get(healthz))
-            .route("/deck", get(serve_deck))
-            .route("/page/open/{*file}", get(serve_open_file))
-            .with_state(self.clone());
+        let open = mounted(open_routes()).with_state(self.clone());
         routes
             .layer(middleware::from_fn_with_state(own, identity::own_site))
             .merge(open)
+            .layer(middleware::map_response(unkept))
     }
 
     /// Binds a TCP listener on `addr`. Without sign-in it must be on this machine.
@@ -401,6 +392,49 @@ impl Server {
     }
 }
 
+type Route = (&'static str, MethodRouter<Server>);
+
+/// The routes that need an account where there is sign-in.
+fn account_routes() -> Vec<Route> {
+    vec![
+        ("/", get(serve_page)),
+        ("/table/{join_id}", get(serve_page)),
+        ("/page/{*file}", get(serve_file)),
+        ("/api/me", get(me)),
+        ("/api/tables", post(create_table)),
+        ("/api/tables/{join_id}", get(get_table)),
+        ("/api/tables/{join_id}/join", post(join_table)),
+        ("/api/tables/{join_id}/leave", post(leave_table)),
+        ("/api/tables/{join_id}/name", post(offer_name)),
+        ("/api/tables/{join_id}/deck", post(set_deck)),
+        ("/api/tables/{join_id}/begin", post(begin_table)),
+        ("/api/tables/{join_id}/ws", get(ws_table)),
+    ]
+}
+
+/// The routes that never need one.
+fn open_routes() -> Vec<Route> {
+    vec![
+        ("/healthz", get(healthz)),
+        ("/deck", get(serve_deck)),
+        ("/page/open/{*file}", get(serve_open_file)),
+    ]
+}
+
+fn mounted(routes: Vec<Route>) -> Router<Server> {
+    let routes = routes.into_iter();
+    routes.fold(Router::new(), |router, (path, to)| router.route(path, to))
+}
+
+/// Says that an answer is not to be kept by anyone, unless it says what may be: only a file of the
+/// page does.
+async fn unkept(mut response: Response) -> Response {
+    let never = HeaderValue::from_static("no-store");
+    let headers = response.headers_mut();
+    headers.entry(header::CACHE_CONTROL).or_insert(never);
+    response
+}
+
 /// Answers 200 only when the service can play: sign-in is set up and games can be saved. It does
 /// not ask Scryfall, and names no game and no player.
 async fn healthz(AxumState(server): AxumState<Server>) -> (StatusCode, &'static str) {
@@ -435,34 +469,54 @@ fn seat_name(
     }
 }
 
-async fn serve_page() -> Response {
-    page_file("index.html")
+async fn serve_page(asked: HeaderMap) -> Response {
+    page_file("index.html", &asked)
 }
 
-async fn serve_file(AxumPath(file): AxumPath<String>) -> Response {
-    page_file(&file)
+async fn serve_file(AxumPath(file): AxumPath<String>, asked: HeaderMap) -> Response {
+    page_file(&file, &asked)
 }
 
-async fn serve_deck() -> Response {
-    page_file("open/deck.html")
+async fn serve_deck(asked: HeaderMap) -> Response {
+    page_file("open/deck.html", &asked)
 }
 
 /// A file of `page/open/`, which holds nothing private.
-async fn serve_open_file(AxumPath(file): AxumPath<String>) -> Response {
-    page_file(&format!("open/{file}"))
+async fn serve_open_file(AxumPath(file): AxumPath<String>, asked: HeaderMap) -> Response {
+    page_file(&format!("open/{file}"), &asked)
 }
 
-fn page_file(name: &str) -> Response {
+/// A file of the page, which a browser may keep but asks about before each use, and which nothing
+/// on the way keeps. `asked` are the request's headers: a file the browser already has is not sent.
+fn page_file(name: &str, asked: &HeaderMap) -> Response {
     let Some((_, text)) = FILES.iter().find(|(file, _)| *file == name) else {
         return (StatusCode::NOT_FOUND, "no such file").into_response();
     };
+    let hash = Sha256::digest(text.as_bytes());
+    let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let tag = format!("\"{hex}\"");
+    let kept = [
+        (header::CACHE_CONTROL, "private, no-cache".to_string()),
+        (header::ETAG, tag.clone()),
+    ];
+    // Something on the way may have marked the tag weak (`W/`), which still names this text.
+    let mut held = asked.get_all(header::IF_NONE_MATCH).iter();
+    let held = held.any(|value| {
+        value.to_str().is_ok_and(|value| {
+            let mut tags = value.split(',').map(str::trim);
+            tags.any(|held| held.strip_prefix("W/").unwrap_or(held) == tag)
+        })
+    });
+    if held {
+        return (StatusCode::NOT_MODIFIED, kept).into_response();
+    }
     let kind = match name.rsplit_once('.') {
         Some((_, "js")) => "text/javascript",
         Some((_, "css")) => "text/css",
         _ => "text/html",
     };
     let kind = format!("{kind}; charset=utf-8");
-    ([(header::CONTENT_TYPE, kind)], *text).into_response()
+    (kept, [(header::CONTENT_TYPE, kind)], *text).into_response()
 }
 
 async fn create_table(
