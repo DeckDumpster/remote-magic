@@ -195,7 +195,7 @@ The choice is the action `{ "first": <seat> }`: libraries are shuffled, each sea
 cards, turn 1 begins with that seat active, and the fact is gone. With two seats the page offers it as
 **Play first** (the winner's own seat) or **Draw first** (the other). The winner chooses; any other
 seat may only while the winner has no connection, and is otherwise refused `not_yours_to_choose`.
-Every other action before it is refused `choose_first`, and a second choice `already_chosen`. Neither
+A `rename`, and putting one back, works before it as at any time. Every other action before it is refused `choose_first`, and a second choice `already_chosen`. Neither
 a roll nor the choice can be put back.
 
 Response (`200 OK`):

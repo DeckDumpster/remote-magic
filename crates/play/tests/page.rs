@@ -2617,10 +2617,19 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
         assert_eq!(count(page, "#hand .hc").await, 0);
         let buttons = count(page, "#opening [data-first]").await;
         assert_eq!(buttons, if seat == won { 4 } else { 0 });
-        // Nothing else stands there to be used, but the log.
-        let usable = "[...document.querySelectorAll('#turn, #me .stand:not([data-log]), .lifeB')].filter((e) => e.offsetParent).length";
+        // Nothing else stands there to be used, but the log and Settings.
+        let usable = "[...document.querySelectorAll('#turn, #me .stand:not([data-log], [data-settings]), .lifeB')].filter((e) => e.offsetParent).length";
         assert_eq!(number(page, usable).await, 0);
     }
+    // The menu changes a name and ends the game before anyone has gone first, but nobody leaves.
+    pages[0].bring_to_front().await.unwrap();
+    settings(&pages[0]).await;
+    assert_eq!(count(&pages[0], "#pop [data-do=leave]").await, 0);
+    assert_eq!(count(&pages[0], "#pop [data-do=end]").await, 1);
+    call_yourself(&pages[0], "Annie").await;
+    until(&pages[1], &holds("#opening li[data-rolls=\"0\"]", "Annie")).await;
+    press(&pages[0], "Escape").await;
+    pages[won].bring_to_front().await.unwrap();
     let first = (won + 1) % 4;
     tap_on(&pages[won], &format!("#opening [data-first=\"{first}\"]")).await;
     for page in &pages {

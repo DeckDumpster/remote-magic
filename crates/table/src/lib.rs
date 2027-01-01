@@ -85,7 +85,7 @@ pub enum Action {
     /// Shuffles your hand into your library and deals you seven.
     Mulligan,
     /// Says who goes first, which shuffles the libraries and deals the opening hands. Nothing else
-    /// can be done in a game from [`Table::open`] until then.
+    /// but a change of name can be done in a game from [`Table::open`] until then.
     First(Seat),
     Slide(Slide),
     /// Groups the cards of this seat's board by kind again.
@@ -402,7 +402,16 @@ impl Table {
             ..Did::default()
         };
         let result: Result<(), Refusal> = (|| {
-            if first::waiting(&after) && !matches!(action, Action::First(_)) {
+            // A name is not the game's, so it changes, and is put back, while the choice waits.
+            let of_a_name = match &action {
+                Action::First(_) | Action::Rename(_) => true,
+                Action::Undo(undo) => matches!(
+                    self.lines.get(undo.line as usize).map(|l| &l.what),
+                    Some(What::Event(e)) if e.name == "rename"
+                ),
+                _ => false,
+            };
+            if first::waiting(&after) && !of_a_name {
                 return Err(Refusal::ChooseFirst);
             }
             match action {

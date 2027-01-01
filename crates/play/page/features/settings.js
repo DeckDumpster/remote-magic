@@ -26,7 +26,8 @@ function keyList() {
 function ways() {
   const { players, you } = ui.view;
   const inGame = !players[you].out, others = Object.entries(players).some(([seat, p]) => !p.out && Number(seat) !== you);
-  const leave = inGame && others ? `<button data-do="leave">Leave the game</button>` : "";
+  // Until someone goes first, no card or seat can leave the table.
+  const leave = inGame && others && !ui.view.facts.opening ? `<button data-do="leave">Leave the game</button>` : "";
   const over = inGame || !others ? `<button data-do="end">End the game</button>` : "";
   return leave || over ? `<div class="row">${leave}${over}</div>` : "";
 }
