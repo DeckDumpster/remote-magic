@@ -3443,7 +3443,9 @@ fn creatures(seats: Seat) -> State {
 async fn a_line_of_the_log_is_put_back_after_a_later_one_in_every_browser() {
     let live = serve().await;
     let browser = live.browser().await;
-    let table = live.table(dealt(2, false));
+    let mut state = dealt(2, false);
+    add(&mut state, 0, Library, "Swamp");
+    let table = live.table(state);
     let theirs = listening(&browser, live.url(&table, 1)).await;
     let mine = listening(&browser, live.url(&table, 0)).await;
     mine.bring_to_front().await.unwrap();
