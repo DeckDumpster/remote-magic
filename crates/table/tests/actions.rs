@@ -1402,9 +1402,9 @@ fn a_log_marks_what_stays_what_was_put_back_and_only_the_cards_a_seat_saw() {
     assert_eq!(stays, [true, false, false, true, false]);
     assert_eq!(marks.of(1, tapped).cards, [bear]);
     assert_eq!(marks.of(0, draw).cards.len(), 1);
-    assert_eq!(marks.of(1, draw).cards, []);
+    assert_eq!(marks.of(1, draw).cards, Vec::<ObjectId>::new());
     assert!(marks.of(1, turn).turn && !marks.of(1, tapped).turn);
-    assert_eq!(marks.put_back(), []);
+    assert_eq!(marks.put_back(), Vec::<u64>::new());
 
     undo(&mut t, 1, turn, None);
     undo(&mut t, 0, tapped, None);

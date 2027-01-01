@@ -254,7 +254,7 @@ pub enum ServerMsg {
     },
     Update {
         seq: Seq,
-        delta: ViewDelta,
+        delta: Box<ViewDelta>,
         log: LogEntry,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         moves: Vec<CardMove>,
@@ -356,7 +356,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
                 #[derive(Deserialize)]
                 struct Body {
                     seq: Seq,
-                    delta: ViewDelta,
+                    delta: Box<ViewDelta>,
                     log: LogEntry,
                     #[serde(default)]
                     moves: Vec<CardMove>,

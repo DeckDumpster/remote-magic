@@ -507,7 +507,7 @@ impl Room {
                         let mark = marks.of(s, event_seq);
                         let update = ServerMsg::Update {
                             seq: new_seq,
-                            delta,
+                            delta: Box::new(delta),
                             log: LogEntry {
                                 seq: event_seq,
                                 text,
