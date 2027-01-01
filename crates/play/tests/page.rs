@@ -5004,13 +5004,19 @@ async fn a_friends_link_is_one_click_from_ready_with_a_deck_of_ones_own() {
 async fn signing_in_to_deckdumpster_brings_the_decks_without_a_reload() {
     let dd = deckdumpster::StandIn::start().await;
     let live = serve_with(Some(dd.address.clone())).await;
+    let host = live.browser_keeping("other").await;
+    let mine = open(&host, &format!("http://{}/", live.addr), SIZE).await;
+    until(&mine, &there("#lobby [data-life]")).await;
+    tap_on(&mine, "#lobby [data-life=\"20\"]").await;
+    until(&mine, &there("#lobby .invite input")).await;
+    let link = eval(&mine, "location.href").await;
+
+    // A friend's link, followed by someone not signed in to deckdumpster.
     let browser = live.browser().await;
-    let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
-    until(&page, &there("#lobby [data-life]")).await;
-    tap_on(&page, "#lobby [data-life=\"20\"]").await;
+    let page = open(&browser, link.as_str().unwrap(), SIZE).await;
     let button = "!!document.querySelector('#lobby [data-signin]')?.checkVisibility()";
     until(&page, button).await;
-    until(&page, &holds("#lobby .seats", "Player 1")).await;
+    until(&page, &holds("#lobby .seats", "Player 2")).await;
     eval(&page, "window.__same = true").await;
 
     tap_on(&page, "#lobby [data-signin]").await;
@@ -5020,6 +5026,8 @@ async fn signing_in_to_deckdumpster_brings_the_decks_without_a_reload() {
     assert_eq!(eval(&page, "window.__same").await, json!(true));
     assert_eq!(eval(&page, button).await, json!(false));
     until(&page, &holds("#lobby .seats", "Ann of Dumpster")).await;
+    tap_on(&page, &their_deck(2)).await;
+    until(&page, &holds("#lobby .mine", "Ready: 2 cards")).await;
 }
 
 #[tokio::test]
