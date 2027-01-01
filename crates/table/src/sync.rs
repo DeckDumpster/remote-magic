@@ -11,7 +11,24 @@ use serde::{Deserialize, Serialize};
 use crate::forget::Lost;
 use crate::moves::stack_of;
 use crate::undo::{MOVED, UNDOES};
-use crate::{CARDS, FROM_TOP, LOST, Table, read, sees};
+use crate::{CARDS, FROM_TOP, LOST, SHOWN, Table, read, sees};
+
+/// Which kind of thing a `show` line showed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowKind {
+    Hand,
+    Library,
+    Cards,
+}
+
+/// Cards shown to one seat by a `show` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardShow {
+    pub by: Seat,
+    pub kind: ShowKind,
+    pub cards: Vec<ObjectId>,
+}
 
 /// Which end of a library a card left or reached, when a seat may know it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,6 +458,45 @@ impl Table {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Cards shown to `seat` in line `seq`, if `seq` is a `show` event directed at `seat` (or
+    /// everyone other than the shower). Never returned to the shower or any seat not named, and
+    /// includes only cards `seat` sees after the line.
+    pub fn shown_for(&self, seat: Seat, seq: Seq) -> Option<CardShow> {
+        let line = self.lines().get(usize::try_from(seq).ok()?)?;
+        let What::Event(event) = &line.what else {
+            return None;
+        };
+        if event.name != "show" {
+            return None;
+        }
+        let by = event.by()?;
+        if seat == by {
+            return None;
+        }
+        if let Some(to) = event.player()
+            && to != seat
+        {
+            return None;
+        }
+        let mut after = State::at(self.lines(), seq)?;
+        event.sets.iter().for_each(|s| after.apply(s));
+        if !after.players.contains_key(&seat) {
+            return None;
+        }
+        let kind = match read::<String>(event, SHOWN).as_deref() {
+            Some("hand") => ShowKind::Hand,
+            Some("library") => ShowKind::Library,
+            _ => ShowKind::Cards,
+        };
+        let raw: Vec<(ObjectId, Option<ObjectId>)> = read(event, CARDS).unwrap_or_default();
+        let cards = raw
+            .into_iter()
+            .filter_map(|(was, now)| now.or(Some(was)))
+            .filter(|id| after.objects.get(id).is_some_and(|o| sees(&o.seen, seat)))
+            .collect();
+        Some(CardShow { by, kind, cards })
     }
 }
 

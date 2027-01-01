@@ -9,8 +9,8 @@ use record::{
 use table::board::{self, FACE_DOWN, POSITION};
 use table::cards::{DOES_NOT_UNTAP, OTHER_FACE};
 use table::{
-    Action, CardChange, Chance, Change, Combat, Dest, Last, Look, Make, Move, Place, PlayerChange,
-    Refusal, Send, Show, Shown, Slide, Source, Table, To,
+    Action, CardChange, CardShow, Chance, Change, Combat, Dest, Last, Look, Make, Move, Place,
+    PlayerChange, Refusal, Send, Show, ShowKind, Shown, Slide, Source, Table, To,
 };
 
 use ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library, Stack};
@@ -748,7 +748,7 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
             }
         }
         4 => Action::Reveal,
-        5 => Action::Stop([Last::Battlefield, Last::Hand, Last::Rest][dice.under(3)]),
+        5 => Action::Stop([Last::Battlefield, Last::Stack, Last::Hand, Last::Rest][dice.under(4)]),
         6 => show(Shown::Hand),
         7 => show(Shown::Library),
         8 => show(Shown::Cards(some_of(dice, &seen(None)))),
@@ -832,7 +832,22 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                 },
                 7 => Change::Damage([-2, -1, 1, 3][dice.under(4)]),
                 8 => Change::TurnOver,
-                9 => Change::FaceDown(dice.chance(2)),
+                9 if dice.chance(2) => Change::FaceDown(true),
+                9 => {
+                    // A face-down card this seat knows, or there would rarely be one to turn up.
+                    let down = state.objects.iter().find(|(_, o)| {
+                        o.zone == Battlefield
+                            && board::face_down(o)
+                            && match &o.card_known {
+                                Known::All => true,
+                                Known::Only(s) => s.contains(&seat),
+                            }
+                    });
+                    return Action::Card(CardChange {
+                        cards: vec![down.map_or(0, |(id, _)| *id)],
+                        change: Change::FaceDown(false),
+                    });
+                }
                 10 => Change::Control(dice.under(seats as usize) as Seat),
                 _ => {
                     let bf: Vec<_> = state
@@ -856,43 +871,50 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
         }
         6..=7 => {
             let cards = pick_visible(dice, state, seat, true);
-            let action = match dice.under(4) {
-                3 => {
-                    // A card that is blocking, or there would rarely be one to take out.
-                    let mut all = state.objects.iter();
-                    let blocker = all.find(|(_, o)| o.links.iter().any(|l| l.name == "blocks"));
-                    let cards = blocker.map_or(cards, |(id, _)| vec![*id]);
-                    Combat::Unblock { cards }
+            let blocker = state
+                .objects
+                .iter()
+                .find(|(_, o)| o.links.iter().any(|l| l.name == "blocks"))
+                .map(|(id, _)| *id);
+            let action = if let Some(id) = blocker
+                && dice.chance(2)
+            {
+                Combat::Unblock { cards: vec![id] }
+            } else {
+                match dice.under(4) {
+                    3 => Combat::Unblock {
+                        cards: blocker.map_or(cards, |id| vec![id]),
+                    },
+                    0 => {
+                        let bf: Vec<_> = state
+                            .objects
+                            .iter()
+                            .filter(|(_, o)| o.zone == Battlefield)
+                            .map(|(id, _)| *id)
+                            .collect();
+                        let target = if dice.chance(2) || bf.is_empty() {
+                            Target::Player(dice.under(seats as usize) as Seat)
+                        } else {
+                            Target::Object(bf[dice.under(bf.len())])
+                        };
+                        Combat::Attack { cards, target }
+                    }
+                    1 => {
+                        let attackers: Vec<_> = state
+                            .objects
+                            .iter()
+                            .filter(|(_, o)| o.links.iter().any(|l| l.name == "attacks"))
+                            .map(|(id, _)| *id)
+                            .collect();
+                        let attacker = if !attackers.is_empty() && !dice.chance(5) {
+                            attackers[dice.under(attackers.len())]
+                        } else {
+                            state.objects.keys().next().copied().unwrap_or(1)
+                        };
+                        Combat::Block { cards, attacker }
+                    }
+                    _ => Combat::End,
                 }
-                0 => {
-                    let bf: Vec<_> = state
-                        .objects
-                        .iter()
-                        .filter(|(_, o)| o.zone == Battlefield)
-                        .map(|(id, _)| *id)
-                        .collect();
-                    let target = if dice.chance(2) || bf.is_empty() {
-                        Target::Player(dice.under(seats as usize) as Seat)
-                    } else {
-                        Target::Object(bf[dice.under(bf.len())])
-                    };
-                    Combat::Attack { cards, target }
-                }
-                1 => {
-                    let attackers: Vec<_> = state
-                        .objects
-                        .iter()
-                        .filter(|(_, o)| o.links.iter().any(|l| l.name == "attacks"))
-                        .map(|(id, _)| *id)
-                        .collect();
-                    let attacker = if !attackers.is_empty() && !dice.chance(5) {
-                        attackers[dice.under(attackers.len())]
-                    } else {
-                        state.objects.keys().next().copied().unwrap_or(1)
-                    };
-                    Combat::Block { cards, attacker }
-                }
-                _ => Combat::End,
             };
             Action::Combat(action)
         }
@@ -1931,6 +1953,13 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
                             assert!(view.objects.contains_key(&at));
                         }
                     }
+                    if let Some(shown) = table.shown_for(s, line.seq) {
+                        assert_ne!(shown.by, s);
+                        let view = table.state().seen_by(s);
+                        for id in shown.cards {
+                            assert!(view.objects.contains_key(&id));
+                        }
+                    }
                     let other = 1 + dice.under(line.seq as usize) as u64;
                     if let Err(why) = table.can_undo(s, other, None) {
                         search(&table, s, other, &why.to_string()).unwrap();
@@ -2150,7 +2179,7 @@ fn looking_shows_the_looker_and_sending_keeps_the_order_named() {
 
 #[test]
 fn reveal_until_stopped_and_put_it_back() {
-    for last in [Last::Battlefield, Last::Hand, Last::Rest] {
+    for last in [Last::Battlefield, Last::Stack, Last::Hand, Last::Rest] {
         let (mut table, _, _) = hidden_game();
         assert_eq!(
             table.act(0, Action::Stop(last)),
@@ -2169,8 +2198,11 @@ fn reveal_until_stopped_and_put_it_back() {
         bottom.truncate(3 - kept);
         bottom.sort();
         assert_eq!(bottom, ["a", "b", "c"][..3 - kept], "{last:?}");
+        if last == Last::Stack {
+            assert_eq!(pile(&table, Stack, 0), ["c"]);
+        }
         // Only a card kept where all see it is still seen.
-        let seen = usize::from(last == Last::Battlefield);
+        let seen = usize::from(matches!(last, Last::Battlefield | Last::Stack));
         assert_eq!(table.state().seen_by(2).objects.len(), seen, "{last:?}");
 
         undo(&mut table, 0, 4, None);
@@ -2207,6 +2239,16 @@ fn only_your_own_is_shown_and_only_to_those_named() {
     assert_eq!(table.state().seen_by(1).objects.len(), 5);
     assert_eq!(table.state().seen_by(0).objects.len(), 2, "not its owner");
     assert!(table.state().seen_by(2).objects.is_empty());
+    assert_eq!(table.shown_for(0, 1), None);
+    assert_eq!(
+        table.shown_for(1, 1),
+        Some(CardShow {
+            by: 0,
+            kind: ShowKind::Library,
+            cards: library.clone(),
+        })
+    );
+    assert_eq!(table.shown_for(2, 1), None);
     assert_eq!(
         table.text_for(2, 1).unwrap(),
         "p0 showed their library to p1"
@@ -2218,6 +2260,17 @@ fn only_your_own_is_shown_and_only_to_those_named() {
     );
 
     act(&mut table, 0, show(Shown::Cards(vec![hand[0]]), None));
+    assert_eq!(table.shown_for(0, 2), None);
+    for seat in [1, 2] {
+        assert_eq!(
+            table.shown_for(seat, 2),
+            Some(CardShow {
+                by: 0,
+                kind: ShowKind::Cards,
+                cards: vec![hand[0]],
+            })
+        );
+    }
     assert_eq!(
         table.text_for(2, 2).unwrap(),
         "p0 showed a card to everyone: x"

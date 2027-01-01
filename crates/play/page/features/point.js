@@ -13,7 +13,7 @@ const within = (n, most) => Math.max(8, Math.min(n, most));
 // What the close-up would show of the element under the pointer.
 function what(target) {
   const view = ui.view, tile = target?.closest(".tile, .sc"), stack = target?.closest(".pile"), portrait = target?.closest(".face");
-  if (!view || document.body.classList.contains("dragging") || !document.querySelector("#pop").hidden) return null;
+  if (!view || document.body.classList.contains("dragging") || !document.querySelector("#pop").hidden || document.querySelector("dialog[open]")) return null;
   if (tile) {
     // Nor over the cards being picked from, where it would cover the menu.
     const covers = ui.sel.size && tile.dataset.ids.split(",").some((i) => ui.sel.has(Number(i)) || ui.fan.has(Number(i)));
