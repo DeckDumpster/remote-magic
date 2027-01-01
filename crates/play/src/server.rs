@@ -449,7 +449,7 @@ async fn create_table(
     person: Person,
     Json(req): Json<CreateTableReq>,
 ) -> Response {
-    let name = match seat_name(req.name, person.name) {
+    let name = match seat_name(req.name, person.name.clone()) {
         Ok(name) => name.unwrap_or_else(|| place_name(0)),
         Err(said) => return (StatusCode::BAD_REQUEST, said).into_response(),
     };
@@ -534,7 +534,7 @@ async fn join_table(
     person: Person,
     Json(req): Json<JoinTableReq>,
 ) -> Response {
-    let name = match seat_name(req.name, person.name) {
+    let name = match seat_name(req.name, person.name.clone()) {
         Ok(name) => name,
         Err(said) => return (StatusCode::BAD_REQUEST, said).into_response(),
     };
@@ -574,7 +574,7 @@ async fn offer_name(
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
     let mut room = room.lock().await;
-    let Some(seat) = room.seat_of(&person.key) else {
+    let Some(seat) = room.seat_of(&person) else {
         return no_seat();
     };
     match room.offer_name(seat, name) {
