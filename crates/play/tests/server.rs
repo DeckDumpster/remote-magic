@@ -249,6 +249,20 @@ impl Client {
     }
 }
 
+/// Each seat keeps its opening hand on its connection, so that turn 1 begins, and then every one of
+/// them has heard all of it. Any other connection has one update to hear for each.
+async fn keep_all(seats: &mut [&mut Client]) {
+    let all = seats.len();
+    for seat in seats.iter_mut() {
+        seat.act_ok(Action::Keep).await;
+    }
+    for (at, seat) in seats.iter_mut().enumerate() {
+        for _ in at + 1..all {
+            assert!(matches!(seat.recv().await, ServerMsg::Update { .. }));
+        }
+    }
+}
+
 fn known_in(zone: ZoneKind, owner: Seat) -> Known {
     match zone {
         Library => Known::Only(BTreeSet::new()),
@@ -821,6 +835,10 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
             assert!(matches!(c.recv().await, ServerMsg::Update { .. }));
         }
     }
+    keep_all(&mut [&mut tab0a, &mut c1, &mut c2, &mut c3]).await;
+    for _ in 0..4 {
+        assert!(matches!(tab0b.recv().await, ServerMsg::Update { .. }));
+    }
 
     // Action on table 1 reaches BOTH of seat 0's tabs and all 3 other seats.
     c1.act_ok(Action::Player(PlayerChange::Life { seat: 1, delta: -3 }))
@@ -1172,6 +1190,27 @@ async fn reconnect_receives_whole_view_and_whole_log_with_undoes() {
         other => panic!("expected snapshot on reconnect, got {other:?}"),
     }
 
+    live.stop();
+}
+
+#[tokio::test]
+async fn a_game_saved_in_turn_1_opens_and_has_no_mulligan() {
+    let dir = TempDir::new().unwrap();
+    let config = || Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(7),
+        ..Config::default()
+    };
+    let (live, _) = LiveServer::start(config()).await;
+    // Its state holds nothing of any opening hand, as none did before they were kept.
+    let started = live.server.create_started(make_game(2)).unwrap();
+    live.stop();
+    let (live, _) = LiveServer::start(config()).await;
+    let mut c0 = Client::connect(live.ws_url(&started.join_id, &started.seats[0].1)).await;
+    assert!(matches!(c0.recv().await, ServerMsg::Snapshot { .. }));
+    assert_eq!(c0.view.as_ref().unwrap().moment.turn, 1);
+    assert_eq!(refused(&mut c0, Action::Mulligan).await, "game_begun");
+    c0.act_ok(Action::NextTurn).await;
     live.stop();
 }
 
@@ -1801,6 +1840,9 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
     };
     // No seed here, so either seat may have won; seat 1 has no connection, so seat 0 may choose.
     c0.act_ok(Action::First(0)).await;
+    let mut c1 = Client::connect(ws_request(&base1, &created.table, "ck-bob")).await;
+    assert!(matches!(c1.recv().await, ServerMsg::Snapshot { .. }));
+    keep_all(&mut [&mut c1, &mut c0]).await;
     c0.act_ok(Action::Player(PlayerChange::Life { seat: 0, delta: -7 }))
         .await;
     c0.act_ok(Action::NextTurn).await;
@@ -1816,8 +1858,8 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
         ServerMsg::Snapshot { view, log, .. } => {
             assert_eq!(view.players[&0].life, 33);
             assert_eq!(view.moment.turn, 2);
-            // The rolls, the choice, the life and the turn.
-            assert_eq!(log.len(), rolls.len() + 3);
+            // The rolls, the choice, both hands kept, the life and the turn.
+            assert_eq!(log.len(), rolls.len() + 5);
         }
         other => panic!("{other:?}"),
     }
@@ -2477,7 +2519,7 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
     for (seat, view) in views.iter().enumerate() {
         let (seat, other) = (seat as Seat, 1 - seat as Seat);
         assert!(view.players.values().all(|p| p.life == 20));
-        assert_eq!(view.moment.turn, 1);
+        assert_eq!(view.moment.turn, 0);
         assert_eq!(held(view, seat).len(), 7);
         assert!(held(view, other).is_empty());
         assert_eq!(unseen(view, other, Hand), 7);
@@ -2507,6 +2549,9 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
         let basic = seen.any(|o| o.name() == name && o.looks.types.iter().any(|t| t == "Basic"));
         assert!(basic || !told.contains(&name), "{name}: {told}");
     }
+    keep_all(&mut [&mut ann, &mut bo]).await;
+    assert_eq!(bo.view.as_ref().unwrap().moment.turn, 1);
+    assert_eq!(refused(&mut ann, Action::Mulligan).await, "game_begun");
     live.stop();
 }
 
@@ -2685,10 +2730,47 @@ async fn the_rolls_wait_through_a_reload_and_a_restart_for_the_winner_to_choose(
                 assert!(matches!(client.recv().await, ServerMsg::Update { .. }));
             }
             let view = client.view.as_ref().unwrap();
-            assert_eq!(view.moment.turn, 1);
-            assert_eq!(view.moment.active, Some(first));
+            assert_eq!(view.moment.turn, 0);
             assert!(!view.facts.contains_key("opening"));
             assert_eq!(held(view, seat as Seat).len(), 7);
+        }
+
+        // One takes a mulligan, and another keeps. A restart comes back to the same hands,
+        // choices and counts.
+        clients[mine].act_ok(Action::Mulligan).await;
+        assert!(matches!(
+            clients[other].recv().await,
+            ServerMsg::Update { .. }
+        ));
+        clients[other].act_ok(Action::Keep).await;
+        assert!(matches!(
+            clients[mine].recv().await,
+            ServerMsg::Update { .. }
+        ));
+        let choice = clients[mine].view.as_ref().unwrap().facts["first_hands"]
+            .value
+            .clone();
+        let hands: Vec<_> = (0..)
+            .zip(&clients)
+            .map(|(seat, c)| held(c.view.as_ref().unwrap(), seat))
+            .collect();
+        live.stop();
+        let (live, _) = LiveServer::start(config()).await;
+        let mut clients = Vec::new();
+        for (seat, token) in (0..).zip(&TOKENS_OF[..players]) {
+            let mut client = Client::connect(live.ws_url(&join, token)).await;
+            assert!(matches!(client.recv().await, ServerMsg::Snapshot { .. }));
+            let view = client.view.as_ref().unwrap();
+            assert_eq!(view.facts["first_hands"].value, choice);
+            assert_eq!(held(view, seat), hands[usize::from(seat)]);
+            clients.push(client);
+        }
+        keep_all(&mut clients.iter_mut().collect::<Vec<_>>()).await;
+        for client in &clients {
+            let view = client.view.as_ref().unwrap();
+            assert_eq!(view.moment.turn, 1);
+            assert_eq!(view.moment.active, Some(first));
+            assert!(!view.facts.contains_key("first_hands"));
         }
         let why = refused(&mut clients[mine], Action::First(first)).await;
         assert_eq!(why, "already_chosen");

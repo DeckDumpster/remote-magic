@@ -1,5 +1,5 @@
 // The menu of the picked cards, beside the card that was clicked; the small menus that choose; and
-// what stands on the table to use: the turn, Tidy, End combat and Mulligan.
+// what stands on the table to use: the turn, Tidy and End combat.
 import { ask } from "../connect.js";
 import { who } from "../card.js";
 import { drawn, menu } from "../lists.js";
@@ -215,17 +215,15 @@ function drawTable(view) {
   const label = yours ? "Next turn" : pass ? `Pass ${name}'s turn` : `${name}'s turn`;
   const heading = yours ? "Next turn" : pass ? "Pass the turn" : "Their turn";
   const log = `<button class="stand logs" data-log>Log</button>`;
-  // Until someone goes first there is nothing else to use.
-  if (ui.over || view.facts.opening) return paint(turn, log);
-  paint(turn, `<button id="turn" class="${pass ? "pass" : yours ? "" : "wait"}" ${tip(heading, "Key N")}>${label}<small>turn ${view.moment.turn}</small></button>${stand}${log}${view.moment.turn === 1 ? `<button class="stand mulligan" data-mulligan ${tip("Mulligan", "Shuffles your hand back and deals you seven")}>Mulligan</button>` : ""}${warn}`);
+  // Until the game begins there is nothing else to use.
+  if (ui.over || view.facts.opening || view.facts.first_hands) return paint(turn, log);
+  paint(turn, `<button id="turn" class="${pass ? "pass" : yours ? "" : "wait"}" ${tip(heading, "Key N")}>${label}<small>turn ${view.moment.turn}</small></button>${stand}${log}${warn}`);
 }
 
 addEventListener("click", (event) => {
   if (event.target.closest("#turn")) play.nextTurn();
   else if (event.target.closest("[data-tidy]")) play.tidy();
   else if (event.target.closest("[data-stand]")) play.endCombat();
-  // It can't be put back, so a double click takes one.
-  else if (event.target.closest("[data-mulligan]") && event.detail < 2) play.mulligan();
 });
 
 drawn.push(() => {

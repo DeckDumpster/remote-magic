@@ -15,6 +15,7 @@ use record::{
 use serde::{Deserialize, Serialize};
 
 use crate::cards::{self, BACK_FACE, FRESH, NOTE, OTHER_FACE, UNTIL_END_OF_TURN};
+use crate::first;
 use crate::forget::{Lost, without};
 use crate::moves::{PRINTED, renumber, stack_of};
 use crate::player::{self, COMMANDER_DAMAGE, COMMANDER_TAX};
@@ -426,6 +427,7 @@ impl History {
                         .collect();
                     let before_players = state.players.clone();
                     let before_moment = state.moment.clone();
+                    let kept = first::keeping(&state);
 
                     event.sets.iter().for_each(|s| state.apply(s));
 
@@ -449,7 +451,10 @@ impl History {
                             }
                         }
                     }
-                    done.turn_changed = before_moment != state.moment;
+                    // The line that began the game passed no turn, and putting it back, as taking a
+                    // player out can be, does not reopen the opening hands.
+                    let began = kept && !first::keeping(&state);
+                    done.turn_changed = !began && before_moment != state.moment;
                     done.undoes = event.facts.get(UNDOES).and_then(|f| f.value.as_u64());
                     done.shuffle = matches!(event.name.as_str(), "shuffle" | "mulligan");
                     done.shuffled = event.player().filter(|_| done.shuffle);

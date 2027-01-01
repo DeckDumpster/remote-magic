@@ -17,7 +17,8 @@ document.querySelector("#hand").addEventListener("pointerenter", (event) => {
 });
 
 export function drawHand(view, W) {
-  const el = document.querySelector("#hand"), hand = pile(view, "hand", view.you), n = hand.length, c = (n - 1) / 2;
+  // The opening hand lies in the middle of the table until the game begins.
+  const el = document.querySelector("#hand"), hand = view.facts.first_hands ? [] : pile(view, "hand", view.you), n = hand.length, c = (n - 1) / 2;
   const hw = 134, big = Math.min(230, innerHeight * 0.27), s = big / hw, room = el.clientWidth;
   const g0 = Math.min(hw * 0.8, (room - hw) / Math.max(1, n - 1)), a = (room - g0 * (n - 1) - hw) / 2;
   const grow = big * 0.14, g1 = n < 3 ? g0 * s : Math.min(g0 * s, (W - 40 - big - grow * 2 - big * 1.026) / (n - 1.9));
