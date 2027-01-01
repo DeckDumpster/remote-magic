@@ -3,6 +3,7 @@
 //! the bottom at random.
 
 use record::{Known, ObjectId, Seat, Seq, State, ZoneKind};
+use serde::{Deserialize, Serialize};
 
 use crate::chance::Rng;
 use crate::moves::{Place, To, place, stack_of};
@@ -11,7 +12,8 @@ use crate::{Refusal, board, fact, reveal_to, shuffle};
 pub(crate) const REVEALED: &str = "revealed";
 
 /// What becomes of the last card turned over.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Last {
     Battlefield,
     Hand,

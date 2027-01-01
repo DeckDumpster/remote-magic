@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use record::{Known, ObjectId, Player, Seat, State, Target, ZoneKind};
+use serde::{Deserialize, Serialize};
 
 use crate::moves::{renumber, stack_of};
 use crate::{Refusal, board, combat, fact, sees, turn, visible};
@@ -10,7 +11,8 @@ use crate::{Refusal, board, combat, fact, sees, turn, visible};
 pub const COMMANDER_DAMAGE: &str = "commander_damage";
 pub const COMMANDER_TAX: &str = "commander_tax";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlayerChange {
     Life {
         seat: Seat,

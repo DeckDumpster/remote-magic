@@ -4,19 +4,22 @@
 use std::collections::BTreeSet;
 
 use record::{ObjectId, Seat, State, ZoneKind};
+use serde::{Deserialize, Serialize};
 
 use crate::moves::{Place, To, place, stack_of};
 use crate::{Refusal, board, reveal_to, visible};
 
 /// Look at this many cards from the top of your own library; none is all of it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Look {
+    #[serde(default)]
     pub count: Option<u32>,
 }
 
 /// Where a card sent out of a library goes. Every zone is the owner's but the battlefield, which is
 /// the sender's.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Dest {
     Top,
     Bottom,
@@ -28,7 +31,7 @@ pub enum Dest {
 
 /// Cards in a library, in the order chosen. The first named for the top is drawn first, and the last
 /// named for the bottom lies lowest.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Send {
     pub cards: Vec<(ObjectId, Dest)>,
 }

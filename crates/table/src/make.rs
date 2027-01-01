@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 
 use record::{Known, Looks, Object, ObjectId, Seat, State, ZoneKind};
+use serde::{Deserialize, Serialize};
 
 use crate::cards::{FRESH, is_open_zone};
 use crate::moves::{renumber, stack_of};
 use crate::{Refusal, board, fact, visible};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Make {
     Token {
         seat: Seat,

@@ -1,0 +1,922 @@
+//! One table's lifecycle: lobby seating, beginning, live actions, clashes, undo queries, ending
+//! and per-seat fan-out to one or more browser connections.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use record::{
+    Fact, Header, Known, Moment, ObjectId, Player, Seat, Seq, State, Target, VERSION, What,
+};
+use table::{
+    Action, CardResolution, Change, Combat, Make, Place, PlayerChange, Refusal, Shown, Source,
+    Table,
+};
+use tokio::sync::mpsc;
+
+use crate::protocol::{LogEntry, SeatPublic, ServerMsg, ViewDelta, refusal_code};
+use crate::store::{
+    self, DiskHooks, EndStep, Journal, SeatRecord, SeatsFile, finish_ending, write_seats,
+};
+
+pub type ClientId = u64;
+
+struct ClientHandle {
+    seat: Seat,
+    tx: mpsc::UnboundedSender<String>,
+}
+
+pub enum Phase {
+    Lobby,
+    Running {
+        table: Table,
+        journal: Journal,
+    },
+    Ended {
+        final_seq: Seq,
+        final_state: State,
+        how: String,
+    },
+}
+
+pub struct Room {
+    pub id: u64,
+    pub join_id: String,
+    pub dir: PathBuf,
+    pub seats: Vec<SeatRecord>,
+    pub phase: Phase,
+    clients: HashMap<ClientId, ClientHandle>,
+    next_client: ClientId,
+    hooks: Arc<dyn DiskHooks>,
+}
+
+/// The standard record header written at line 0 of every game this server saves.
+pub fn record_header() -> Header {
+    Header {
+        version: VERSION,
+        source: format!("remote-magic {}", env!("CARGO_PKG_VERSION")),
+        format: "commander".into(),
+        facts: [(
+            "printed_details".to_string(),
+            Fact {
+                value: serde_json::Value::Bool(true),
+                known: Known::All,
+            },
+        )]
+        .into(),
+    }
+}
+
+/// Initial state for a lobby game begun without decks (issue 10 brings decks and opening hands).
+pub fn default_start_state(seats: &[SeatRecord]) -> State {
+    let mut state = State::default();
+    for s in seats {
+        state.players.insert(
+            s.seat,
+            Player {
+                name: s.name.clone(),
+                life: 40,
+                out: false,
+                counters: BTreeMap::new(),
+                mana: BTreeMap::new(),
+                facts: BTreeMap::new(),
+            },
+        );
+    }
+    state.moment = Moment {
+        turn: 1,
+        active: Some(0),
+        step: String::new(),
+        priority: None,
+    };
+    state
+}
+
+impl Room {
+    pub fn new_lobby(
+        id: u64,
+        join_id: String,
+        dir: PathBuf,
+        seats: Vec<SeatRecord>,
+        hooks: Arc<dyn DiskHooks>,
+    ) -> Self {
+        Self {
+            id,
+            join_id,
+            dir,
+            seats,
+            phase: Phase::Lobby,
+            clients: HashMap::new(),
+            next_client: 1,
+            hooks,
+        }
+    }
+
+    pub fn new_running(
+        id: u64,
+        join_id: String,
+        dir: PathBuf,
+        seats: Vec<SeatRecord>,
+        table: Table,
+        journal: Journal,
+        hooks: Arc<dyn DiskHooks>,
+    ) -> Self {
+        Self {
+            id,
+            join_id,
+            dir,
+            seats,
+            phase: Phase::Running { table, journal },
+            clients: HashMap::new(),
+            next_client: 1,
+            hooks,
+        }
+    }
+
+    pub fn is_started(&self) -> bool {
+        !matches!(self.phase, Phase::Lobby)
+    }
+
+    pub fn is_ended(&self) -> bool {
+        matches!(self.phase, Phase::Ended { .. })
+    }
+
+    pub fn public_seats(&self) -> Vec<SeatPublic> {
+        self.seats
+            .iter()
+            .map(|s| SeatPublic {
+                seat: s.seat,
+                name: s.name.clone(),
+            })
+            .collect()
+    }
+
+    /// Constant-time-like lookup of a seat by its secret.
+    pub fn seat_for_secret(&self, secret: &str) -> Option<Seat> {
+        if secret.is_empty() {
+            return None;
+        }
+        let mut matched = None;
+        for s in &self.seats {
+            if eq_bytes(s.secret.as_bytes(), secret.as_bytes()) {
+                matched = Some(s.seat);
+            }
+        }
+        matched
+    }
+
+    /// Adds a new player in seat order (up to 4) while still in the lobby.
+    pub fn join(&mut self, name: String, secret: String) -> Result<Seat, (u16, &'static str)> {
+        if self.is_started() {
+            return Err((409, "the game has already begun"));
+        }
+        if self.seats.len() >= 4 {
+            return Err((409, "the table is full"));
+        }
+        let seat = self.seats.len() as Seat;
+        let mut candidate = self.seats.clone();
+        candidate.push(SeatRecord { seat, name, secret });
+        let sf = SeatsFile {
+            id: self.id,
+            join_id: self.join_id.clone(),
+            seats: candidate.clone(),
+        };
+        if write_seats(&self.dir, &sf).is_err() {
+            return Err((500, "could not save the table"));
+        }
+        self.seats = candidate;
+        self.broadcast_lobby();
+        Ok(seat)
+    }
+
+    /// Registers a WebSocket connection for `seat` and enqueues its initial `lobby` or `snapshot`
+    /// message atomically under the room lock so no updates are ever missed or reordered.
+    pub fn connect(&mut self, seat: Seat) -> (ClientId, mpsc::UnboundedReceiver<String>) {
+        let client_id = self.next_client;
+        self.next_client += 1;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let initial = match &self.phase {
+            Phase::Lobby => vec![ServerMsg::Lobby {
+                table: self.join_id.clone(),
+                you: seat,
+                seats: self.public_seats(),
+                started: false,
+            }],
+            Phase::Running { table, .. } => vec![snapshot_for(table, seat)],
+            Phase::Ended {
+                final_seq,
+                final_state,
+                how,
+            } => vec![
+                ServerMsg::Snapshot {
+                    seq: *final_seq,
+                    view: Box::new(final_state.seen_by(seat)),
+                    log: Vec::new(),
+                },
+                ServerMsg::Ended {
+                    seq: *final_seq,
+                    how: how.clone(),
+                },
+            ],
+        };
+        for msg in initial {
+            send_msg(&tx, &msg);
+        }
+        self.clients.insert(client_id, ClientHandle { seat, tx });
+        (client_id, rx)
+    }
+
+    pub fn disconnect(&mut self, client_id: ClientId) {
+        self.clients.remove(&client_id);
+    }
+
+    /// Begins the game from the lobby using the default starting state (40 life each, seat 0 on
+    /// turn 1, no cards). Writes the initial record unit to disk before changing memory.
+    pub fn begin(&mut self, seed: u64) -> Result<Seq, (&'static str, &'static str)> {
+        if self.is_ended() {
+            return Err(("game_ended", "the game has ended"));
+        }
+        if self.is_started() {
+            return Err(("already_started", "the game has already begun"));
+        }
+        if self.seats.len() < 2 {
+            return Err((
+                "not_enough_players",
+                "at least two players are needed to begin",
+            ));
+        }
+        let start = default_start_state(&self.seats);
+        let Some(table) = Table::with_header(record_header(), start, seed) else {
+            return Err((
+                "not_enough_players",
+                "at least two players are needed to begin",
+            ));
+        };
+        let journal = match Journal::create(&self.dir, self.id, table.lines(), self.hooks.clone()) {
+            Ok(j) => j,
+            Err(_) => return Err(("save_failed", "could not save the action")),
+        };
+        let seq = table.lines().last().map_or(0, |l| l.seq);
+        self.phase = Phase::Running { table, journal };
+        self.broadcast_snapshots();
+        Ok(seq)
+    }
+
+    /// Handles a WebSocket `begin` message.
+    pub fn handle_begin(&mut self, client_id: ClientId, seat: Seat, req_id: u64, seed: u64) {
+        match self.begin(seed) {
+            Ok(seq) => {
+                self.send_to(
+                    client_id,
+                    &ServerMsg::Reply {
+                        id: Some(req_id),
+                        ok: true,
+                        seq: Some(seq),
+                        reason: None,
+                        message: None,
+                        view: None,
+                    },
+                );
+            }
+            Err((reason, message)) => {
+                self.send_refusal(client_id, seat, Some(req_id), reason, message);
+            }
+        }
+    }
+
+    /// Handles a WebSocket `act` message: resolves own-seat id remaps, checks visibility and
+    /// clashes, writes and syncs to disk, commits in memory, broadcasts per-seat deltas, and
+    /// replies to the acting connection.
+    pub fn handle_act(
+        &mut self,
+        client_id: ClientId,
+        seat: Seat,
+        req_id: u64,
+        last_seq: Seq,
+        action: Action,
+    ) {
+        let Phase::Running { table, journal } = &mut self.phase else {
+            let (reason, msg) = if self.is_ended() {
+                ("game_ended", "the game has ended")
+            } else {
+                ("not_started", "the game has not begun yet")
+            };
+            self.send_refusal(client_id, seat, Some(req_id), reason, msg);
+            return;
+        };
+
+        let current_seq = table.lines().last().map_or(0, |l| l.seq);
+        if last_seq > current_seq {
+            self.send_refusal(
+                client_id,
+                seat,
+                Some(req_id),
+                "bad_message",
+                "could not read that message",
+            );
+            return;
+        }
+
+        let prepared = match prepare_action(table, seat, last_seq, action) {
+            Ok(a) => a,
+            Err(PrepError::NoSuchCard) => {
+                self.send_refusal(
+                    client_id,
+                    seat,
+                    Some(req_id),
+                    refusal_code(Refusal::NoSuchCard),
+                    &Refusal::NoSuchCard.to_string(),
+                );
+                return;
+            }
+            Err(PrepError::Clash) => {
+                self.send_refusal(
+                    client_id,
+                    seat,
+                    Some(req_id),
+                    "clash",
+                    "another player changed that card",
+                );
+                return;
+            }
+            Err(PrepError::Table(r)) => {
+                self.send_refusal(
+                    client_id,
+                    seat,
+                    Some(req_id),
+                    refusal_code(r),
+                    &r.to_string(),
+                );
+                return;
+            }
+        };
+
+        let connected_seats: HashSet<Seat> = self.clients.values().map(|c| c.seat).collect();
+        let before_views: HashMap<Seat, record::View> = connected_seats
+            .iter()
+            .map(|&s| (s, table.state().seen_by(s)))
+            .collect();
+
+        let outcome = table.act_if_saved(seat, prepared, |added| journal.append_unit(added));
+        match outcome {
+            Err(_) => {
+                self.send_refusal(
+                    client_id,
+                    seat,
+                    Some(req_id),
+                    "save_failed",
+                    "could not save the action",
+                );
+            }
+            Ok(Err(refusal)) => {
+                self.send_refusal(
+                    client_id,
+                    seat,
+                    Some(req_id),
+                    refusal_code(refusal),
+                    &refusal.to_string(),
+                );
+            }
+            Ok(Ok(added)) => {
+                let new_seq = table.lines().last().map_or(0, |l| l.seq);
+                if !added.is_empty() {
+                    let event_seq = added[0].seq;
+                    let undoes = table.undoes(event_seq);
+                    let mut encoded_per_seat: HashMap<Seat, String> = HashMap::new();
+                    for (&s, before) in &before_views {
+                        let after = table.state().seen_by(s);
+                        let delta = ViewDelta::between(before, &after);
+                        let text = table.text_for(s, event_seq).unwrap_or_default();
+                        let moves = table.moves_for(s, event_seq);
+                        let update = ServerMsg::Update {
+                            seq: new_seq,
+                            delta,
+                            log: LogEntry {
+                                seq: event_seq,
+                                text,
+                                undoes,
+                            },
+                            moves,
+                        };
+                        if let Ok(json) = serde_json::to_string(&update) {
+                            encoded_per_seat.insert(s, json);
+                        }
+                    }
+                    for client in self.clients.values() {
+                        if let Some(json) = encoded_per_seat.get(&client.seat) {
+                            let _ = client.tx.send(json.clone());
+                        }
+                    }
+                }
+                self.send_to(
+                    client_id,
+                    &ServerMsg::Reply {
+                        id: Some(req_id),
+                        ok: true,
+                        seq: Some(new_seq),
+                        reason: None,
+                        message: None,
+                        view: None,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Handles a WebSocket `undo_info` query: says which line Undo would put back on `card` and
+    /// its text for `seat`, or why it cannot.
+    pub fn handle_undo_info(
+        &mut self,
+        client_id: ClientId,
+        seat: Seat,
+        req_id: u64,
+        card: ObjectId,
+    ) {
+        let Phase::Running { table, .. } = &self.phase else {
+            let (reason, message) = if self.is_ended() {
+                ("game_ended", "the game has ended")
+            } else {
+                ("not_started", "the game has not begun yet")
+            };
+            self.send_to(
+                client_id,
+                &ServerMsg::UndoInfo {
+                    id: req_id,
+                    ok: false,
+                    line: None,
+                    text: None,
+                    reason: Some(reason.into()),
+                    message: Some(message.into()),
+                },
+            );
+            return;
+        };
+        let msg = match table.last_on(seat, card) {
+            Err(r) => ServerMsg::UndoInfo {
+                id: req_id,
+                ok: false,
+                line: None,
+                text: None,
+                reason: Some(refusal_code(r).into()),
+                message: Some(r.to_string()),
+            },
+            Ok(None) => ServerMsg::UndoInfo {
+                id: req_id,
+                ok: false,
+                line: None,
+                text: None,
+                reason: Some("nothing_to_undo".into()),
+                message: Some("nothing to put back on that card".into()),
+            },
+            Ok(Some(line)) => match table.can_undo(seat, line, Some(vec![card])) {
+                Ok(()) => ServerMsg::UndoInfo {
+                    id: req_id,
+                    ok: true,
+                    line: Some(line),
+                    text: Some(table.text_for(seat, line).unwrap_or_default()),
+                    reason: None,
+                    message: None,
+                },
+                Err(r) => ServerMsg::UndoInfo {
+                    id: req_id,
+                    ok: false,
+                    line: None,
+                    text: None,
+                    reason: Some(refusal_code(r).into()),
+                    message: Some(r.to_string()),
+                },
+            },
+        };
+        self.send_to(client_id, &msg);
+    }
+
+    /// Handles a WebSocket `end` request: permitted only when at most one player is still in (and
+    /// that player is the caller when one remains).
+    pub fn handle_end(
+        &mut self,
+        client_id: ClientId,
+        seat: Seat,
+        req_id: u64,
+        how: Option<String>,
+    ) {
+        let Phase::Running { table, journal } = &mut self.phase else {
+            let (reason, message) = if self.is_ended() {
+                ("game_ended", "the game has ended")
+            } else {
+                ("not_started", "the game has not begun yet")
+            };
+            self.send_refusal(client_id, seat, Some(req_id), reason, message);
+            return;
+        };
+
+        let alive: Vec<Seat> = table
+            .state()
+            .players
+            .iter()
+            .filter(|(_, p)| !p.out)
+            .map(|(s, _)| *s)
+            .collect();
+        if alive.len() >= 2 {
+            self.send_refusal(
+                client_id,
+                seat,
+                Some(req_id),
+                "game_not_over",
+                "at least two players are still in the game",
+            );
+            return;
+        }
+        if alive.len() == 1 && alive[0] != seat {
+            self.send_refusal(
+                client_id,
+                seat,
+                Some(req_id),
+                "not_in_game",
+                "only the last player still in may end the game",
+            );
+            return;
+        }
+
+        let how = how
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("finished")
+            .to_string();
+
+        // Step 1: append `[State, Event("end")]` unit to the running file and sync.
+        let added = match table.end_if_saved(&how, |lines| journal.append_unit(lines)) {
+            Ok(added) => added,
+            Err(_) => {
+                self.send_refusal(
+                    client_id,
+                    seat,
+                    Some(req_id),
+                    "save_failed",
+                    "could not save the action",
+                );
+                return;
+            }
+        };
+        let end_seq = added.last().map_or(0, |l| l.seq);
+        let dir = journal.dir().to_path_buf();
+        let hooks = journal.hooks().clone();
+        let lines = table.lines().to_vec();
+        let final_state = table.state().clone();
+
+        if hooks.on_end_step(self.id, EndStep::WroteEndLine).is_err() {
+            // Simulated kill after writing the end line; do not advance memory or notify.
+            return;
+        }
+
+        // Steps 2–4: compress to `.tmp`, rename to `.game.gz`, remove `.running` and `.seats.json`.
+        if finish_ending(&dir, self.id, &lines, hooks.as_ref()).is_err() {
+            // Either a simulated kill or a disk error after the `end` line was synced; the next
+            // restart will complete the ending cleanly from the synced `.running` file.
+            return;
+        }
+
+        self.phase = Phase::Ended {
+            final_seq: end_seq,
+            final_state,
+            how: how.clone(),
+        };
+
+        let ended_msg = ServerMsg::Ended { seq: end_seq, how };
+        if let Ok(json) = serde_json::to_string(&ended_msg) {
+            for client in self.clients.values() {
+                let _ = client.tx.send(json.clone());
+            }
+        }
+        self.send_to(
+            client_id,
+            &ServerMsg::Reply {
+                id: Some(req_id),
+                ok: true,
+                seq: Some(end_seq),
+                reason: None,
+                message: None,
+                view: None,
+            },
+        );
+    }
+
+    /// Refuses an unreadable message in fixed words without changing anything.
+    pub fn handle_bad_message(&mut self, client_id: ClientId, seat: Seat, req_id: Option<u64>) {
+        self.send_refusal(
+            client_id,
+            seat,
+            req_id,
+            "bad_message",
+            "could not read that message",
+        );
+    }
+
+    fn send_refusal(
+        &self,
+        client_id: ClientId,
+        seat: Seat,
+        req_id: Option<u64>,
+        reason: &str,
+        message: &str,
+    ) {
+        let (seq, view) = match &self.phase {
+            Phase::Lobby => (None, None),
+            Phase::Running { table, .. } => (
+                Some(table.lines().last().map_or(0, |l| l.seq)),
+                Some(Box::new(table.state().seen_by(seat))),
+            ),
+            Phase::Ended {
+                final_seq,
+                final_state,
+                ..
+            } => (Some(*final_seq), Some(Box::new(final_state.seen_by(seat)))),
+        };
+        self.send_to(
+            client_id,
+            &ServerMsg::Reply {
+                id: req_id,
+                ok: false,
+                seq,
+                reason: Some(reason.into()),
+                message: Some(message.into()),
+                view,
+            },
+        );
+    }
+
+    fn send_to(&self, client_id: ClientId, msg: &ServerMsg) {
+        if let Some(client) = self.clients.get(&client_id) {
+            send_msg(&client.tx, msg);
+        }
+    }
+
+    fn broadcast_lobby(&self) {
+        let seats = self.public_seats();
+        for client in self.clients.values() {
+            let msg = ServerMsg::Lobby {
+                table: self.join_id.clone(),
+                you: client.seat,
+                seats: seats.clone(),
+                started: false,
+            };
+            send_msg(&client.tx, &msg);
+        }
+    }
+
+    fn broadcast_snapshots(&self) {
+        let Phase::Running { table, .. } = &self.phase else {
+            return;
+        };
+        let mut per_seat: HashMap<Seat, String> = HashMap::new();
+        for client in self.clients.values() {
+            let json = per_seat.entry(client.seat).or_insert_with(|| {
+                serde_json::to_string(&snapshot_for(table, client.seat)).unwrap_or_default()
+            });
+            if !json.is_empty() {
+                let _ = client.tx.send(json.clone());
+            }
+        }
+    }
+}
+
+fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
+    let seq = table.lines().last().map_or(0, |l| l.seq);
+    let mut log = Vec::new();
+    for line in table.lines() {
+        if matches!(line.what, What::Event(_))
+            && let Some(text) = table.text_for(seat, line.seq)
+        {
+            log.push(LogEntry {
+                seq: line.seq,
+                text,
+                undoes: table.undoes(line.seq),
+            });
+        }
+    }
+    ServerMsg::Snapshot {
+        seq,
+        view: Box::new(table.state().seen_by(seat)),
+        log,
+    }
+}
+
+fn send_msg(tx: &mpsc::UnboundedSender<String>, msg: &ServerMsg) {
+    if let Ok(json) = serde_json::to_string(msg) {
+        let _ = tx.send(json);
+    }
+}
+
+fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+enum PrepError {
+    NoSuchCard,
+    Clash,
+    Table(Refusal),
+}
+
+/// Resolves every card id referenced by `action` (remapping own-seat quick-action ids), checks
+/// visibility first so hidden/missing cards always get `NoSuchCard`, and detects clashes from
+/// other seats' lines after `last_seq`.
+fn prepare_action(
+    table: &Table,
+    seat: Seat,
+    last_seq: Seq,
+    mut action: Action,
+) -> Result<Action, PrepError> {
+    let mut clashed = false;
+
+    let mut resolve = |id: &mut ObjectId, check_clash: bool| -> Result<(), PrepError> {
+        match table.resolve_for_seat(seat, last_seq, *id) {
+            CardResolution::NotVisible => Err(PrepError::NoSuchCard),
+            CardResolution::Clashed(cur) => {
+                if check_clash {
+                    clashed = true;
+                }
+                *id = cur;
+                Ok(())
+            }
+            CardResolution::Ok(cur) => {
+                *id = cur;
+                Ok(())
+            }
+        }
+    };
+
+    match &mut action {
+        Action::Move(m) => {
+            if let Source::Cards(ids) = &mut m.from {
+                for id in ids.iter_mut() {
+                    resolve(id, true)?;
+                }
+            }
+            if let Place::Spot { others, .. } = &mut m.to.place {
+                for (id, _) in others.iter_mut() {
+                    resolve(id, false)?;
+                }
+            }
+        }
+        Action::Card(cc) => {
+            for id in cc.cards.iter_mut() {
+                resolve(id, true)?;
+            }
+            if let Change::Attach(Some(Target::Object(host))) = &mut cc.change {
+                resolve(host, true)?;
+            }
+        }
+        Action::Combat(c) => match c {
+            Combat::Attack { cards, target } => {
+                for id in cards.iter_mut() {
+                    resolve(id, true)?;
+                }
+                if let Target::Object(tid) = target {
+                    resolve(tid, true)?;
+                }
+            }
+            Combat::Block { cards, attacker } => {
+                for id in cards.iter_mut() {
+                    resolve(id, true)?;
+                }
+                resolve(attacker, true)?;
+            }
+            Combat::End => {}
+        },
+        Action::Make(m) => {
+            if let Make::Copy { of, .. } = m {
+                resolve(of, true)?;
+            }
+        }
+        Action::Player(pc) => match pc {
+            PlayerChange::CommanderDamage { commander, .. }
+            | PlayerChange::CommanderTax { commander, .. } => {
+                // Player changes never clash between seats, but still remap own-seat id changes.
+                resolve(commander, false)?;
+            }
+            PlayerChange::Life { .. } | PlayerChange::Counter { .. } | PlayerChange::Out { .. } => {
+            }
+        },
+        Action::Send(s) => {
+            for (id, _) in s.cards.iter_mut() {
+                resolve(id, true)?;
+            }
+        }
+        Action::Show(s) => {
+            if let Shown::Cards(ids) = &mut s.what {
+                for id in ids.iter_mut() {
+                    resolve(id, true)?;
+                }
+            }
+        }
+        Action::Undo(u) => {
+            if let Some(ids) = &mut u.only {
+                for id in ids.iter_mut() {
+                    resolve(id, true)?;
+                }
+            } else {
+                table
+                    .can_undo(seat, u.line, None)
+                    .map_err(PrepError::Table)?;
+                for cid in table.undo_clash_cards(seat, u.line) {
+                    if matches!(
+                        table.resolve_for_seat(seat, last_seq, cid),
+                        CardResolution::Clashed(_)
+                    ) {
+                        clashed = true;
+                    }
+                }
+            }
+        }
+        Action::NextTurn
+        | Action::Chance(_)
+        | Action::Look(_)
+        | Action::Reveal
+        | Action::Stop(_)
+        | Action::Shuffle(_) => {}
+    }
+
+    if clashed {
+        return Err(PrepError::Clash);
+    }
+    Ok(action)
+}
+
+/// Recovery helper used at startup: builds a running room if possible, finishes any pending end, or
+/// reports a damaged file without modifying it.
+pub fn recover_game(
+    dir: &std::path::Path,
+    id: u64,
+    next_seed: impl FnOnce() -> u64,
+    hooks: Arc<dyn DiskHooks>,
+) -> Result<Option<Room>, String> {
+    let run_path = store::running_path(dir, id);
+    let seats_path = store::seats_path(dir, id);
+    let gz_path = record::file(dir, id);
+
+    if run_path.exists() {
+        let loaded = store::read_running(&run_path)?;
+        if loaded.truncated {
+            store::truncate_running(&run_path, loaded.valid_len)
+                .map_err(|e| format!("{}: {e}", run_path.display()))?;
+        }
+        if loaded.lines.is_empty() {
+            let _ = std::fs::remove_file(&run_path);
+            if seats_path.exists() {
+                let sf = store::read_seats(dir, id)?;
+                return Ok(Some(Room::new_lobby(
+                    sf.id,
+                    sf.join_id,
+                    dir.to_path_buf(),
+                    sf.seats,
+                    hooks,
+                )));
+            }
+            return Ok(None);
+        }
+        if record::ending(&loaded.lines).is_some() {
+            finish_ending(dir, id, &loaded.lines, hooks.as_ref())
+                .map_err(|e| format!("{}: finishing end: {e}", run_path.display()))?;
+            return Ok(None);
+        }
+        let sf = store::read_seats(dir, id)?;
+        let table = Table::from_lines(loaded.lines, next_seed())
+            .map_err(|e| format!("{}: {e}", run_path.display()))?;
+        let journal = Journal::open_existing(dir, id, loaded.valid_len, hooks.clone())
+            .map_err(|e| format!("{}: {e}", run_path.display()))?;
+        return Ok(Some(Room::new_running(
+            sf.id,
+            sf.join_id,
+            dir.to_path_buf(),
+            sf.seats,
+            table,
+            journal,
+            hooks,
+        )));
+    }
+
+    if seats_path.exists() {
+        if gz_path.exists() {
+            // Crashed between removing `.running` and removing `.seats.json` during end.
+            let _ = std::fs::remove_file(&seats_path);
+            return Ok(None);
+        }
+        let sf = store::read_seats(dir, id)?;
+        return Ok(Some(Room::new_lobby(
+            sf.id,
+            sf.join_id,
+            dir.to_path_buf(),
+            sf.seats,
+            hooks,
+        )));
+    }
+
+    Ok(None)
+}

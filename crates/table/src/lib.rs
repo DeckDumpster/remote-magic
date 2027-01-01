@@ -24,6 +24,7 @@ pub mod player;
 mod reveal;
 mod show;
 mod shuffle;
+mod sync;
 mod text;
 mod turn;
 mod undo;
@@ -31,9 +32,11 @@ mod undo;
 use std::fmt;
 
 use record::{
-    Event, Fact, Facts, Known, Line, Object, ObjectId, Seat, Seq, Set, State, Target, What,
+    Event, Fact, Facts, Header, Known, Line, Object, ObjectId, Seat, Seq, Set, State, Target,
+    VERSION, What,
 };
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use forget::Lost;
@@ -47,10 +50,12 @@ pub use moves::{Move, Place, Source, To};
 pub use player::PlayerChange;
 pub use reveal::Last;
 pub use show::{Show, Shown};
+pub use sync::{CardMove, CardResolution, LibraryEdge, ZonePlace};
 pub use undo::Undo;
 
 /// Something a seat does.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Action {
     Move(Move),
     Card(CardChange),
@@ -111,10 +116,12 @@ fn now(cards: &[(ObjectId, Option<ObjectId>)]) -> Vec<ObjectId> {
 const CARDS: &str = "cards";
 const LOST: &str = "lost";
 const SHOWN: &str = "shown";
+pub(crate) const FROM_TOP: &str = "from_top";
 
 /// Why an action changed nothing. It is shown to the seat that asked, so it names no card: a card
 /// that seat can't see is refused exactly as one that does not exist.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Refusal {
     NoSuchCard,
     NoSuchSeat,
@@ -195,16 +202,97 @@ impl Table {
     /// A table that starts at `start`, which the first line holds whole. None unless its seats are
     /// two to four, numbered from 0. All chance follows from `seed`.
     pub fn new(start: State, seed: u64) -> Option<Table> {
-        let seats = start.players.len();
-        if !(2..=4).contains(&seats) || !start.players.keys().copied().eq(0..seats as Seat) {
-            return None;
-        }
+        valid_seats(&start)?;
         let next = start.objects.keys().next_back().map_or(1, |id| id + 1);
         let what = What::State(Box::new(start.clone()));
         Some(Table {
             state: start,
             lines: vec![Line { seq: 0, what }],
             next,
+            rng: chance::Rng::new(seed),
+        })
+    }
+
+    /// A table with a record [`Header`] at line 0 and `start` at line 1.
+    pub fn with_header(header: Header, start: State, seed: u64) -> Option<Table> {
+        valid_seats(&start)?;
+        let next = start.objects.keys().next_back().map_or(1, |id| id + 1);
+        let lines = vec![
+            Line {
+                seq: 0,
+                what: What::Header(header),
+            },
+            Line {
+                seq: 1,
+                what: What::State(Box::new(start.clone())),
+            },
+        ];
+        Some(Table {
+            state: start,
+            lines,
+            next,
+            rng: chance::Rng::new(seed),
+        })
+    }
+
+    /// Rebuilds a table from saved record lines, continuing chance from `seed` and never reusing
+    /// any object id that ever appeared in `lines`.
+    pub fn from_lines(lines: Vec<Line>, seed: u64) -> Result<Table, String> {
+        if lines.is_empty() {
+            return Err("record is empty".into());
+        }
+        let mut state: Option<State> = None;
+        let mut max_id: ObjectId = 0;
+        for (i, line) in lines.iter().enumerate() {
+            if line.seq != i as Seq {
+                return Err(format!("line {i} is numbered {}", line.seq));
+            }
+            match &line.what {
+                What::Header(h) => {
+                    if h.version > VERSION {
+                        return Err(format!("version {} is newer than this program", h.version));
+                    }
+                }
+                What::State(whole) => {
+                    if let Some(&hi) = whole.objects.keys().next_back() {
+                        max_id = max_id.max(hi);
+                    }
+                    state = Some((**whole).clone());
+                }
+                What::Event(event) => {
+                    let s = state
+                        .as_mut()
+                        .ok_or_else(|| format!("event at line {i} before any state"))?;
+                    for set in &event.sets {
+                        match set {
+                            Set::Object { id, .. } | Set::Gone(id) => max_id = max_id.max(*id),
+                            _ => {}
+                        }
+                        s.apply(set);
+                    }
+                    if let Some(moved) = read::<Vec<ObjectId>>(event, undo::MOVED) {
+                        for id in moved {
+                            max_id = max_id.max(id);
+                        }
+                    }
+                    if let Some(cards) = read::<Vec<(ObjectId, Option<ObjectId>)>>(event, CARDS) {
+                        for (was, now) in cards {
+                            max_id = max_id.max(was);
+                            if let Some(now) = now {
+                                max_id = max_id.max(now);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let state = state.ok_or_else(|| "record has no state line".to_string())?;
+        valid_seats(&state).ok_or_else(|| "record must have 2 to 4 seats from 0".to_string())?;
+        Ok(Table {
+            state,
+            lines,
+            next: max_id + 1,
             rng: chance::Rng::new(seed),
         })
     }
@@ -256,8 +344,23 @@ impl Table {
     /// Does `action` for `seat` and returns the lines it added, none if nothing changed. A refused
     /// action changes nothing.
     pub fn act(&mut self, seat: Seat, action: Action) -> Result<Vec<Line>, Refusal> {
+        match self.act_if_saved(seat, action, |_| Ok::<(), std::convert::Infallible>(())) {
+            Ok(result) => result,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Does `action` for `seat`, calls `save` with the lines to add before mutating the table, and
+    /// commits them only if `save` succeeds. A refused action or a failed `save` leaves the table
+    /// unchanged.
+    pub fn act_if_saved<E>(
+        &mut self,
+        seat: Seat,
+        action: Action,
+        save: impl FnOnce(&[Line]) -> Result<(), E>,
+    ) -> Result<Result<Vec<Line>, Refusal>, E> {
         if !self.state.players.contains_key(&seat) {
-            return Err(Refusal::NoSuchSeat);
+            return Ok(Err(Refusal::NoSuchSeat));
         }
         let mut after = self.state.clone();
         let mut next = self.next;
@@ -269,113 +372,126 @@ impl Table {
             always: true,
             ..Did::default()
         };
-        match action {
-            Action::Move(action) => {
-                did.name = "move";
-                did.cards = action.apply(seat, &mut after, &mut next)?;
-                let lost = match action.from {
-                    Source::Cards(_) => forget::picked(&self.state, &mut after, seat, &did.cards),
-                    Source::Top { .. } => None,
-                };
-                // A pick from a hand or library is written even if it changed nothing, and
-                // moved every card it named, or what an undo says would tell which were picked.
-                did.always = lost.is_some();
-                did.moved = Some(match lost {
-                    Some(_) => now(&did.cards),
-                    None => undo::moved(&self.state, &after, &did.cards),
-                });
-                did.lost = lost.unwrap_or_default();
+        let result: Result<(), Refusal> = (|| {
+            match action {
+                Action::Move(action) => {
+                    did.name = "move";
+                    let from_top = matches!(action.from, Source::Top { .. });
+                    did.cards = action.apply(seat, &mut after, &mut next)?;
+                    if from_top {
+                        facts.insert(FROM_TOP.into(), fact(true, Known::All));
+                    }
+                    let lost = match action.from {
+                        Source::Cards(_) => {
+                            forget::picked(&self.state, &mut after, seat, &did.cards)
+                        }
+                        Source::Top { .. } => None,
+                    };
+                    // A pick from a hand or library is written even if it changed nothing, and
+                    // moved every card it named, or what an undo says would tell which were picked.
+                    did.always = lost.is_some();
+                    did.moved = Some(match lost {
+                        Some(_) => now(&did.cards),
+                        None => undo::moved(&self.state, &after, &did.cards),
+                    });
+                    did.lost = lost.unwrap_or_default();
+                }
+                Action::Send(action) => {
+                    did.name = "send";
+                    did.cards = action.apply(seat, &mut after, &mut next)?;
+                    let lost = forget::picked(&self.state, &mut after, seat, &did.cards);
+                    did.lost = lost.unwrap_or_default();
+                    did.moved = Some(now(&did.cards));
+                }
+                Action::Undo(action) => {
+                    did.name = "undo";
+                    did.moved = Some(action.apply(&self.lines, seat, &mut after, &mut next)?);
+                    facts.insert(undo::UNDOES.into(), fact(action.line, Known::All));
+                }
+                Action::Card(action) => {
+                    did.name = action.event_name();
+                    did.amount = action.amount();
+                    let changed = action.apply(seat, &mut after)?;
+                    did.changed(changed);
+                }
+                Action::Combat(action) => {
+                    did.name = action.event_name();
+                    let changed = action.apply(seat, &mut after)?;
+                    did.changed(changed);
+                }
+                Action::Make(action) => {
+                    did.name = action.event_name();
+                    let created = action.apply(seat, &mut after, &mut next)?;
+                    did.changed(created);
+                }
+                Action::Player(action) => {
+                    did.name = action.event_name();
+                    let lines = &self.lines;
+                    let (target, passed) =
+                        action.apply(seat, &mut after, |id| undo::root_of(lines, id))?;
+                    did.changed(changed_object_ids(&self.state.until(&after)));
+                    did.cards = same(action.commander().into_iter().collect());
+                    did.to.push(Target::Player(target));
+                    did.whole = passed;
+                }
+                Action::NextTurn => {
+                    let Some(next_seat) = turn::advance(&mut after) else {
+                        did.always = false;
+                        return Ok(());
+                    };
+                    did.name = "next_turn";
+                    did.changed(changed_object_ids(&self.state.until(&after)));
+                    did.cards = Vec::new();
+                    did.to.push(Target::Player(next_seat));
+                    did.amount = Some(after.moment.turn.into());
+                    did.whole = true;
+                }
+                Action::Chance(action) => {
+                    let roll = action.apply(&after, &mut rng)?;
+                    did.name = roll.name;
+                    did.to = roll.to;
+                    did.amount = roll.amount;
+                    did.moved = Some(Vec::new());
+                    facts = roll.facts;
+                }
+                Action::Look(action) => {
+                    did.name = "look";
+                    did.cards = same(action.apply(seat, &mut after)?);
+                }
+                Action::Reveal => {
+                    did.name = "reveal";
+                    did.cards = same(vec![reveal::turn(seat, &mut after, seq)?]);
+                }
+                Action::Stop(last) => {
+                    did.name = "stop";
+                    did.cards = reveal::stop(last, seat, &mut after, &mut next, &mut rng)?;
+                    did.moved = Some(now(&did.cards));
+                }
+                Action::Show(action) => {
+                    did.name = "show";
+                    did.cards = same(action.apply(seat, &mut after)?);
+                    did.to.extend(action.to.map(Target::Player));
+                    let what = match action.what {
+                        Shown::Hand => "hand",
+                        Shown::Library => "library",
+                        Shown::Cards(_) => "cards",
+                    };
+                    facts.insert(SHOWN.into(), fact(what, Known::All));
+                }
+                Action::Shuffle(whose) => {
+                    did.name = "shuffle";
+                    shuffle::apply(whose, &mut after, &mut rng)?;
+                    did.to.push(Target::Player(whose));
+                }
             }
-            Action::Send(action) => {
-                did.name = "send";
-                did.cards = action.apply(seat, &mut after, &mut next)?;
-                let lost = forget::picked(&self.state, &mut after, seat, &did.cards);
-                did.lost = lost.unwrap_or_default();
-                did.moved = Some(now(&did.cards));
-            }
-            Action::Undo(action) => {
-                did.name = "undo";
-                did.moved = Some(action.apply(&self.lines, seat, &mut after, &mut next)?);
-                facts.insert(undo::UNDOES.into(), fact(action.line, Known::All));
-            }
-            Action::Card(action) => {
-                did.name = action.event_name();
-                did.amount = action.amount();
-                let changed = action.apply(seat, &mut after)?;
-                did.changed(changed);
-            }
-            Action::Combat(action) => {
-                did.name = action.event_name();
-                let changed = action.apply(seat, &mut after)?;
-                did.changed(changed);
-            }
-            Action::Make(action) => {
-                did.name = action.event_name();
-                let created = action.apply(seat, &mut after, &mut next)?;
-                did.changed(created);
-            }
-            Action::Player(action) => {
-                did.name = action.event_name();
-                let lines = &self.lines;
-                let (target, passed) =
-                    action.apply(seat, &mut after, |id| undo::root_of(lines, id))?;
-                did.changed(changed_object_ids(&self.state.until(&after)));
-                did.cards = same(action.commander().into_iter().collect());
-                did.to.push(Target::Player(target));
-                did.whole = passed;
-            }
-            Action::NextTurn => {
-                let Some(next_seat) = turn::advance(&mut after) else {
-                    return Ok(Vec::new());
-                };
-                did.name = "next_turn";
-                did.changed(changed_object_ids(&self.state.until(&after)));
-                did.cards = Vec::new();
-                did.to.push(Target::Player(next_seat));
-                did.amount = Some(after.moment.turn.into());
-                did.whole = true;
-            }
-            Action::Chance(action) => {
-                let roll = action.apply(&after, &mut rng)?;
-                did.name = roll.name;
-                did.to = roll.to;
-                did.amount = roll.amount;
-                did.moved = Some(Vec::new());
-                facts = roll.facts;
-            }
-            Action::Look(action) => {
-                did.name = "look";
-                did.cards = same(action.apply(seat, &mut after)?);
-            }
-            Action::Reveal => {
-                did.name = "reveal";
-                did.cards = same(vec![reveal::turn(seat, &mut after, seq)?]);
-            }
-            Action::Stop(last) => {
-                did.name = "stop";
-                did.cards = reveal::stop(last, seat, &mut after, &mut next, &mut rng)?;
-                did.moved = Some(now(&did.cards));
-            }
-            Action::Show(action) => {
-                did.name = "show";
-                did.cards = same(action.apply(seat, &mut after)?);
-                did.to.extend(action.to.map(Target::Player));
-                let what = match action.what {
-                    Shown::Hand => "hand",
-                    Shown::Library => "library",
-                    Shown::Cards(_) => "cards",
-                };
-                facts.insert(SHOWN.into(), fact(what, Known::All));
-            }
-            Action::Shuffle(whose) => {
-                did.name = "shuffle";
-                shuffle::apply(whose, &mut after, &mut rng)?;
-                did.to.push(Target::Player(whose));
-            }
+            Ok(())
+        })();
+        if let Err(refusal) = result {
+            return Ok(Err(refusal));
         }
         let sets = self.state.until(&after);
         if sets.is_empty() && !did.always {
-            return Ok(Vec::new());
+            return Ok(Ok(Vec::new()));
         }
         facts.insert("by".into(), fact(seat, Known::All));
         // Ids of hidden cards, so for the table alone: no seat is sent them.
@@ -401,17 +517,45 @@ impl Table {
                 sets,
             }),
         };
-        let mut added = vec![line.clone()];
-        self.lines.push(line);
+        let mut added = vec![line];
         if did.whole {
             let whole = Line {
-                seq: self.lines.len() as Seq,
+                seq: seq + 1,
                 what: What::State(Box::new(after.clone())),
             };
-            self.lines.push(whole.clone());
             added.push(whole);
         }
+        save(&added)?;
+        self.lines.extend(added.iter().cloned());
         (self.state, self.next, self.rng) = (after, next, rng);
+        Ok(Ok(added))
+    }
+
+    /// Appends a final state snapshot and an `end` event line if `save` succeeds.
+    pub fn end_if_saved<E>(
+        &mut self,
+        how: &str,
+        save: impl FnOnce(&[Line]) -> Result<(), E>,
+    ) -> Result<Vec<Line>, E> {
+        let seq = self.lines.len() as Seq;
+        let whole = Line {
+            seq,
+            what: What::State(Box::new(self.state.clone())),
+        };
+        let end = Line {
+            seq: seq + 1,
+            what: What::Event(Event {
+                name: "end".into(),
+                because: None,
+                to: Vec::new(),
+                amount: None,
+                facts: [("how".to_string(), fact(how, Known::All))].into(),
+                sets: Vec::new(),
+            }),
+        };
+        let added = vec![whole, end];
+        save(&added)?;
+        self.lines.extend(added.iter().cloned());
         Ok(added)
     }
 
@@ -442,6 +586,11 @@ impl Table {
         visible(&self.state, seat, card)?;
         Ok(undo::last_on(&self.lines, seat, card))
     }
+}
+
+fn valid_seats(state: &State) -> Option<()> {
+    let seats = state.players.len();
+    ((2..=4).contains(&seats) && state.players.keys().copied().eq(0..seats as Seat)).then_some(())
 }
 
 fn changed_object_ids(sets: &[Set]) -> Vec<ObjectId> {

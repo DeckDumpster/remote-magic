@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use record::{Known, Link, Looks, Object, ObjectId, Seat, State, Target, ZoneKind};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::moves::{PRINTED, renumber, stack_of};
@@ -22,13 +23,14 @@ pub const UNTIL_END_OF_TURN: &str = "turn";
 pub const DOES_NOT_UNTAP: &str = "Doesn't untap";
 
 /// A change to one or several cards. Refused whole if any card cannot be changed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CardChange {
     pub cards: Vec<ObjectId>,
     pub change: Change,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Change {
     Tap(bool),
     Counter {

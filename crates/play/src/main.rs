@@ -1,0 +1,59 @@
+//! Binary entrypoint for `crates/play`.
+//!
+//! Settings (command-line flags override environment variables):
+//! - `--addr` / `PLAY_ADDR`: listen IP address (default `127.0.0.1`; only loopback is allowed)
+//! - `--port` / `PLAY_PORT`: listen TCP port (default `8080`; `0` lets the OS pick a port)
+//! - `--dir`  / `PLAY_DIR`:  folder for saved games (default `.runtime`)
+
+use std::env;
+use std::path::PathBuf;
+use std::process;
+
+use play::{Config, Server, parse_listen_addr};
+
+#[tokio::main]
+async fn main() {
+    if let Err(err) = run().await {
+        eprintln!("play: {err}");
+        process::exit(1);
+    }
+}
+
+async fn run() -> Result<(), String> {
+    let mut host = env::var("PLAY_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
+    let mut port: u16 = match env::var("PLAY_PORT") {
+        Ok(v) => v.parse().map_err(|_| format!("invalid PLAY_PORT: {v}"))?,
+        Err(_) => 8080,
+    };
+    let mut dir = PathBuf::from(env::var("PLAY_DIR").unwrap_or_else(|_| ".runtime".into()));
+
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--addr" => {
+                host = args.next().ok_or("--addr requires a value")?;
+            }
+            "--port" => {
+                let v = args.next().ok_or("--port requires a value")?;
+                port = v.parse().map_err(|_| format!("invalid --port: {v}"))?;
+            }
+            "--dir" => {
+                dir = PathBuf::from(args.next().ok_or("--dir requires a value")?);
+            }
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+
+    let addr = parse_listen_addr(&host, port)?;
+    let (server, report) = Server::open(Config {
+        dir,
+        ..Config::default()
+    })?;
+    let listener = Server::bind(addr).await?;
+    let local = listener.local_addr().map_err(|e| e.to_string())?;
+    println!(
+        "listening on http://{local} (loaded {} tables)",
+        report.loaded_tables
+    );
+    server.serve(listener).await
+}
