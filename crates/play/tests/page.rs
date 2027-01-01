@@ -1749,19 +1749,16 @@ async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
     settled(&mine).await;
     assert_eq!(eval(&mine, &marked(&card("Sol Ring"))).await, json!(""));
 
-    // What another does is marked, in their colour, in both.
+    // What another does is marked in their colour, even a tap.
     let untap = json!({ "card": { "cards": [sol], "change": { "tap": false } } });
     send(&mine, &table, 1, untap).await;
-    for (page, css) in [(&mine, card("Sol Ring")), (&theirs, there.to_string())] {
-        until(page, &format!("{} === '#6fb7ff'", marked(&css))).await;
-    }
-    // A counter of your own is marked for you too.
+    let sol_ring = marked(&card("Sol Ring"));
+    until(&mine, &format!("{sol_ring} === '#6fb7ff'")).await;
+    // A counter of your own is marked for you too, and in the other browser.
     point(&mine, &card("Sol Ring")).await;
     press(&mine, "+").await;
-    assert_eq!(
-        eval(&mine, &marked(&card("Sol Ring"))).await,
-        json!("#f0c565")
-    );
+    assert_eq!(eval(&mine, &sol_ring).await, json!("#f0c565"));
+    until(&theirs, &format!("{theirs_marked} === '#f0c565'")).await;
     settled(&mine).await;
 
     tap_on(&mine, "#sound").await;
