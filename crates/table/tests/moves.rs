@@ -1278,6 +1278,8 @@ fn by_card(table: &Table) -> BTreeMap<ObjectId, Object> {
                     link.to = Target::Object(cards[&to]);
                 }
             }
+            // A card's links have no order.
+            o.links.sort_by_key(|l| format!("{l:?}"));
             o.card_known = Known::All;
             o.facts.values_mut().for_each(|f| f.known = Known::All);
             (cards[id], o)
