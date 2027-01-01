@@ -101,6 +101,19 @@ export function unmark(ids, name) {
   change(ids, { unmark: { name } }, guess.mark(ids, name, null));
 }
 
+export const hasType = (id, name) => card(id).creatureTypes.some((type) => type.toLowerCase() === name.toLowerCase());
+
+// Creature types, given to those without and taken off those with.
+export function addType(ids, name) {
+  const on = ids.filter((id) => !hasType(id, name));
+  change(on, { add_type: { name } }, guess.creatureType(on, name, true));
+}
+
+export function removeType(ids, name) {
+  const on = ids.filter((id) => hasType(id, name));
+  change(on, { remove_type: { name } }, guess.creatureType(on, name, false));
+}
+
 export function note(ids, text) {
   change(ids, { note: text || null }, guess.note(ids, text));
 }

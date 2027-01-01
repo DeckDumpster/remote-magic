@@ -41,6 +41,10 @@ only to those who may know which card it is:
   A copy of a turned-over card carries the back's as its `art` and `image`.
 - `makes`: the mana it can make, such as `["W", "B"]`
 
+The creature types players have given a card are its fact `creature_types`, known to all:
+`{ "knight": "Knight" }`, each name in small letters to the name as first given. It stays until
+taken off or the card changes zone.
+
 ### What a view carries for the page
 
 The game's `commanders` fact, known to all, names the commanders everyone knew as the game started:
@@ -201,7 +205,7 @@ Begins the game from the lobby once at least two seats are filled and each has a
 - `last_seq`: the latest line number (`seq`) this page has heard.
 - `action`: a serialized `table::Action` (`snake_case` variants):
   - `{ "move": { "from": { "cards": [...] } | { "top": { "seat": 0, "count": 1 } }, "to": { "seat": 0, "zone": "battlefield", "place": "top" | "bottom" | { "nth": 0 } | { "spot": { "at": [0.5, 0.5], "others": [] } }, "tapped": false, "face_down": false } } }`
-  - `{ "card": { "cards": [...], "change": { "tap": true } | { "counter": { "name": "+1/+1", "delta": 1 } } | { "mark": { "name": "Flying", "until_end_of_turn": false } } | { "unmark": { "name": "Flying" } } | { "note": "text" } | { "set_pt": ["3", "3"] } | { "boost": { "power": 2, "toughness": 2 } } | { "damage": 2 } | "turn_over" | { "face_down": true } | { "control": 1 } | { "attach": { "object": 5 } | { "player": 1 } | null } | { "take_off": [0.5, 0.5] } } }`
+  - `{ "card": { "cards": [...], "change": { "tap": true } | { "counter": { "name": "+1/+1", "delta": 1 } } | { "mark": { "name": "Flying", "until_end_of_turn": false } } | { "unmark": { "name": "Flying" } } | { "add_type": { "name": "Knight" } } | { "remove_type": { "name": "Knight" } } | { "note": "text" } | { "set_pt": ["3", "3"] } | { "boost": { "power": 2, "toughness": 2 } } | { "damage": 2 } | "turn_over" | { "face_down": true } | { "control": 1 } | { "attach": { "object": 5 } | { "player": 1 } | null } | { "take_off": [0.5, 0.5] } } }`
   - `{ "combat": { "attack": { "cards": [...], "target": { "player": 1 } | { "object": 5 } } } | { "block": { "cards": [...], "attacker": 5 } } | { "unblock": { "cards": [...] } } | "end" }`
   - `{ "make": { "token": { "seat": 0, "looks": { ... }, "count": 1 } } | { "deck_token": { "seat": 0, "token": "<id from your tokens>", "count": 1 } } | { "copy": { "seat": 0, "of": 5, "count": 1 } } | { "emblem": { "seat": 0, "name": "...", "text": "...", "count": 1 } } }`
   - `{ "player": { "life": { "seat": 0, "delta": -3 } } | { "counter": { "seat": 0, "name": "poison", "delta": 1 } } | { "commander_damage": { "seat": 1, "commander": 5, "delta": 3 } } | { "commander_tax": { "commander": 5, "delta": 2 } } | { "out": { "seat": 1 } } }`

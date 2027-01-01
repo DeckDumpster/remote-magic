@@ -3598,6 +3598,98 @@ async fn at_four_seats_a_card_is_given_to_a_chosen_player_and_taken_back() {
     until(&theirs, &there(&on(0, "Sol Ring"))).await;
 }
 
+const GOBLIN: &str = "0c7f299e-4774-4e8b-bb0e-db27d57d2621";
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    for _ in 0..2 {
+        add(&mut state, 0, Battlefield, GOBLIN);
+    }
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    let goblin = on(0, "Goblin");
+    until(&theirs, &there(&goblin)).await;
+    assert_eq!(count(&theirs, &goblin).await, 1, "two alike share a pile");
+
+    // One +1/+0 counter: its token leaves the pile and shows 2/1 to both.
+    right_click(&mine, &goblin).await;
+    let usual =
+        |name: &str| format!("#pop [data-do=\"counter\"][data-v=\"1\"][data-name=\"{name}\"]");
+    until(&mine, &there(&usual("+0/+1"))).await;
+    does(&mine, &usual("+1/+0")).await;
+    let pumped = format!("{goblin} [data-tip=\"1 +1/+0 counter\"] ~ .pt");
+    for page in [&mine, &theirs] {
+        says(page, &pumped, "2/1").await;
+    }
+    assert_eq!(count(&theirs, &goblin).await, 2);
+
+    let undo = "#pop [data-do=\"undo\"]:not([disabled])";
+    until(&mine, &there(undo)).await;
+    does(&mine, undo).await;
+    for page in [&mine, &theirs] {
+        until(page, &gone(&pumped)).await;
+        says(page, &format!("{goblin} .pt"), "1/1").await;
+    }
+    assert_eq!(count(&theirs, &goblin).await, 1);
+
+    // Typed with a hyphen, it is the usual counter.
+    right_click(&mine, &goblin).await;
+    does(&mine, &usual("−1/−1")).await;
+    type_into(&mine, "#pop #counter", "-1/-1").await;
+    does(&mine, "#pop [data-do=\"named\"]").await;
+    let shrunk = format!("{goblin} [data-tip=\"2 −1/−1 counters\"] ~ .pt");
+    says(&theirs, &shrunk, "-1/-1").await;
+    press(&mine, "Escape").await;
+
+    // The other token becomes a Knight, not kept after this turn.
+    let knight = format!("{goblin}:has(.types)");
+    right_click(&mine, &format!("{goblin}:not(:has(.coin))")).await;
+    type_into(&mine, "#pop #type", "Knight").await;
+    does(&mine, "#pop [data-do=\"typed\"]").await;
+    says(&theirs, &format!("{knight} .types"), "Knight").await;
+    assert_eq!(count(&theirs, &knight).await, 1);
+    press(&mine, "Escape").await;
+
+    press(&mine, "n").await;
+    says(&theirs, "#turn small", "turn 8").await;
+    says(&theirs, &format!("{knight} .types"), "Knight").await;
+
+    right_click(&mine, &knight).await;
+    until(&mine, &there("#pop [data-do=\"untype\"]")).await;
+    does(&mine, "#pop [data-do=\"untype\"]").await;
+    until(&theirs, &gone(&knight)).await;
+
+    // Undo puts it back.
+    until(&mine, &there(undo)).await;
+    does(&mine, undo).await;
+    says(&theirs, &format!("{knight} .types"), "Knight").await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn long_and_many_creature_types_stay_inside_the_card_at_four_seats() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let long = "Extraordinarily-Long-Winded Brontosaurus Wrangler";
+    let mut state = dealt(4, true);
+    let types = json!({ "a": long, "b": "Knight", "c": "Wizard" });
+    for o in state.objects.values_mut() {
+        if o.zone == Battlefield && o.looks.types.iter().any(|t| t == "Creature") {
+            o.facts.insert("creature_types".into(), fact(types.clone()));
+        }
+    }
+    let table = live.table(state);
+    let page = open(&browser, live.url(&table, 0), SIZE).await;
+    until(&page, DRAWN).await;
+    let outside = "[...document.querySelectorAll('.types')].filter((e) => { const t = e.closest('.tile'), w = e.parentElement; return w.offsetLeft < 0 || w.offsetTop < t.querySelector('h6').offsetHeight || w.offsetLeft + w.offsetWidth > t.offsetWidth || e.offsetWidth > w.offsetWidth || e.scrollWidth <= e.clientWidth || !e.dataset.tip.endsWith('Knight, Wizard'); }).length";
+    assert!(count(&page, ".types").await >= 4);
+    assert_eq!(eval(&page, outside).await, json!(0));
+    assert_eq!(eval(&page, FAULTS).await, json!([]));
+}
+
 /// What the wire between a browser and the server does.
 #[derive(Clone, Copy, PartialEq)]
 enum Wire {
