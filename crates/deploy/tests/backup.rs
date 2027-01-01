@@ -186,7 +186,7 @@ fn life(delta: i32) -> Action {
 fn save_end(dir: &Path, id: u64) -> Table {
     let (mut table, mut journal) = resume(dir, id, Arc::new(NoopHooks));
     table
-        .end_if_saved("won", |lines| journal.append_unit(lines))
+        .end_if_saved(0, "won", |lines| journal.append_unit(lines))
         .unwrap();
     table
 }
