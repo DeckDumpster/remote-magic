@@ -3844,6 +3844,7 @@ async fn abilities_and_effects_are_given_by_name_and_show_as_words() {
         add(&mut state, 0, Battlefield, GOBLIN);
         add(&mut state, 0, Battlefield, "Plains");
     }
+    add(&mut state, 1, Battlefield, "Sol Ring");
     let (mine, theirs) = pair(&live, &browser, state, 1).await;
     let goblin = on(0, "Goblin");
     let words = format!("{goblin}:has(.effects)");
