@@ -25,11 +25,12 @@ Asked for on 2027-01-01, after the live site was tried; the mock-up does not sho
 
 - **Nobody is asked for a name.** Opening a table's link takes a seat at once. The name is the one deckdumpster has, or the account's, or **Player 2** by the seat's place; Settings changes it, and that change is kept.
 - **Starting a table asks one thing**, how much life: **20** or **40, for Commander**. Neither is chosen beforehand, and pressing one starts the table.
+- **A waiting table can be left, and does not wait for ever.** With the last player to leave, or an hour with nobody having it open, it is gone, and its link says so and offers a new one.
 - **A waiting table asks which deck.** Your decks in deckdumpster are listed by name with the commander, with a box to filter them when there are many. A click makes your seat ready, and another may be clicked until the game begins. Not signed in there, one button opens its sign-in, and the decks appear on coming back. Where there are none, or deckdumpster can't be reached, a line says so.
-- **Play this deck** in deckdumpster makes your seat ready with that deck: at the waiting table you joined last, or else at a new one, after the question of life.
+- **Play this deck** in deckdumpster makes your seat ready with that deck: at the waiting table you had open last, or else at a new one, after the question of life.
 - **Pasting is out of the way** under **Paste a list**, which stands open where no deckdumpster is set. It takes a text list or the CSV a deckdumpster deck page downloads, and holds the second deck for Jumpstart. A deck with lines that can't be read is put there with those lines marked.
 - **A deck sent from deckdumpster also waits there under Your decks**, by name. A click puts its list in the deck box, or in the second box once that is open and the first is filled. The newest goes into an empty first box by itself. Any deck can be removed.
 
 Asked for in issue #40; the mock-up does not show it.
 
-- **Settings holds what concerns the whole table.** One button on your side of the table, and beside your name while the table waits, opens a menu: your name, sound, every key and what it does, **Leave the game** and **End the game**. Leaving and ending each ask once, and the page says who ended a game. Card actions stay on the cards.
+- **Settings holds what concerns the whole table.** One button on your side of the table, and beside your name while the table waits, opens a menu: your name, sound, every key and what it does, **Leave the table** while it waits, and **Leave the game** and **End the game** once it has begun. Leaving and ending each ask once, and the page says who ended a game. Card actions stay on the cards.

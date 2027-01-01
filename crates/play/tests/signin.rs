@@ -218,7 +218,7 @@ async fn post(
 }
 
 /// Every POST there is, for `table`.
-fn posts(table: &str) -> [(String, serde_json::Value); 4] {
+fn posts(table: &str) -> [(String, serde_json::Value); 5] {
     [
         ("/api/tables".into(), json!({ "name": "Eve", "life": 40 })),
         (
@@ -230,6 +230,7 @@ fn posts(table: &str) -> [(String, serde_json::Value); 4] {
             json!({ "lists": [""] }),
         ),
         (format!("/api/tables/{table}/begin"), json!({})),
+        (format!("/api/tables/{table}/leave"), json!({})),
     ]
 }
 
@@ -373,7 +374,7 @@ async fn a_seat_is_its_accounts_alone_and_lasts_a_restart() {
     let told = info(&site, &cy, &table).await;
     assert_eq!((told.you, told.held), (None, vec![]));
     assert!(matches!(site.socket(&table, &headers).await, Err(403)));
-    let refused = [409, 403, 403];
+    let refused = [409, 403, 403, 403];
     for ((path, body), status) in posts(&table).into_iter().skip(1).zip(refused) {
         let answer = post(site.addr, &path, &headers, body).await;
         assert_eq!(answer.status, status, "{path}");
@@ -494,6 +495,25 @@ async fn a_browser_shows_one_seat_and_goes_back_only_to_its_accounts_own() {
     let told = info(&site, &ann, &table).await;
     assert_eq!((told.you, told.held), (None, vec![0, 2]));
     assert_eq!(seat(&site, &ann, &table, json!({ "seat": 2 })).await, 2);
+}
+
+#[tokio::test]
+async fn leaving_gives_up_this_browsers_seat_and_no_other_of_the_account() {
+    let dir = TempDir::new().unwrap();
+    let site = Site::start(dir.path()).await;
+    let ann = site.sign_in("ann").await;
+    let second = site.sign_in("ann").await;
+    let table = create(&site, &ann, "Ann").await;
+    assert_eq!(seat(&site, &second, &table, json!({})).await, 1);
+    let path = format!("/api/tables/{table}/leave");
+    let headers = [("cookie", ann.as_str())];
+    let left = post(site.addr, &path, &headers, json!({})).await;
+    assert_eq!(left.status, 204, "{}", left.body);
+    let told = info(&site, &ann, &table).await;
+    assert_eq!((told.you, told.held), (None, vec![1]));
+    assert_eq!(info(&site, &second, &table).await.you, Some(1));
+    // The free seat is taken again before the one that stayed.
+    assert_eq!(seat(&site, &ann, &table, json!({})).await, 0);
 }
 
 /// Every POST and the socket, from elsewhere and then from the site itself, as `who`.

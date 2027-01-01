@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use record::{Seat, State};
 use table::Table;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::identity::{self, Own, Person, SignIn};
 use crate::opening;
@@ -40,23 +40,25 @@ use crate::store::{
 // `FILES`: every file in `page/`, by name.
 include!(concat!(env!("OUT_DIR"), "/page.rs"));
 
-/// Time since some fixed moment, which tells how long a connection has been silent.
+/// Time since the Unix epoch, never going backwards while one server runs. It tells how long a
+/// connection has been silent and, across restarts, how long a waiting table has not been open.
 pub trait Clock: Send + Sync {
     fn now(&self) -> Duration;
 }
 
-/// The machine's own clock.
-pub struct SystemClock(Instant);
+/// The machine's own clock: its date when made, and from then on its steady one.
+pub struct SystemClock(Duration, Instant);
 
 impl Default for SystemClock {
     fn default() -> Self {
-        Self(Instant::now())
+        let date = SystemTime::now().duration_since(UNIX_EPOCH);
+        Self(date.unwrap_or_default(), Instant::now())
     }
 }
 
 impl Clock for SystemClock {
     fn now(&self) -> Duration {
-        self.0.elapsed()
+        self.0 + self.1.elapsed()
     }
 }
 
@@ -168,7 +170,11 @@ impl Server {
 
         for id in ids {
             match recover_game(&config.dir, id, || rng.next_u64(), config.hooks.clone()) {
-                Ok(Some(room)) => {
+                Ok(Some(mut room)) => {
+                    // A table left waiting too long while the server was down goes now.
+                    if room.tick(config.clock.now()) {
+                        continue;
+                    }
                     let last = room.seats.iter().map(|s| s.joined + 1).max();
                     next_join = next_join.max(last.unwrap_or(0));
                     tables.insert(room.join_id.clone(), Arc::new(AsyncMutex::new(room)));
@@ -230,6 +236,7 @@ impl Server {
             join_id: join_id.clone(),
             life: commander_life(),
             seats,
+            open_at: None,
         };
         write_seats(&self.inner.dir, &sf).map_err(|e| e.to_string())?;
         let journal = Journal::create(&self.inner.dir, id, table.lines(), self.inner.hooks.clone())
@@ -264,6 +271,7 @@ impl Server {
             .route("/api/tables", post(create_table))
             .route("/api/tables/{join_id}", get(get_table))
             .route("/api/tables/{join_id}/join", post(join_table))
+            .route("/api/tables/{join_id}/leave", post(leave_table))
             .route("/api/tables/{join_id}/name", post(offer_name))
             .route("/api/tables/{join_id}/deck", post(set_deck))
             .route("/api/tables/{join_id}/begin", post(begin_table))
@@ -326,8 +334,9 @@ impl Server {
         served.map_err(|e| e.to_string())
     }
 
-    /// Pings each connection that is due and lets go of those silent too long, by the clock.
-    async fn tick(&self) {
+    /// Pings each connection that is due, lets go of those silent too long and of waiting tables
+    /// nobody has had open for an hour, by the clock. A serving server does this every second.
+    pub async fn tick(&self) {
         let rooms: Vec<_> = self
             .inner
             .tables
@@ -338,7 +347,9 @@ impl Server {
             .collect();
         for room in rooms {
             let mut room = room.lock().await;
-            room.tick(self.inner.clock.now());
+            if room.tick(self.inner.clock.now()) {
+                self.forget(&room.join_id);
+            }
         }
     }
 
@@ -350,7 +361,7 @@ impl Server {
         self.inner.next_join.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// The link of the waiting table `person` took a seat at last.
+    /// The link of the waiting table `person` had open last, of those they have a seat at.
     async fn waiting_table(&self, person: &str) -> Option<String> {
         let rooms: Vec<_> = self
             .inner
@@ -363,7 +374,7 @@ impl Server {
         let mut last = None;
         for room in rooms {
             let room = room.lock().await;
-            if let Some(joined) = room.waiting_since(person) {
+            if let Some(joined) = room.waiting_last(person) {
                 // Seats saved before they were numbered go by their table's number.
                 last = last.max(Some((joined, room.id, room.join_id.clone())));
             }
@@ -377,6 +388,16 @@ impl Server {
 
     fn get_room(&self, join_id: &str) -> Option<Arc<AsyncMutex<Room>>> {
         self.inner.tables.lock().unwrap().get(join_id).cloned()
+    }
+
+    /// The table, locked, if it is still there once the lock is had.
+    async fn lock_room(&self, join_id: &str) -> Option<OwnedMutexGuard<Room>> {
+        let room = self.get_room(join_id)?.lock_owned().await;
+        (!room.is_gone()).then_some(room)
+    }
+
+    fn forget(&self, join_id: &str) {
+        self.inner.tables.lock().unwrap().remove(join_id);
     }
 }
 
@@ -472,6 +493,7 @@ async fn create_table(
         join_id: join_id.clone(),
         life: req.life,
         seats: vec![seat_rec],
+        open_at: Some(server.inner.clock.now().as_secs()),
     };
     if write_seats(&server.inner.dir, &sf).is_err() {
         return (
@@ -504,10 +526,9 @@ async fn get_table(
     AxumPath(join_id): AxumPath<String>,
     person: Person,
 ) -> Response {
-    let Some(room) = server.get_room(&join_id) else {
+    let Some(room) = server.lock_room(&join_id).await else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
-    let room = room.lock().await;
     if let Some(by) = room.ended_by() {
         // Told apart from a table that is only missing, so that a page may say it has ended, and
         // who ended it.
@@ -538,14 +559,14 @@ async fn join_table(
         Ok(name) => name,
         Err(said) => return (StatusCode::BAD_REQUEST, said).into_response(),
     };
-    let Some(room) = server.get_room(&join_id) else {
+    let Some(mut room) = server.lock_room(&join_id).await else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
-    let mut room = room.lock().await;
     if room.is_ended() {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     }
-    match room.join(name, req.seat, &person, server.next_join()) {
+    let now = server.inner.clock.now();
+    match room.join(name, req.seat, &person, server.next_join(), now) {
         Ok(seat) => {
             let resp = JoinTableResp {
                 join_link: format!("/table/{}", room.join_id),
@@ -560,6 +581,27 @@ async fn join_table(
     }
 }
 
+/// Frees the caller's seat at a waiting table.
+async fn leave_table(
+    AxumState(server): AxumState<Server>,
+    AxumPath(join_id): AxumPath<String>,
+    person: Person,
+) -> Response {
+    let Some(mut room) = server.lock_room(&join_id).await else {
+        return (StatusCode::NOT_FOUND, "no such table").into_response();
+    };
+    let Some(seat) = room.seat_of(&person) else {
+        return no_seat();
+    };
+    if let Err(refused) = room.leave(seat) {
+        return refusal(refused);
+    }
+    if room.is_gone() {
+        server.forget(&room.join_id);
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 async fn offer_name(
     AxumState(server): AxumState<Server>,
     AxumPath(join_id): AxumPath<String>,
@@ -570,10 +612,9 @@ async fn offer_name(
     if name.is_empty() {
         return (StatusCode::BAD_REQUEST, "name must not be empty").into_response();
     }
-    let Some(room) = server.get_room(&join_id) else {
+    let Some(mut room) = server.lock_room(&join_id).await else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
-    let mut room = room.lock().await;
     let Some(seat) = room.seat_of(&person) else {
         return no_seat();
     };
@@ -599,6 +640,9 @@ async fn set_deck(
     }
     let (seat, number) = {
         let mut room = room.lock().await;
+        if room.is_gone() {
+            return (StatusCode::NOT_FOUND, "no such table").into_response();
+        }
         let Some(seat) = room.seat_of(&person) else {
             return no_seat();
         };
@@ -677,11 +721,10 @@ async fn begin_table(
     AxumPath(join_id): AxumPath<String>,
     person: Person,
 ) -> Response {
-    let Some(room) = server.get_room(&join_id) else {
+    let seed = server.next_seed();
+    let Some(mut room) = server.lock_room(&join_id).await else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
-    let seed = server.next_seed();
-    let mut room = room.lock().await;
     if room.is_ended() {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     }
@@ -706,29 +749,39 @@ async fn ws_table(
     };
     let seat = {
         let room = room.lock().await;
-        if room.is_ended() {
+        if room.is_ended() || room.is_gone() {
             return (StatusCode::NOT_FOUND, "no such table").into_response();
         }
         room.seat_of(&person)
     };
-    let Some(seat) = seat else {
+    if seat.is_none() {
         return no_seat();
-    };
+    }
     // Judged last, so that a plain GET still gets the 404 or 403 above.
     match ws {
-        Ok(ws) => ws.on_upgrade(move |socket| run_socket(server, room, seat, socket)),
+        Ok(ws) => ws.on_upgrade(move |socket| run_socket(server, room, person, socket)),
         Err(rejection) => rejection.into_response(),
     }
 }
 
-async fn run_socket(server: Server, room: Arc<AsyncMutex<Room>>, seat: Seat, socket: WebSocket) {
-    let Connected {
+async fn run_socket(
+    server: Server,
+    room: Arc<AsyncMutex<Room>>,
+    person: Person,
+    socket: WebSocket,
+) {
+    let connected = {
+        let mut guard = room.lock().await;
+        guard.connect(&person, server.inner.clock.now(), server.next_join())
+    };
+    // The seat may have been left since the handshake.
+    let Some(Connected {
         id: client_id,
         messages: mut rx,
         mut dropped,
-    } = {
-        let mut guard = room.lock().await;
-        guard.connect(seat, server.inner.clock.now())
+    }) = connected
+    else {
+        return;
     };
 
     let (mut ws_tx, mut ws_rx) = socket.split();
@@ -753,11 +806,13 @@ async fn run_socket(server: Server, room: Arc<AsyncMutex<Room>>, seat: Seat, soc
         }
         match frame {
             Ok(Message::Text(text)) => {
-                handle_text_frame(&server, &room, client_id, seat, text.as_str()).await;
+                handle_text_frame(&server, &room, client_id, text.as_str()).await;
             }
             Ok(Message::Binary(_)) => {
                 let mut guard = room.lock().await;
-                guard.handle_bad_message(client_id, seat, None);
+                if let Some(seat) = guard.seat_of_client(client_id) {
+                    guard.handle_bad_message(client_id, seat, None);
+                }
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => {}
             Ok(Message::Close(_)) | Err(_) => break,
@@ -766,7 +821,7 @@ async fn run_socket(server: Server, room: Arc<AsyncMutex<Room>>, seat: Seat, soc
 
     {
         let mut guard = room.lock().await;
-        guard.disconnect(client_id);
+        guard.disconnect(client_id, server.inner.clock.now());
     }
     writer.abort();
 }
@@ -775,32 +830,27 @@ async fn handle_text_frame(
     server: &Server,
     room: &Arc<AsyncMutex<Room>>,
     client_id: u64,
-    seat: Seat,
     text: &str,
 ) {
     let parsed: Result<ClientMsg, _> = serde_json::from_str(text);
+    let mut guard = room.lock().await;
+    // The seat as the room now numbers it; a connection it has let go is not listened to.
+    let Some(seat) = guard.seat_of_client(client_id) else {
+        return;
+    };
     match parsed {
         Ok(ClientMsg::Begin { id }) => {
-            let seed = server.next_seed();
-            let mut guard = room.lock().await;
-            guard.handle_begin(client_id, seat, id, seed);
+            guard.handle_begin(client_id, seat, id, server.next_seed());
         }
         Ok(ClientMsg::Act {
             id,
             last_seq,
             action,
-        }) => {
-            let mut guard = room.lock().await;
-            guard.handle_act(client_id, seat, id, last_seq, action);
-        }
+        }) => guard.handle_act(client_id, seat, id, last_seq, action),
         Ok(ClientMsg::UndoInfo { id, card }) => {
-            let mut guard = room.lock().await;
             guard.handle_undo_info(client_id, seat, id, card);
         }
-        Ok(ClientMsg::End { id, how }) => {
-            let mut guard = room.lock().await;
-            guard.handle_end(client_id, seat, id, how);
-        }
+        Ok(ClientMsg::End { id, how }) => guard.handle_end(client_id, seat, id, how),
         // Hearing it was the point.
         Ok(ClientMsg::Pong) => {}
         Err(_) => {
@@ -808,7 +858,6 @@ async fn handle_text_frame(
             let id = serde_json::from_str::<serde_json::Value>(text)
                 .ok()
                 .and_then(|v| v.get("id")?.as_u64());
-            let mut guard = room.lock().await;
             guard.handle_bad_message(client_id, seat, id);
         }
     }

@@ -32,9 +32,14 @@ const ended = () => {
 };
 
 const join = location.pathname.match(/^\/table\/([^/]+)/)?.[1];
+// The table is not this page's any more: one line, and the way to another.
+const gone = (text) => {
+  say("");
+  lobby.gone(text);
+};
 const sit = () => {
   const waiting = (message) => lobby.waiting(message, join, begin);
-  connect(join, { show, say, away, ended, hint, pointed, renamed: rename, lobby: waiting, shown: (info) => shown.forEach((f) => f(info)) });
+  connect(join, { show, say, gone, away, ended, hint, pointed, renamed: rename, lobby: waiting, shown: (info) => shown.forEach((f) => f(info)) });
 };
 if (!join) lobby.start();
-else lobby.arrive(join, sit, say);
+else lobby.arrive(join, sit, say, gone);

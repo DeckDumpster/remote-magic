@@ -210,6 +210,7 @@ fn not_started(dir: &Path, id: u64) {
             person: "someone".into(),
             deck: None,
         }],
+        open_at: None,
     };
     store::write_seats(dir, &seats).unwrap();
 }

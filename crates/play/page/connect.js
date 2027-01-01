@@ -130,13 +130,20 @@ function lost(join) {
   setTimeout(() => retry(join), RETRY);
 }
 
-// A table that has ended is gone, which only asking by HTTP can tell. One the server does not have
-// may yet come back, as a damaged game does once it is repaired, so that is not taken for an ending.
+// A table that has ended is gone, which only asking by HTTP can tell. A game the server does not have
+// may yet come back, as a damaged one does once it is repaired, so that is not taken for an ending.
+// A table that was still waiting does not, and a seat left there is not taken again.
 async function retry(join) {
   const answer = await fetch(`/api/tables/${join}`, { signal: AbortSignal.timeout(SILENT) }).catch(() => null);
   if (answer?.status === 410) return finish(await answer.json().catch(() => null));
-  if (answer?.ok) return open(join);
-  if (answer?.status === 404) on.say("The server doesn't have this table. Trying again…");
+  if (answer?.ok) {
+    const table = await answer.json().catch(() => null);
+    return table?.you === null ? on.gone("You left this table.") : open(join);
+  }
+  if (answer?.status === 404) {
+    if (!base) return on.gone("There is no such table.");
+    on.say("The server doesn't have this table. Trying again…");
+  }
   setTimeout(() => retry(join), RETRY);
 }
 
