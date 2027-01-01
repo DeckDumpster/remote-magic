@@ -1,18 +1,36 @@
-// A player's portrait: life, name, the commander damage and poison taken, and the hand's backs.
-import { esc, picture, PLAYER } from "./text.js";
+// A player's portrait and piles: life, name, the commander damage and poison taken, the hand's
+// backs, and command, graveyard, exile and library.
+import { pile, who } from "./card.js";
+import { esc, picture, PLAYER, tip } from "./text.js";
 
-const inHand = (view, seat) =>
-  view.unseen.filter((u) => u.zone === "hand" && u.owner === seat).reduce((n, u) => n + u.count, 0) +
-  Object.values(view.objects).filter((o) => o.zone === "hand" && o.owner === seat).length;
+const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const EYE = svg("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"), BACK = svg("M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5");
 
-export function hud(view, seat, size, portraits) {
-  const p = view.players[seat], mine = seat === view.you, name = mine ? "You" : p.name;
-  // The view does not say which commander an id is of once it has moved, so only the damage shows.
-  const hits = Object.values(p.facts?.commander_damage?.value ?? {})
-    .map((n) => `<i aria-label="${n} of 21 commander damage">⚔ ${n}</i>`)
-    .join("") + (p.counters?.poison ? `<i class="poison" aria-label="${p.counters.poison} of 10 poison">☠ ${p.counters.poison}</i>` : "");
-  const hand = mine ? 0 : inHand(view, seat);
-  return `<div class="facewrap"><div class="face" role="img" style="--s:${size}px;--p:${PLAYER[seat]};${picture(portraits[seat])}" aria-label="${esc(name)}, ${p.life} life"><span class="lifeN">${p.life}</span></div></div>
-    <div class="who">${mine ? "" : `<span>${esc(name)}</span>`}${hits ? `<div class="cmdr">${hits}</div>` : ""}</div>
-    ${mine ? "" : `<div class="backs" aria-label="${hand} in hand">${`<div class="back"></div>`.repeat(Math.min(hand, 9))}<b>${hand}</b></div>`}`;
+// `zoom` is the button that zooms in on this seat, where there is one: whether it is zoomed, and its key.
+export function hud(view, seat, size, portraits, zoom) {
+  const p = view.players[seat], mine = seat === view.you, name = who(view, seat);
+  const commanders = view.facts.commanders?.value ?? {};
+  const hits = Object.entries(p.facts?.commander_damage?.value ?? {})
+    .map(([id, n]) => {
+      const from = commanders[id];
+      return `<i style="--p:${from ? PLAYER[from.owner] : "var(--line)"}" ${tip(`${n} of 21 commander damage`, from ? `From ${from.name}` : "")}><b style="${from ? picture(portraits[from.owner]) : ""}"></b>${n}</i>`;
+    })
+    .join("") + (p.counters?.poison ? `<i style="--p:#7bd66b" ${tip(`${p.counters.poison} of 10 poison`)}>☠ ${p.counters.poison}</i>` : "");
+  const hand = mine ? 0 : pile(view, "hand", seat).length;
+  const label = zoom?.on ? "Show everyone" : `Zoom in on ${name}`;
+  return `<div class="facewrap"><div class="face" role="img" data-face="${seat}" style="--s:${size}px;--p:${PLAYER[seat]};${picture(portraits[seat])}" aria-label="${esc(name)}, ${p.life} life"><span class="lifeN">${p.life}</span></div></div>
+    <div class="who">${mine ? "" : `<span>${esc(name)}</span>`}${zoom ? `<button class="zoom icon" data-zoom="${seat}" aria-label="${esc(label)}" ${tip(label, `Key ${zoom.on ? "Esc" : zoom.key}`)}>${zoom.on ? BACK : EYE}</button>` : ""}${hits ? `<div class="cmdr">${hits}</div>` : ""}</div>
+    ${mine ? "" : `<div class="backs" ${tip(`${hand} in hand`)}>${`<div class="back"></div>`.repeat(Math.min(hand, 9))}<b>${hand}</b></div>`}`;
+}
+
+export function piles(view, seat) {
+  const taxes = Object.values(view.players[seat].facts?.commander_tax?.value ?? {});
+  const one = (zone, label) => {
+    const cards = pile(view, zone, seat), top = cards.at(-1);
+    const shows = zone !== "library" && top && !top.down;
+    const look = !cards.length ? "" : shows ? picture(top.art) : "background:var(--back)";
+    const tax = zone === "command" && taxes.length ? `<em>tax ${taxes.join(", ")}</em>` : "";
+    return `<div class="pile ${cards.length ? "" : "none"}" data-pile="${zone}:${seat}" aria-label="${esc(who(view, seat))}: ${label}, ${cards.length}"><div class="img" style="${look}"></div><b>${cards.length}</b>${tax}<span>${label}</span></div>`;
+  };
+  return one("command", "command") + one("graveyard", "grave") + one("exile", "exile") + one("library", "library");
 }

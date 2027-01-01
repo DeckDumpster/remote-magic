@@ -65,8 +65,12 @@ pub fn add(state: &mut State, seat: Seat, zone: ZoneKind, name: &str) -> ObjectI
     let mut facts = BTreeMap::new();
     if !text("art").is_empty() {
         // Nothing answers there, so every card shows as one whose picture failed.
-        let art = format!("/pictures/{name}.jpg");
-        facts.insert(PICTURES.to_string(), fact(json!({ "art": art })));
+        let (art, image) = (
+            format!("/pictures/{name}.jpg"),
+            format!("/pictures/full/{name}.jpg"),
+        );
+        let pictures = json!({ "art": art, "image": image });
+        facts.insert(PICTURES.to_string(), fact(pictures));
     }
     if !info["makes"].as_array().unwrap().is_empty() {
         facts.insert(MAKES.to_string(), fact(info["makes"].clone()));
@@ -215,7 +219,11 @@ pub fn dealt(seats: Seat, crowded: bool) -> State {
         }
         let leader = deck["commander"].as_str().unwrap();
         let zone = if seat == 2 { Command } else { Battlefield };
-        commander(&mut state, seat, zone, leader);
+        let id = commander(&mut state, seat, zone, leader);
+        if seat == 1 {
+            let facts = &mut state.players.get_mut(&0).unwrap().facts;
+            facts.insert(COMMANDER_DAMAGE.into(), fact(json!({ id.to_string(): 7 })));
+        }
         for name in lands.iter().skip(5).take(2) {
             add(&mut state, seat, Hand, name);
         }
@@ -262,7 +270,5 @@ pub fn dealt(seats: Seat, crowded: bool) -> State {
             player.life = life;
         }
     }
-    let facts = &mut state.players.get_mut(&0).unwrap().facts;
-    facts.insert(COMMANDER_DAMAGE.into(), fact(json!({ "1": 7 })));
     state
 }

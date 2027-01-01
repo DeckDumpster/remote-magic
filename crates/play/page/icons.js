@@ -1,4 +1,4 @@
-// The pictures of keywords and markers.
+// The pictures of keywords and markers, and what icons say on pointing.
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 
 export const KEYWORDS = ["Flying", "First strike", "Double strike", "Trample", "Deathtouch", "Lifelink", "Menace", "Vigilance", "Haste", "Reach", "Hexproof", "Indestructible", "Ward"];
@@ -14,3 +14,11 @@ export const ICON = Object.fromEntries(Object.entries({
   Ward: "M12 2 21 12 12 22 3 12ZM12 8v5M12 16v.1", "Can't block": "M12 4 5 7v5c0 4 4 7 7 8M14 19c3-2 5-4 5-7V7l-3-1M3 21 21 3",
   "Doesn't untap": "M6 11V8a6 6 0 0 1 12 0v3M4 11h16v10H4ZM12 15v3", fresh: "M12 12a2 2 0 1 1 3 1c-1 3-7 3-8-1-1-6 8-9 12-4 4 8-5 15-13 11",
 }).map(([k, d]) => [k, svg(d)]));
+
+export const TIPS = {
+  Flying: "Only creatures with flying or reach can block it", "First strike": "Deals its combat damage first", "Double strike": "Deals combat damage first, and again with the others", Trample: "Damage beyond what its blockers need goes through to the player",
+  Deathtouch: "Any damage it deals to a creature destroys it", Lifelink: "Its damage also gains its controller that much life", Menace: "Takes two or more creatures to block", Vigilance: "Attacks without tapping", Haste: "Can attack and tap the turn it arrives",
+  Reach: "Can block creatures with flying", Hexproof: "Opponents can't target it", Indestructible: "Damage and destroy effects don't destroy it", Ward: "Opponents pay extra to target it", "Can't block": "This creature can't block", "Doesn't untap": "Stays tapped when everything else untaps",
+  fresh: "Arrived this turn: it can't attack or use tap abilities yet", "+1/+1": "Each adds 1 power and 1 toughness", "−1/−1": "Each takes away 1 power and 1 toughness", charge: "Used by the card's own abilities", shield: "Prevents the next damage or destruction, then comes off", stun: "Takes one off instead of untapping",
+};
+export const meaning = (name) => (Object.hasOwn(TIPS, name) ? TIPS[name] : "");

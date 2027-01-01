@@ -1,0 +1,28 @@
+// Your hand: two layouts for one row, tucked below the edge, and opened out when you reach for it.
+import { face, pile } from "./card.js";
+import { esc } from "./text.js";
+import { paint } from "./paint.js";
+
+export function drawHand(view, W) {
+  const el = document.querySelector("#hand"), hand = pile(view, "hand", view.you), n = hand.length, c = (n - 1) / 2;
+  const hw = 134, big = Math.min(230, innerHeight * 0.27), s = big / hw, room = el.clientWidth;
+  const g0 = Math.min(hw * 0.8, (room - hw) / Math.max(1, n - 1)), a = (room - g0 * (n - 1) - hw) / 2;
+  const grow = big * 0.14, g1 = n < 3 ? big + 8 : Math.min(big + 8, (W - 40 - big - grow * 2 - big * 1.026) / (n - 1.9));
+  const b = (W - g1 * (n - 1) - big) / 2 - el.offsetLeft, push = Math.max(0, big * 1.14 - g1) * 0.45;
+  el.style.cssText = `--hw:${hw}px;--s:${s};--push:${push}px;--tall:${big * 1.395 + 14}px`;
+  const old = el.slots ?? new Map(), now = new Map();
+  hand.forEach((card, k) => {
+    const key = card?.id ?? `unseen ${k}`, u = c ? (k - c) / c : 0, edge = k === n - 1;
+    const e = old.get(key) ?? Object.assign(document.createElement("div"), { className: "slot" });
+    paint(e, `<div class="hc" role="img" aria-label="${esc(card?.name ?? "a card you can't see")}"${card ? ` data-ids="${card.id}"` : ""}>${face(card)}</div>`);
+    e.style.cssText = `--l0:${a + g0 * k}px;--w0:${edge ? hw : g0}px;--l1:${b + g1 * k}px;--w1:${edge ? big : g1}px;--r:${u * Math.min(7, c * 2.2)}deg;--y:${u * u * Math.min(16, c * 6)}px`;
+    now.set(key, e);
+  });
+  old.forEach((e, key) => now.has(key) || e.remove());
+  let k = 0;
+  now.forEach((e) => {
+    if (el.children[k] !== e) el.insertBefore(e, el.children[k] ?? null);
+    k++;
+  });
+  el.slots = now;
+}

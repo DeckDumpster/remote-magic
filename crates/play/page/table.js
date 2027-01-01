@@ -1,12 +1,22 @@
-// The whole table: your board and portrait at the bottom, the others left to right in turn order.
-import { portraits as find, read } from "./card.js";
+// The whole table: your board, portrait, piles and hand at the bottom, the others left to right in
+// turn order.
+import { portraits as find, read, who } from "./card.js";
 import { field } from "./field.js";
-import { hud } from "./hud.js";
+import { drawHand } from "./hand.js";
+import { hud, piles } from "./hud.js";
+import { drawn } from "./lists.js";
 import { dress, lay, paint } from "./paint.js";
 import { picture } from "./text.js";
 
 const $ = (q) => document.querySelector(q);
 const PEEK = 62; // the height kept at the bottom for the hand
+const SLIM = 104; // the width of an opponent's strip while another is zoomed in on
+
+// What this screen alone is showing: the latest view, the opponents from left to right, and the one
+// zoomed in on, if any.
+export const ui = { view: null, others: [], zoom: null };
+export const redraw = () => ui.view && draw(ui.view);
+export const canZoom = (seat) => ui.others.length > 1 && ui.others.includes(seat) && !ui.view.players[seat].out;
 
 // The cards of each seat's board, each with whatever is attached to it, on whichever board it is.
 function boards(view) {
@@ -20,33 +30,49 @@ function boards(view) {
 }
 
 export function draw(view) {
+  ui.view = view;
   const seats = Object.keys(view.players).map(Number).sort((a, b) => a - b), you = view.you;
   const others = [...seats.slice(seats.indexOf(you) + 1), ...seats.slice(0, seats.indexOf(you))];
   const table = $("#table"), H = innerHeight, W = table.clientWidth, mid = Math.round(H * (seats.length > 2 ? 0.45 : 0.47)), mh = H - mid;
+  ui.others = others;
+  if (ui.zoom !== null && !canZoom(ui.zoom)) ui.zoom = null;
+  document.body.style.setProperty("--peek", `${PEEK}px`);
   const on = boards(view), portraits = find(view);
+  const names = { you, ...Object.fromEntries(seats.map((i) => [i, who(view, i)])) };
   const seatClass = (i) => `seat ${view.moment.active === i ? "active" : ""} ${view.players[i].out ? "out" : ""}`;
 
-  const opps = $("#opps"), w = W / others.length;
-  if (opps.children.length !== others.length) opps.innerHTML = others.map(() => `<section><div class="field"></div><div class="hud"></div></section>`).join("");
+  const opps = $("#opps");
+  if (opps.children.length !== others.length) opps.innerHTML = others.map(() => `<section><div class="field"></div><div class="hud"></div><div class="piles"></div></section>`).join("");
+  let x = 0;
   const places = others.map((i, n) => {
-    const section = opps.children[n], [f, h] = section.children, wide = w >= 1000, place = `left:${n * w}px;top:0;width:${w}px;height:${mid}px`;
+    const section = opps.children[n], [f, h, p] = section.children;
+    const slim = ui.zoom !== null && ui.zoom !== i;
+    const w = ui.zoom === null ? W / others.length : slim ? SLIM : W - SLIM * (others.length - 1);
+    const wide = w >= 1000, place = `left:${x}px;top:0;width:${w}px;height:${mid}px`;
+    x += w;
     section.dataset.seat = i;
-    dress(section, `${seatClass(i)} ${wide ? "wide" : ""}`, place);
+    if (slim) section.dataset.zoom = i;
+    else delete section.dataset.zoom;
+    dress(section, `${seatClass(i)} ${slim ? "slim" : wide ? "wide" : ""}`, place);
     dress(f, "field", "top:64px");
-    lay(f, field(i, on[i] ?? [], w, mid - 64, { mine: false, portraits }));
-    paint(h, hud(view, i, wide ? 66 : 50, portraits));
+    lay(f, slim ? [] : field(i, on[i] ?? [], w, mid - 64, { mine: false, portraits, names }));
+    paint(h, hud(view, i, wide ? 66 : 50, portraits, canZoom(i) ? { on: ui.zoom === i, key: n + 1 } : null));
+    paint(p, piles(view, i));
     return [i, place];
   });
 
   const me = $("#me");
-  if (!me.children.length) me.innerHTML = `<section><div class="field"></div><div class="hud" style="left:14px;bottom:18px"></div></section>`;
-  const section = me.firstElementChild, [mf, mhud] = section.children, place = `left:0;right:0;top:${mid}px;height:${mh}px`;
+  if (!me.children.length) me.innerHTML = `<section><div class="field"></div><div class="hud" style="left:14px;bottom:18px"></div><div class="piles"></div></section>`;
+  const section = me.firstElementChild, [mf, mhud, mpiles] = section.children, place = `left:0;right:0;top:${mid}px;height:${mh}px`;
   section.dataset.seat = you;
   dress(section, seatClass(you), place);
   dress(mf, "field", `bottom:${PEEK}px`);
-  lay(mf, field(you, on[you] ?? [], W, mh - PEEK, { mine: true, portraits }));
+  lay(mf, field(you, on[you] ?? [], W, mh - PEEK, { mine: true, portraits, names }));
   paint(mhud, hud(view, you, 92, portraits));
+  paint(mpiles, piles(view, you));
 
   places.push([you, place]);
   paint($("#mats"), places.map(([i, s]) => `<div style="${s}"><div class="mat" style="${picture(portraits[i])}"></div></div>`).join(""));
+  drawHand(view, W);
+  drawn.forEach((after) => after());
 }

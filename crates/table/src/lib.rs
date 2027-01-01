@@ -205,6 +205,7 @@ impl Table {
     pub fn new(mut start: State, seed: u64) -> Option<Table> {
         valid_seats(&start)?;
         cards::hold_back(&mut start);
+        player::name_commanders(&mut start);
         let next = start.objects.keys().next_back().map_or(1, |id| id + 1);
         let what = What::State(Box::new(start.clone()));
         Some(Table {
@@ -219,6 +220,7 @@ impl Table {
     pub fn with_header(header: Header, mut start: State, seed: u64) -> Option<Table> {
         valid_seats(&start)?;
         cards::hold_back(&mut start);
+        player::name_commanders(&mut start);
         let next = start.objects.keys().next_back().map_or(1, |id| id + 1);
         let lines = vec![
             Line {
