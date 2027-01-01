@@ -1352,6 +1352,10 @@ async fn cards_are_picked_with_a_box_drawn_and_dragged_between_zones() {
         add(&mut state, 0, Library, "Swamp");
     }
     let table = live.table(state);
+    // The other player is at the table, so their turn is not this one's to pass.
+    let other = serve().await;
+    let other = other.browser().await;
+    let _theirs = seated(&other, &live.url(&table, 1)).await;
     let page = slow(&browser, &live.url(&table, 0)).await;
     let held = async || count(&page, "#hand .hc").await;
     let grave = async || {
@@ -2481,7 +2485,8 @@ const WATCH: &str = r#"(() => {
   window.__asked = 0;
   window.WebSocket = class extends Real {
     send(data) {
-      window.__asked++;
+      // A pong is not answered, so it is not waited for.
+      if (!data.includes('"pong"')) window.__asked++;
       super.send(data);
     }
     set onmessage(f) {
@@ -3450,7 +3455,7 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
     assert_eq!(count(&mine, &ring).await, 1);
     let lose = json!({ "player": { "life": { "seat": 1, "delta": -3 } } });
     send(&theirs, &table, 1, lose).await;
-    until(&theirs, &says("#me .lifeN", "37")).await;
+    until(&theirs, &says("#me .lifeN", "23")).await;
     mouse(&mine, MouseReleased, to, false, 0).await;
     until(
         &mine,
@@ -3462,11 +3467,11 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
 
     proxy.set(Wire::Carries);
     until(&mine, CAUGHT_UP).await;
-    until(&mine, &says("#opps .face[data-face=\"1\"] .lifeN", "37")).await;
+    until(&mine, &says("#opps .face[data-face=\"1\"] .lifeN", "23")).await;
     tap_on(&mine, "[data-log]").await;
     until(
         &mine,
-        &says("#side .line:first-child", "life from 40 to 37"),
+        &says("#side .line:first-child", "life from 26 to 23"),
     )
     .await;
     tap_on(&mine, "[data-log]").await;
@@ -3582,7 +3587,7 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
         tap_on(cloud, "#pop [data-yes]").await;
         for page in &pages {
             until(page, &gone(theirs)).await;
-            until(page, &gone("#arrows path, .tile.attack")).await;
+            until(page, &gone("#arrows g > *, .tile.attack")).await;
             until(page, &there(".seat.active[data-seat=\"2\"]")).await;
         }
     };
