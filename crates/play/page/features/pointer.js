@@ -251,5 +251,5 @@ table.addEventListener("dblclick", () => {
 addEventListener("click", (e) => {
   // A choice that opened another has already left the page.
   if (!e.target.isConnected) return;
-  if (!e.target.closest("#table, #pop")) pop.hidden = true;
+  if (!e.target.closest("#table, #pop, [data-settings]")) pop.hidden = true;
 });

@@ -78,9 +78,10 @@ const chosen = () => {
   const tile = mouse && document.elementFromPoint(...mouse)?.closest(".tile");
   return tile ? [Number(tile.dataset.ids.split(",").at(-1))] : [];
 };
-for (const [key, run] of [["a", startAttack], ["b", startBlock]])
+for (const [key, says, run] of [["a", "Attack", startAttack], ["b", "Block", startBlock]])
   keys.push({
     key,
+    says,
     run: (event) => {
       if (!ui.view || event.ctrlKey || event.metaKey || event.altKey) return;
       run(chosen());

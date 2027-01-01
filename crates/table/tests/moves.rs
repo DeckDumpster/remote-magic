@@ -721,6 +721,11 @@ fn pick_visible(dice: &mut Dice, state: &State, seat: Seat, only_bf: bool) -> Ve
     some_of(dice, &ids)
 }
 
+fn letters(n: u64) -> String {
+    let places = (0..14).map(|place| n / 26u64.pow(place) % 26);
+    places.map(|n| char::from(b'a' + n as u8)).collect()
+}
+
 /// Any action but an undo.
 fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) {
     let seat = dice.under(seats as usize) as Seat;
@@ -792,7 +797,7 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
 /// Any action that changes cards or players, passes the turn or leaves it to chance.
 fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Action {
     let alive = state.players.values().filter(|p| !p.out).count();
-    match dice.under(14) {
+    match dice.under(15) {
         0..=5 => {
             let open_change = dice.under(12);
             let only_bf = open_change >= 4;
@@ -995,7 +1000,9 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                 }
                 _ => Make::Emblem {
                     seat: target_seat,
-                    name: "Emblem".into(),
+                    // A name of its own, so that one seen does not give away one hidden. In letters,
+                    // as the search takes a number for an id, and read off the dice without a throw.
+                    name: format!("Emblem {}", letters(dice.0)),
                     text: "Creatures get +1/+1".into(),
                     count: 1,
                 },
@@ -1038,6 +1045,7 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
             Action::Player(action)
         }
         12 => Action::NextTurn,
+        13 => Action::Rename(["Ann", "Bea", "Cy"][dice.under(3)].into()),
         _ => {
             let action = match dice.under(3) {
                 0 => Chance::Die {
@@ -1937,8 +1945,63 @@ fn pictured(table: &Table) {
 
 #[test]
 fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
+    let every = [
+        "move",
+        "send",
+        "look",
+        "reveal",
+        "stop",
+        "show",
+        "shuffle",
+        "mulligan",
+        "undo",
+        "tap",
+        "untap",
+        "counter",
+        "mark",
+        "unmark",
+        "note",
+        "set_pt",
+        "boost",
+        "damage",
+        "turn_over",
+        "face_down",
+        "face_up",
+        "control",
+        "attach",
+        "detach",
+        "attack",
+        "block",
+        "unblock",
+        "end_combat",
+        "point",
+        "token",
+        "copy",
+        "emblem",
+        "life",
+        "player_counter",
+        "commander_damage",
+        "commander_tax",
+        "out",
+        "next_turn",
+        "rename",
+        "die_roll",
+        "coin_flip",
+        "random_card",
+        "slide",
+        "tidy",
+    ];
+    let every: Vec<&str> = every
+        .into_iter()
+        .chain(["show to one", "show to all", "search"])
+        .collect();
     let mut happened = BTreeSet::new();
-    for game_number in 0..6 {
+    // Six games, and then as many more as it takes for every kind of line to have happened.
+    for game_number in 0..24 {
+        let missing = |name: &&str| !happened.contains(*name);
+        if game_number >= 6 && !every.iter().any(missing) {
+            break;
+        }
         let seats = 2 + (game_number % 3) as Seat;
         let mut dice = Dice(7000 + game_number);
         let mut table = Table::new(searched_game(seats), game_number).unwrap();
@@ -2018,56 +2081,9 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
             }
         }
     }
-    let every = [
-        "move",
-        "send",
-        "look",
-        "reveal",
-        "stop",
-        "show",
-        "shuffle",
-        "mulligan",
-        "undo",
-        "tap",
-        "untap",
-        "counter",
-        "mark",
-        "unmark",
-        "note",
-        "set_pt",
-        "boost",
-        "damage",
-        "turn_over",
-        "face_down",
-        "face_up",
-        "control",
-        "attach",
-        "detach",
-        "attack",
-        "block",
-        "unblock",
-        "end_combat",
-        "point",
-        "token",
-        "copy",
-        "emblem",
-        "life",
-        "player_counter",
-        "commander_damage",
-        "commander_tax",
-        "out",
-        "next_turn",
-        "die_roll",
-        "coin_flip",
-        "random_card",
-        "slide",
-        "tidy",
-    ];
-    for name in every
-        .iter()
-        .chain(&["show to one", "show to all", "search"])
-    {
-        assert!(happened.contains(*name), "no {name}: {happened:?}");
+
+    for name in every {
+        assert!(happened.contains(name), "no {name}: {happened:?}");
     }
 }
 

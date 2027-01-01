@@ -53,6 +53,7 @@ dlg.addEventListener("keydown", (event) => {
 
 keys.push({
   key: "k",
+  says: "Tokens and emblems",
   run: (event) => {
     if (!ui.view || event.ctrlKey || event.metaKey || event.altKey) return;
     event.preventDefault();
