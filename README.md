@@ -44,7 +44,7 @@ runner on `ubuntu-mini-0`. It runs there as the rootless Quadlet unit `play` of 
 listening on `127.0.0.1` at the port in `deploy/port` only, with its games on the volume `play-data`
 and its tunnel in `cloudflared-play`. A deploy of the same program, units and settings changes
 nothing. A version whose `/healthz` does not answer is replaced by the one before, and the run
-fails. No backups yet.
+fails. The games are backed up off the machine ([Backups](#backups-and-the-restore-drill)).
 
 The runner refuses every job that is not a push to `main` of this repository
 (`deploy/job-started.sh`), so nothing from a pull request runs on the host.
@@ -92,7 +92,7 @@ To apply it, from a checkout:
            mv play.env.new play.env'
        unset token id secret
 
-`bash gate.sh` formats, validates and tests `infra/` with mocked providers.
+`bash gate.sh` formats, validates and tests `infra/` and `infra-backups/` with mocked providers.
 
 ### The first deploy
 
@@ -121,6 +121,83 @@ After the Terraform steps above, on `ubuntu-mini-0` as `ryangantt`:
 
 A deploy that finds a setting missing stops and names it. A changed setting takes effect at the next
 deploy: run that job again. `journalctl --user -u play` has the service's log.
+
+### Backups and the restore drill
+
+Every 5 minutes `play-backup.timer` uploads every game file on `play-data` (running games, who
+holds their seats, finished records, tables not yet started; not Scryfall's answers) as one
+`play-<UTC>-<random>.tar.gz` to `remote-magic-backups-<account id>`, a private, versioned,
+encrypted bucket in the CI account. Nothing is uploaded when no game has changed. The server keeps
+running. The host's credential can only `s3:PutObject`. Current copies never expire.
+
+`play-backup-check.timer` looks every minute, and sends one Pushover message (credentials in
+`~/.config/pkdump/alerts.env`) when the last good run is over an hour old or none has ever
+succeeded, and one when that is over. It runs on the same host, so it says nothing if the host is
+down. `journalctl --user -u play-backup -u play-backup-check` has both logs.
+
+**The host's settings files (`~/.config/play/`, `~/.config/pkdump/`) are not in the backup.**
+After losing the disk, make them again as above.
+
+#### Applying it
+
+1. Have `remote-magic` added to `TERRAFORM_NAME_PREFIXES` in `DeckDumpster/ephemeral-ci`
+   (`infra/lib/terraform-bootstrap-stack.ts`) and `TerraformBootstrap` redeployed, or the deploy
+   role refuses the bucket, user and secret.
+2. With an AWS session that can assume the Terraform deploy role:
+
+       cd infra-backups
+       terraform init -backend-config="bucket=<StateBucketName>" \
+         -backend-config="assume_role={role_arn=\"<DeployRoleArn>\"}"
+       terraform plan -out=backups.tfplan -var deploy_role_arn=<DeployRoleArn> \
+         -var permissions_boundary_arn=<the account's terraform-deploy-boundary policy ARN>
+       terraform apply backups.tfplan
+
+3. From the same directory, with an AWS identity that may read the secret, put the credential on
+   the host in a 0600 file without showing it (needs `jq` here, and the AWS CLI on the host):
+
+       host=ubuntu-mini-0
+       secret=$(aws secretsmanager get-secret-value --region us-west-2 \
+           --secret-id "$(terraform output -raw credential_secret)" \
+           --query SecretString --output text) &&
+         bucket=$(terraform output -raw bucket) &&
+         { printf '%s' "$secret" | jq -r 'to_entries[] | "\(.key)=\(.value)"' &&
+           printf 'AWS_DEFAULT_REGION=us-west-2\nPLAY_BACKUP_BUCKET=%s\n' "$bucket"; } |
+         ssh "$host" 'umask 077 && mkdir -p ~/.config/play && cd ~/.config/play &&
+           cat > backup.env.new && mv backup.env.new backup.env'
+       unset secret
+
+4. Run the latest `deploy` job again. Until `backup.env` is there a deploy succeeds, says that
+   backups are not running, and leaves both timers off.
+
+#### The drill
+
+With your own AWS identity (never the host's credential), from a checkout, fetch the newest copy,
+restore it into an empty folder, have the server open it, and compare it with the live games:
+
+```sh
+mkdir live
+ssh ubuntu-mini-0 'tar -C "$(podman volume inspect play-data --format "{{.Mountpoint}}")" \
+  --exclude=./cards --exclude="*.tmp" -cf - .' | tar -C live -xf -
+PLAY_BACKUP_BUCKET=<bucket> cargo run -p play-deploy -- drill --newest --into restored --reference live
+```
+
+It fails if a game is missing, differs, or is skipped by the server as damaged. A game played or
+started since the last copy reads as different or missing: run it again when the table is quiet.
+Without `--reference` it only checks that the server opens every game. `--archive <file>` restores
+a copy you already have. The fetched copy is left beside the folder as `restored.tar.gz`.
+
+#### Restoring for real
+
+Run the drill without `--reference` into a new folder (for an older copy, fetch it with
+`aws s3api get-object` and pass `--archive`). Then, with the host set up and deployed and no games
+worth keeping on its volume, stop the server and the backup, copy the folder in, and start them:
+
+```sh
+ssh ubuntu-mini-0 'systemctl --user stop play-backup.timer play'
+tar -C restored -cf - . |
+  ssh ubuntu-mini-0 'tar -C "$(podman volume inspect play-data --format "{{.Mountpoint}}")" -xf -'
+ssh ubuntu-mini-0 'systemctl --user start play play-backup.timer'
+```
 
 Everything is Rust, except the page: plain HTML, CSS and JavaScript modules with no build step.
 
