@@ -26,7 +26,7 @@ pub(crate) fn name_commanders(state: &mut State) {
         })
         .collect();
     if !named.is_empty() {
-        let named = fact(named.into(), Known::All);
+        let named = fact(serde_json::Value::Object(named), Known::All);
         state.facts.insert(COMMANDERS.into(), named);
     }
 }
