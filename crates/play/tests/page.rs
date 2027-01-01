@@ -442,7 +442,8 @@ async fn a_card_shows_all_that_is_going_on_with_it() {
     assert_eq!(eval(&page, pictured).await, json!(false));
     // Its owner's opponent is not told which card it is.
     let theirs = open(&browser, &live.url(&table, 1), [1440, 800]).await;
-    until(&theirs, DRAWN).await;
+    // Seat 1's own board is empty here.
+    until(&theirs, "!!document.querySelector('#opps .tile.down')").await;
     point(&theirs, ".seat[data-seat='0'] .tile.down h6").await;
     until(&theirs, "!document.querySelector('#peek').hidden").await;
     assert_eq!(eval(&theirs, &shown("#peek")).await, json!(""));
