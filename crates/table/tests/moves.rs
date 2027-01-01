@@ -1,4 +1,4 @@
-//! Moving cards, as a caller of the crate sees it. Every table made here is also checked, line by
+//! The table's actions, as a caller of the crate sees it. Every table made here is also checked, line by
 //! line, against what its lines rebuild.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,7 +7,7 @@ use record::{
     Card, Known, Link, Looks, Object, ObjectId, Player, Seat, State, Target, What, ZoneKind,
 };
 use table::board::{self, FACE_DOWN, POSITION};
-use table::{Action, Move, Place, Refusal, Source, Table, To};
+use table::{Action, Dest, Last, Look, Move, Place, Refusal, Send, Show, Shown, Source, Table, To};
 
 use ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library, Stack};
 const ZONES: [ZoneKind; 7] = [Library, Hand, Battlefield, Graveyard, Exile, Command, Stack];
@@ -150,7 +150,7 @@ fn find<'a>(table: &'a Table, name: &str) -> (ObjectId, &'a Object) {
 #[test]
 fn two_to_four_seats() {
     for seats in 0..7 {
-        let made = Table::new(game(seats)).is_some();
+        let made = Table::new(game(seats), 1).is_some();
         assert_eq!(made, (2..=4).contains(&seats), "{seats}");
     }
 }
@@ -164,7 +164,7 @@ fn every_pair_of_zones() {
             let o = start.objects.get_mut(&id).unwrap();
             o.counters.insert("+1/+1".into(), 2);
             (o.damage, o.tapped) = (1, true);
-            let mut table = Table::new(start).unwrap();
+            let mut table = Table::new(start, 1).unwrap();
             // From the top of a library, which is how its cards are named.
             let action = if from == Library {
                 top(0, 1, to(1, into))
@@ -205,7 +205,7 @@ fn several_cards_go_one_after_another() {
         add(&mut start, 0, Library, name, "Land");
     }
     let [x, y] = ["x", "y"].map(|n| add(&mut start, 0, Hand, n, "Land"));
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
 
     // The top two from the top down: d, then c, which ends on top.
     act(&mut table, 1, top(0, 2, to(0, Graveyard)));
@@ -239,7 +239,7 @@ fn several_cards_go_one_after_another() {
 fn a_line_says_who_did_it() {
     let mut start = game(3);
     let id = add(&mut start, 0, Battlefield, "Bear", "Creature");
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
     let lines = table.act(2, cards(&[id], to(0, Graveyard))).unwrap();
     assert_eq!(lines, table.lines()[1..]);
     let What::Event(event) = &lines[0].what else {
@@ -261,7 +261,7 @@ fn a_stolen_card_goes_home() {
     for home in [Library, Hand, Graveyard, Exile, Command] {
         let mut start = game(2);
         let id = add(&mut start, 0, Battlefield, "Bear", "Creature");
-        let mut table = Table::new(start).unwrap();
+        let mut table = Table::new(start, 1).unwrap();
         // Same zone: the same object on another board.
         act(&mut table, 1, cards(&[id], to(1, Battlefield)));
         assert_eq!(table.state().objects[&id].controller, 1);
@@ -277,7 +277,7 @@ fn a_token_that_leaves_is_gone() {
     let id = token(&mut start, 0, "Treasure");
     let sword = add(&mut start, 0, Battlefield, "Sword", "Artifact");
     tie(&mut start, sword, "attached_to", id);
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
     act(&mut table, 0, cards(&[id], to(1, Battlefield)));
     assert!(table.state().objects.contains_key(&id));
     act(&mut table, 0, cards(&[id], to(0, Graveyard)));
@@ -295,7 +295,7 @@ fn what_was_attached_stays_behind_untied() {
     tie(&mut start, sword, "attached_to", bear);
     tie(&mut start, wall, "blocks", bear);
     tie(&mut start, bear, "attacks", wall);
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
 
     // Changing boards is not leaving.
     act(&mut table, 0, cards(&[bear], to(1, Battlefield)));
@@ -320,7 +320,7 @@ fn a_face_down_card_is_known_to_who_put_it_there() {
     };
     o.facts.insert("commander".into(), commander);
     let looks = o.looks.clone();
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
 
     let down = To {
         face_down: true,
@@ -369,7 +369,7 @@ fn a_refusal_changes_nothing_and_tells_nothing() {
     let mine = add(&mut start, 0, Hand, "Mine", "Creature");
     let theirs = add(&mut start, 1, Hand, "Theirs", "Creature");
     let buried = add(&mut start, 0, Library, "Buried", "Creature");
-    let mut table = Table::new(start.clone()).unwrap();
+    let mut table = Table::new(start.clone(), 1).unwrap();
     let lines = table.lines().to_vec();
     let grave = || to(0, Graveyard);
     let refused = [
@@ -425,7 +425,7 @@ fn a_board_is_arranged_once_a_card_is_put_somewhere() {
     let [a, b, c] = ["a", "b", "c"].map(|n| add(&mut start, 0, Battlefield, n, "Creature"));
     let d = add(&mut start, 0, Hand, "d", "Creature");
     let e = add(&mut start, 0, Hand, "e", "Creature");
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
 
     act(&mut table, 0, cards(&[d], to(0, Battlefield)));
     assert!(
@@ -474,7 +474,7 @@ fn a_newcomer_finds_a_free_place_the_same_every_time() {
         }
         let swamp = add(&mut start, 0, Hand, "Swamp", "Land");
         let rock = add(&mut start, 0, Hand, "Rock", "Artifact");
-        let mut table = Table::new(start).unwrap();
+        let mut table = Table::new(start, 1).unwrap();
         act(&mut table, 0, cards(&[first], spot(0, [0.5, 0.2], &[])));
         let before = table.state().clone();
         act(&mut table, 1, top(1, 6, to(0, Battlefield)));
@@ -520,7 +520,7 @@ fn several_cards_put_on_one_spot_fan_out_but_twins_pile() {
         token(&mut start, 0, "Treasure"),
         token(&mut start, 0, "Food"),
     ];
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
     act(&mut table, 0, cards(&ids, spot(0, [0.5, 0.5], &[])));
     assert_eq!(at(&table, ids[0]), Some([0.5, 0.5]));
     assert_eq!(at(&table, ids[1]), Some([0.5, 0.5]));
@@ -598,8 +598,73 @@ fn full_game(seats: Seat) -> State {
     state
 }
 
+fn sees(known: &Known, seat: Seat) -> bool {
+    match known {
+        Known::All => true,
+        Known::Only(who) => who.contains(&seat),
+    }
+}
+
+/// Up to three of these, none twice.
+fn some_of(dice: &mut Dice, ids: &[ObjectId]) -> Vec<ObjectId> {
+    let mut picked = BTreeSet::new();
+    for _ in 0..=dice.under(3) {
+        if !ids.is_empty() {
+            picked.insert(ids[dice.under(ids.len())]);
+        }
+    }
+    picked.into_iter().collect()
+}
+
+/// Any action but an undo.
 fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) {
     let seat = dice.under(seats as usize) as Seat;
+    let seen = |zone: Option<ZoneKind>| {
+        let all = state.objects.iter();
+        all.filter(|(_, o)| sees(&o.seen, seat) && zone.is_none_or(|zone| o.zone == zone))
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+    };
+    let to = (!dice.chance(3)).then(|| dice.under(seats as usize) as Seat);
+    let show = |what| Action::Show(Show { what, to });
+    let look = |dice: &mut Dice| {
+        let count = (!dice.chance(4)).then(|| dice.under(5) as u32);
+        Action::Look(Look { count })
+    };
+    let action = match dice.under(18) {
+        0 => look(dice),
+        1..=3 => {
+            let library = seen(Some(Library));
+            let dests = [
+                Dest::Top,
+                Dest::Bottom,
+                Dest::Hand,
+                Dest::Graveyard,
+                Dest::Exile,
+                Dest::Battlefield,
+            ];
+            let cards: Vec<_> = some_of(dice, &library)
+                .into_iter()
+                .map(|id| (id, dests[dice.under(dests.len())]))
+                .collect();
+            if cards.is_empty() {
+                look(dice)
+            } else {
+                Action::Send(Send { cards })
+            }
+        }
+        4 => Action::Reveal,
+        5 => Action::Stop([Last::Battlefield, Last::Hand, Last::Rest][dice.under(3)]),
+        6 => show(Shown::Hand),
+        7 => show(Shown::Library),
+        8 => show(Shown::Cards(some_of(dice, &seen(None)))),
+        9 if dice.chance(4) => Action::Shuffle(dice.under(seats as usize) as Seat),
+        _ => random_move(dice, state, seats, seat),
+    };
+    (seat, action)
+}
+
+fn random_move(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Action {
     let zone = ZONES[dice.under(ZONES.len())];
     let place = match dice.under(4) {
         0 => Place::Bottom,
@@ -629,25 +694,16 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
         let count = dice.under(4) as u32;
         Source::Top { seat, count }
     } else {
-        let sees = |o: &Object| match &o.seen {
-            Known::All => true,
-            Known::Only(who) => who.contains(&seat),
-        };
         let all = dice.chance(20);
         let ids: Vec<_> = state
             .objects
             .iter()
-            .filter(|(_, o)| all || sees(o))
+            .filter(|(_, o)| all || sees(&o.seen, seat))
+            .map(|(id, _)| *id)
             .collect();
-        let mut picked = BTreeSet::new();
-        for _ in 0..=dice.under(3) {
-            if !ids.is_empty() {
-                picked.insert(*ids[dice.under(ids.len())].0);
-            }
-        }
-        Source::Cards(picked.into_iter().collect())
+        Source::Cards(some_of(dice, &ids))
     };
-    (seat, Action::Move(Move { from, to }))
+    Action::Move(Move { from, to })
 }
 
 #[test]
@@ -656,7 +712,7 @@ fn the_lines_rebuild_the_state_after_thousands_of_random_moves() {
         let mut dice = Dice(seats as u64);
         let start = full_game(seats);
         let cards = start.objects.values().filter(|o| o.kind == "card").count();
-        let mut table = Table::new(start.clone()).unwrap();
+        let mut table = Table::new(start.clone(), 1).unwrap();
         let mut built = start;
         let mut done = 0;
         while done < 3000 {
@@ -792,12 +848,56 @@ fn undo(table: &mut Table, seat: Seat, line: u64, only: Option<Vec<ObjectId>>) {
     record::leaks(table.state()).unwrap();
 }
 
-/// A random action that changes something, done. Says the line it made and who can put it back.
+/// A few random actions, so that cards have been looked at, shown and turned over.
+fn random_setup(dice: &mut Dice, table: &mut Table, seats: Seat) {
+    for _ in 0..dice.under(6) {
+        let (seat, action) = random_action(dice, table.state(), seats);
+        drop(table.act(seat, action));
+    }
+}
+
+/// The seats a line left unable to tell some card, which an undo does not give it back to.
+fn forgot(table: &Table, line: u64, cards: &mut BTreeMap<ObjectId, Object>) {
+    let What::Event(event) = &table.lines()[line as usize].what else {
+        panic!("line {line}");
+    };
+    let Some(lost) = event.facts.get("lost") else {
+        return;
+    };
+    let lost: Vec<(Seat, Vec<ObjectId>)> = serde_json::from_value(lost.value.clone()).unwrap();
+    let ids = cards_of(table);
+    for (seat, lost) in lost {
+        for id in lost {
+            let Some(o) = cards.get_mut(&ids[&id]) else {
+                continue;
+            };
+            if matches!(o.zone, Hand | Library) {
+                let mut seats: BTreeSet<Seat> = match &o.seen {
+                    Known::All => table.state().players.keys().copied().collect(),
+                    Known::Only(seats) => seats.clone(),
+                };
+                seats.remove(&seat);
+                o.seen = Known::Only(seats);
+            }
+        }
+    }
+}
+
+/// A random action that moves cards, done. Says the line it made and who can put it back.
 fn random_line(dice: &mut Dice, table: &mut Table, seats: Seat) -> (u64, Seat) {
     loop {
         let (seat, action) = random_action(dice, table.state(), seats);
         let by = undoer(seat, &action);
-        if table.act(seat, action).is_ok_and(|lines| !lines.is_empty()) {
+        let mut tried = table.clone();
+        let Ok(lines) = tried.act(seat, action) else {
+            continue;
+        };
+        let moves = lines.iter().any(|line| match &line.what {
+            What::Event(event) => event.facts.contains_key("moved"),
+            _ => false,
+        });
+        if moves {
+            *table = tried;
             return (table.lines().len() as u64 - 1, by);
         }
     }
@@ -844,12 +944,14 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
     for game_number in 0..60 {
         let seats = 2 + (game_number % 3) as Seat;
         let mut dice = Dice(1000 + game_number);
-        let mut table = Table::new(full_game(seats)).unwrap();
+        let mut table = Table::new(full_game(seats), 1).unwrap();
         for step in 0..12 {
             let what = format!("game {game_number} step {step}");
-            let before = by_card(&table);
+            random_setup(&mut dice, &mut table, seats);
+            let mut before = by_card(&table);
             let (line, seat) = random_line(&mut dice, &mut table, seats);
             let after = by_card(&table);
+            forgot(&table, line, &mut before);
 
             // At once: as it was. Put that back, and it is as the line left it.
             let mut at_once = table.clone();
@@ -984,7 +1086,7 @@ fn the_slip_to_the_bottom_of_a_library_is_put_back_after_a_draw() {
         add(&mut start, 0, Library, name, "Land");
     }
     let slip = add(&mut start, 0, Hand, "slip", "Land");
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
     let bottom = To {
         place: Place::Bottom,
         ..to(0, Library)
@@ -1003,7 +1105,7 @@ fn a_card_returns_between_its_neighbours_and_nobody_forgets_it() {
     for name in ["a", "b", "c", "d"] {
         add(&mut start, 0, Library, name, "Land");
     }
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
     act(&mut table, 0, top(0, 2, to(0, Hand)));
     let c = find(&table, "c").0;
     act(&mut table, 0, cards(&[c], to(0, Graveyard)));
@@ -1030,7 +1132,7 @@ fn one_card_of_two_and_attachments_tie_again_in_either_order() {
         let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");
         let sword = add(&mut start, 0, Battlefield, "Sword", "Artifact");
         tie(&mut start, sword, "attached_to", bear);
-        let mut table = Table::new(start).unwrap();
+        let mut table = Table::new(start, 1).unwrap();
         act(&mut table, 0, cards(&[bear, sword], to(0, Graveyard)));
 
         let (id, _) = find(&table, first);
@@ -1059,7 +1161,7 @@ fn a_card_returns_though_its_attachment_has_gone_and_a_token_comes_back() {
     let sword = add(&mut start, 0, Battlefield, "Sword", "Artifact");
     let treasure = token(&mut start, 0, "Treasure");
     tie(&mut start, sword, "attached_to", bear);
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
     act(&mut table, 0, cards(&[bear], to(0, Exile)));
     act(&mut table, 0, cards(&[sword], to(0, Hand)));
     undo(&mut table, 0, 1, None);
@@ -1076,7 +1178,7 @@ fn a_card_returns_though_its_attachment_has_gone_and_a_token_comes_back() {
 fn only_the_same_thing_changing_again_is_in_the_way() {
     let mut start = game(2);
     let id = add(&mut start, 0, Hand, "Bear", "Creature");
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
     let tapped = || To {
         tapped: true,
         ..to(0, Battlefield)
@@ -1110,7 +1212,7 @@ fn only_the_same_thing_changing_again_is_in_the_way() {
 fn a_change_made_again_is_in_the_way() {
     let mut start = game(2);
     let id = add(&mut start, 0, Battlefield, "Bear", "Creature");
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
     act(
         &mut table,
         0,
@@ -1130,7 +1232,7 @@ fn a_refusal_hints_at_no_card_the_seat_does_not_know() {
     add(&mut start, 0, Library, "Secret", "Creature");
     let mine = add(&mut start, 1, Hand, "Mine", "Creature");
     let open = add(&mut start, 0, Battlefield, "Open", "Creature");
-    let mut table = Table::new(start).unwrap();
+    let mut table = Table::new(start, 1).unwrap();
     act(&mut table, 0, top(0, 1, to(0, Hand))); // 1, the draw
     let drawn = find(&table, "Secret").0;
     let ask = |table: &Table, only| table.can_undo(1, 1, only);
@@ -1157,4 +1259,425 @@ fn a_refusal_hints_at_no_card_the_seat_does_not_know() {
     for seat in 0..2 {
         assert!(!record::known(&event.facts, seat).contains_key("moved"));
     }
+}
+
+fn event(table: &Table, line: u64) -> &record::Event {
+    let What::Event(event) = &table.lines()[line as usize].what else {
+        panic!("line {line}");
+    };
+    event
+}
+
+/// A game to search: no id, card name or player name in it can be mistaken for another.
+fn searched_game(seats: Seat) -> State {
+    let mut state = full_game(seats);
+    for (seat, name) in [(0, "Ann"), (1, "Bo"), (2, "Cy"), (3, "Dee")] {
+        if let Some(player) = state.players.get_mut(&seat) {
+            player.name = name.into();
+        }
+    }
+    let far = |id: ObjectId| id + 100_000;
+    state.objects = std::mem::take(&mut state.objects)
+        .into_iter()
+        .map(|(id, mut o)| {
+            for link in &mut o.links {
+                if let Target::Object(to) = &mut link.to {
+                    *to = far(*to);
+                }
+            }
+            if o.kind == "card" {
+                o.looks.name = format!("<{id}>");
+                let name = o.looks.name.clone();
+                o.card = Some(Card {
+                    id: name.clone(),
+                    name,
+                });
+            }
+            (far(id), o)
+        })
+        .collect();
+    state
+}
+
+/// Searches what `seat` was told about a line for cards it does not know, by name, and for any
+/// number that is not a count of cards, as an id or a place in a library would be.
+fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String> {
+    let before = State::at(table.lines(), line).unwrap();
+    let after = State::at(table.lines(), line + 1).unwrap();
+    let known: BTreeSet<&str> = [&before, &after]
+        .into_iter()
+        .flat_map(|state| state.objects.values())
+        .filter(|o| sees(&o.seen, seat) && sees(&o.card_known, seat))
+        .map(Object::name)
+        .collect();
+    let mut rest = told.to_string();
+    let all = before.objects.values().chain(after.objects.values());
+    for name in all.map(Object::name).filter(|name| name.starts_with('<')) {
+        if rest.contains(name) && !known.contains(name) {
+            return Err(format!("line {line}: seat {seat} is told {name}: {told}"));
+        }
+        rest = rest.replace(name, "");
+    }
+    let words: Vec<_> = rest.split_whitespace().collect();
+    for (i, word) in words.iter().enumerate() {
+        let next = words.get(i + 1).copied().unwrap_or_default();
+        let count = word
+            .parse::<usize>()
+            .is_ok_and(|n| n <= after.objects.len());
+        if word.contains(|c: char| c.is_ascii_digit()) && !(count && next.starts_with("cards")) {
+            return Err(format!("line {line}: seat {seat} is told {word}: {told}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
+    let mut happened = BTreeSet::new();
+    for game_number in 0..9 {
+        let seats = 2 + (game_number % 3) as Seat;
+        let mut dice = Dice(7000 + game_number);
+        let mut table = Table::new(searched_game(seats), game_number).unwrap();
+        while table.lines().len() < 400 {
+            let last = table.lines().len() as u64 - 1;
+            let (seat, action) = if last > 0 && dice.chance(8) {
+                let line = 1 + dice.under(last as usize) as u64;
+                let line = if dice.chance(2) { last } else { line };
+                let only = None;
+                let by = event(&table, line).by().unwrap();
+                (by, Action::Undo(table::Undo { line, only }))
+            } else {
+                random_action(&mut dice, table.state(), seats)
+            };
+            // A send of cards from another's library.
+            let searches = match &action {
+                Action::Send(send) => send.cards.iter().any(|(id, _)| {
+                    table
+                        .state()
+                        .objects
+                        .get(id)
+                        .is_some_and(|o| o.owner != seat)
+                }),
+                _ => false,
+            };
+            let lines = match table.act(seat, action) {
+                Ok(lines) => lines,
+                Err(why) => {
+                    let why = why.to_string();
+                    assert!(!why.contains(['<', '0', '1']), "{why}");
+                    continue;
+                }
+            };
+            for line in lines {
+                let what = event(&table, line.seq);
+                happened.insert(what.name.clone());
+                if what.name == "show" {
+                    let to = if what.to.is_empty() { "all" } else { "one" };
+                    happened.insert(format!("show to {to}"));
+                }
+                if searches {
+                    happened.insert("search".into());
+                }
+                record::leaks(table.state()).unwrap();
+                rebuilds(&table);
+                for s in 0..seats {
+                    let told = table.text_for(s, line.seq).unwrap();
+                    search(&table, s, line.seq, &told).unwrap();
+                    let other = 1 + dice.under(line.seq as usize) as u64;
+                    if let Err(why) = table.can_undo(s, other, None) {
+                        search(&table, s, other, &why.to_string()).unwrap();
+                    }
+                }
+            }
+        }
+    }
+    let every = [
+        "move", "send", "look", "reveal", "stop", "show", "shuffle", "undo",
+    ];
+    for name in every
+        .iter()
+        .chain(&["show to one", "show to all", "search"])
+    {
+        assert!(happened.contains(*name), "no {name}: {happened:?}");
+    }
+}
+
+#[test]
+fn the_search_finds_a_card_leaked_on_purpose() {
+    let mut table = Table::new(searched_game(2), 1).unwrap();
+    act(&mut table, 0, top(0, 1, to(0, Hand)));
+    let theirs = table.text_for(0, 1).unwrap();
+    assert!(theirs.contains('<'), "{theirs}");
+    search(&table, 0, 1, &theirs).unwrap();
+    assert!(search(&table, 1, 1, &theirs).is_err());
+    let id = table.state().objects.keys().next_back().unwrap();
+    assert!(search(&table, 1, 1, &format!("card {id}")).is_err());
+}
+
+/// Seat 0 with a library, from the bottom up, and a hand of two.
+fn hidden_game() -> (Table, Vec<ObjectId>, [ObjectId; 2]) {
+    let mut start = game(3);
+    let library = ["e", "d", "c", "b", "a"].map(|n| add(&mut start, 0, Library, n, "Land"));
+    let hand = ["x", "y"].map(|n| add(&mut start, 0, Hand, n, "Land"));
+    (Table::new(start, 5).unwrap(), library.to_vec(), hand)
+}
+
+fn show(what: Shown, to: Option<Seat>) -> Action {
+    Action::Show(Show { what, to })
+}
+
+fn look(count: u32) -> Action {
+    Action::Look(Look { count: Some(count) })
+}
+
+fn send(cards: &[(ObjectId, Dest)]) -> Action {
+    let cards = cards.to_vec();
+    Action::Send(Send { cards })
+}
+
+/// All that a seat can learn from the table.
+fn learnt(table: &Table, seat: Seat) -> (record::View, Vec<String>) {
+    let mut told = Vec::new();
+    let seen = table.state().seen_by(seat);
+    for line in 1..table.lines().len() as u64 {
+        told.extend(table.text_for(seat, line));
+        told.push(format!("{:?}", table.can_undo(seat, line, None)));
+        for id in seen.objects.keys() {
+            let can = table.can_undo(seat, line, Some(vec![*id]));
+            told.push(format!("{id}: {can:?}"));
+        }
+    }
+    for id in seen.objects.keys() {
+        told.push(format!("{id}: {:?}", table.last_on(seat, *id)));
+    }
+    (seen, told)
+}
+
+#[test]
+fn a_seat_shown_a_hand_cannot_tell_which_card_left_it() {
+    for (zone, place) in [
+        (Library, Place::Top),
+        (Library, Place::Bottom),
+        (Hand, Place::Bottom),
+    ] {
+        let told: Vec<_> = [0, 1]
+            .map(|which| {
+                let (mut table, _, hand) = hidden_game();
+                act(&mut table, 0, show(Shown::Hand, Some(1)));
+                let into = To {
+                    place: place.clone(),
+                    ..to(0, zone)
+                };
+                act(&mut table, 0, cards(&[hand[which]], into));
+                assert!(table.state().seen_by(1).objects.is_empty());
+                record::leaks(table.state()).unwrap();
+                learnt(&table, 1)
+            })
+            .into();
+        assert_eq!(told[0], told[1], "{zone:?} {place:?}");
+    }
+}
+
+#[test]
+fn a_seat_shown_a_library_cannot_tell_how_its_owner_rearranged_it() {
+    for dest in [Dest::Top, Dest::Bottom, Dest::Hand] {
+        let told: Vec<_> = [0, 1, 2]
+            .map(|which| {
+                let (mut table, library, _) = hidden_game();
+                act(&mut table, 0, show(Shown::Library, Some(1)));
+                act(&mut table, 0, look(3));
+                let top = library[library.len() - 1 - which];
+                act(&mut table, 0, send(&[(top, dest)]));
+                // The two cards it was not looking at are still known.
+                assert_eq!(table.state().seen_by(1).objects.len(), 2);
+                learnt(&table, 1)
+            })
+            .into();
+        assert_eq!(told[0], told[1], "{dest:?}");
+        assert_eq!(told[0], told[2], "{dest:?}");
+    }
+}
+
+#[test]
+fn a_card_seen_to_be_picked_and_kept_apart_is_followed() {
+    let (mut table, library, _) = hidden_game();
+    act(&mut table, 0, show(Shown::Library, Some(1)));
+    // Seat 1 takes `b` to the graveyard, where all can see which it was.
+    act(&mut table, 1, send(&[(library[3], Dest::Graveyard)]));
+    assert_eq!(table.state().seen_by(1).objects.len(), 5);
+    assert_eq!(
+        table.text_for(2, 2).unwrap(),
+        "p1 moved b to p0's graveyard"
+    );
+}
+
+#[test]
+fn looking_shows_the_looker_and_sending_keeps_the_order_named() {
+    let (mut table, l, _) = hidden_game();
+    assert_eq!(table.act(0, look(6)), Err(Refusal::NotThatMany));
+    act(&mut table, 0, look(4));
+    assert_eq!(
+        table.text_for(0, 1).unwrap(),
+        "You looked at the top 4 cards of your library: a, b, c and d"
+    );
+    assert_eq!(
+        table.text_for(1, 1).unwrap(),
+        "p0 looked at the top 4 cards of their library"
+    );
+    assert_eq!(table.state().seen_by(0).objects.len(), 4 + 2);
+    assert!(table.state().seen_by(1).objects.is_empty());
+    assert_eq!(table.can_undo(0, 1, None), Err(Refusal::NothingMoved));
+
+    let [d, c, b, a] = [l[1], l[2], l[3], l[4]];
+    let sent = [
+        (c, Dest::Top),
+        (a, Dest::Top),
+        (d, Dest::Bottom),
+        (b, Dest::Bottom),
+    ];
+    act(&mut table, 0, send(&sent));
+    assert_eq!(pile(&table, Library, 0), ["b", "d", "e", "a", "c"]);
+    assert_eq!(
+        table.text_for(1, 2).unwrap(),
+        "p0 moved 2 cards to the top of their library, and 2 cards to the bottom of their library"
+    );
+    undo(&mut table, 0, 2, None);
+    assert_eq!(pile(&table, Library, 0), ["e", "d", "c", "b", "a"]);
+    assert_eq!(table.state().seen_by(0).objects.len(), 4 + 2);
+
+    let refused = [
+        (0, send(&[(999, Dest::Hand)]), Refusal::NoSuchCard),
+        (1, send(&[(a, Dest::Hand)]), Refusal::NoSuchCard),
+        (
+            0,
+            send(&[(a, Dest::Hand), (a, Dest::Top)]),
+            Refusal::NamedTwice,
+        ),
+    ];
+    for (seat, action, why) in refused {
+        assert_eq!(table.act(seat, action), Err(why));
+    }
+}
+
+#[test]
+fn reveal_until_stopped_and_put_it_back() {
+    for last in [Last::Battlefield, Last::Hand, Last::Rest] {
+        let (mut table, _, _) = hidden_game();
+        assert_eq!(
+            table.act(0, Action::Stop(last)),
+            Err(Refusal::NothingRevealed)
+        );
+        for _ in 0..3 {
+            act(&mut table, 0, Action::Reveal);
+        }
+        assert_eq!(table.text_for(2, 3).unwrap(), "p0 revealed c");
+        assert_eq!(table.state().seen_by(2).objects.len(), 3);
+        assert_eq!(table.can_undo(0, 3, None), Err(Refusal::NothingMoved));
+        let before = table.state().clone();
+        act(&mut table, 0, Action::Stop(last));
+        let mut bottom = pile(&table, Library, 0);
+        let kept = usize::from(last != Last::Rest);
+        bottom.truncate(3 - kept);
+        bottom.sort();
+        assert_eq!(bottom, ["a", "b", "c"][..3 - kept], "{last:?}");
+        // Only a card kept where all see it is still seen.
+        let seen = usize::from(last == Last::Battlefield);
+        assert_eq!(table.state().seen_by(2).objects.len(), seen, "{last:?}");
+
+        undo(&mut table, 0, 4, None);
+        assert_eq!(pile(&table, Library, 0), ["e", "d", "c", "b", "a"]);
+        assert_eq!(table.state().seen_by(2).objects.len(), 3);
+        // Turned over still, so the next is the one under them.
+        act(&mut table, 0, Action::Reveal);
+        let text = table.text_for(1, table.lines().len() as u64 - 1);
+        assert_eq!(text.unwrap(), "p0 revealed d");
+        assert_eq!(before.objects.len(), table.state().objects.len());
+    }
+}
+
+#[test]
+fn only_your_own_is_shown_and_only_to_those_named() {
+    let (mut table, library, hand) = hidden_game();
+    let refused = [
+        (
+            1,
+            show(Shown::Cards(vec![hand[0]]), None),
+            Refusal::NoSuchCard,
+        ),
+        (
+            0,
+            show(Shown::Cards(vec![library[0]]), None),
+            Refusal::NoSuchCard,
+        ),
+        (0, show(Shown::Hand, Some(3)), Refusal::NoSuchSeat),
+    ];
+    for (seat, action, why) in refused {
+        assert_eq!(table.act(seat, action), Err(why));
+    }
+    act(&mut table, 0, show(Shown::Library, Some(1)));
+    assert_eq!(table.state().seen_by(1).objects.len(), 5);
+    assert_eq!(table.state().seen_by(0).objects.len(), 2, "not its owner");
+    assert!(table.state().seen_by(2).objects.is_empty());
+    assert_eq!(
+        table.text_for(2, 1).unwrap(),
+        "p0 showed their library to p1"
+    );
+    // What another showed you is not yours to show on.
+    assert_eq!(
+        table.act(1, show(Shown::Cards(vec![library[0]]), None)),
+        Err(Refusal::NotYourCard)
+    );
+
+    act(&mut table, 0, show(Shown::Cards(vec![hand[0]]), None));
+    assert_eq!(
+        table.text_for(2, 2).unwrap(),
+        "p0 showed a card to everyone: x"
+    );
+    assert_eq!(table.state().seen_by(2).objects.len(), 1);
+    assert_eq!(table.can_undo(0, 2, None), Err(Refusal::NothingMoved));
+
+    // Seat 0 puts a card face down on seat 1's board, and may show which it is.
+    let down = To {
+        face_down: true,
+        ..to(1, Battlefield)
+    };
+    act(&mut table, 0, cards(&[hand[1]], down));
+    let (&id, _) = table
+        .state()
+        .objects
+        .iter()
+        .find(|(_, o)| o.zone == Battlefield)
+        .unwrap();
+    assert_eq!(
+        table.act(1, show(Shown::Cards(vec![id]), None)),
+        Err(Refusal::NotYourCard)
+    );
+    act(&mut table, 0, show(Shown::Cards(vec![id]), Some(2)));
+    let view = table.state().seen_by(2);
+    assert_eq!(view.objects[&id].card.as_ref().unwrap().name, "y");
+    assert!(view.objects[&id].facts.contains_key("printed"));
+    assert!(table.state().seen_by(1).objects[&id].card.is_none());
+    record::leaks(table.state()).unwrap();
+}
+
+#[test]
+fn a_shuffle_is_forgotten_by_all_and_repeats_with_its_seed() {
+    let shuffled = |seed| {
+        let mut start = game(3);
+        for n in 0..20 {
+            add(&mut start, 0, Library, &format!("card {n}"), "Land");
+        }
+        let mut table = Table::new(start, seed).unwrap();
+        act(&mut table, 0, show(Shown::Library, None));
+        // Any seat may.
+        act(&mut table, 2, Action::Shuffle(0));
+        for seat in 0..3 {
+            assert!(table.state().seen_by(seat).objects.is_empty());
+        }
+        assert_eq!(table.text_for(0, 2).unwrap(), "p2 shuffled your library");
+        assert_eq!(table.can_undo(2, 2, None), Err(Refusal::ShuffleStays));
+        pile(&table, Library, 0)
+    };
+    assert_eq!(shuffled(9), shuffled(9));
+    assert_ne!(shuffled(9), shuffled(10));
 }

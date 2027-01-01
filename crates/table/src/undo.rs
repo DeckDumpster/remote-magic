@@ -10,8 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use record::{Known, Line, Link, Object, ObjectId, Seat, Seq, Set, State, Target, What, ZoneKind};
 
+use crate::forget::{Lost, without};
 use crate::moves::{PRINTED, renumber, stack_of};
-use crate::{Refusal, board, sees, visible};
+use crate::reveal::REVEALED;
+use crate::{LOST, Refusal, board, read, sees, union, visible};
 
 /// Which line to put back, and which of its cards: all of them, or those named by the ids they have
 /// now.
@@ -37,6 +39,8 @@ struct Changed {
     tapped: bool,
     face: bool,
     position: bool,
+    /// Who sees it in a library, or whether it is turned over there.
+    sight: bool,
 }
 
 /// A card and what else was in its pile.
@@ -80,6 +84,9 @@ impl Changed {
             tapped: b.tapped != a.tapped,
             face: board::face_down(b) != board::face_down(a),
             position: board::position(b) != board::position(a),
+            sight: b.zone == ZoneKind::Library
+                && a.zone == ZoneKind::Library
+                && (b.seen != a.seen || b.facts.get(REVEALED) != a.facts.get(REVEALED)),
         }
     }
 
@@ -89,7 +96,7 @@ impl Changed {
     }
 
     fn any(self) -> bool {
-        self.location() || self.order || self.tapped || self.face || self.position
+        self.location() || self.order || self.tapped || self.face || self.position || self.sight
     }
 }
 
@@ -125,6 +132,8 @@ struct Done {
     moved: BTreeMap<Card, Changed>,
     /// Those of `moved` that have since been put back.
     undone: BTreeSet<Card>,
+    /// The cards each seat could no longer tell apart after it.
+    lost: BTreeMap<Seat, BTreeSet<Card>>,
 }
 
 /// What the lines say happened to each card.
@@ -178,6 +187,11 @@ impl History {
                         let changed = Changed::between(before.as_ref(), after.as_ref());
                         done.moved.insert(history.card(id), changed);
                     }
+                    let lost: Lost = read(event, LOST).unwrap_or_default();
+                    for (seat, ids) in lost {
+                        let cards = ids.into_iter().map(|id| history.card(id)).collect();
+                        done.lost.insert(seat, cards);
+                    }
                     done.undoes = event.facts.get(UNDOES).and_then(|f| f.value.as_u64());
                     done.shuffle = event.name == "shuffle";
                     done.shuffled = event.player().filter(|_| done.shuffle);
@@ -218,6 +232,12 @@ impl History {
         all.map(|(id, o)| (self.card(*id), (*id, o))).collect()
     }
 
+    /// Whether a line from `from` on left this seat unable to say which card this is.
+    fn lost(&self, from: Seq, seat: Seat, card: Card) -> bool {
+        let mut later = self.done.iter().skip(from as usize);
+        later.any(|d| d.lost.get(&seat).is_some_and(|c| c.contains(&card)))
+    }
+
     /// What lines after `line` have done to a card and not taken back. A line and its undo, both
     /// after `line`, cancel out; the undo of an earlier line is a change like any other.
     fn since(&self, line: Seq, card: Card) -> Changed {
@@ -244,11 +264,13 @@ fn was_of(o: &Object) -> Option<ObjectId> {
     })
 }
 
-pub(crate) fn last_on(lines: &[Line], id: ObjectId) -> Option<Seq> {
+pub(crate) fn last_on(lines: &[Line], seat: Seat, id: ObjectId) -> Option<Seq> {
     let history = History::new(lines);
     let card = history.card(id);
     let found = history.done.iter().rposition(|d| {
-        d.undoes.is_none() && d.moved.contains_key(&card) && !d.undone.contains(&card)
+        let followed = !d.lost.get(&seat).is_some_and(|c| c.contains(&card));
+        let moved = d.moved.get(&card).is_some_and(|c| c.any());
+        d.undoes.is_none() && moved && !d.undone.contains(&card) && followed
     });
     found.map(|seq| seq as Seq)
 }
@@ -284,14 +306,24 @@ impl Undo {
         if done.shuffle {
             return Err(Refusal::ShuffleStays);
         }
+        if !event.facts.contains_key(MOVED) {
+            return Err(Refusal::NothingMoved);
+        }
         let before = State::at(lines, self.line).ok_or(Refusal::NoSuchLine)?;
         let mut after = before.clone();
         event.sets.iter().for_each(|s| after.apply(s));
         let (was, is) = (history.by_card(&before), history.by_card(&after));
+        // A seat that has lost track of a card can't go by having seen it, or the answer would
+        // tell it which card was picked.
         let may = |card: &Card| {
-            let mut had = [was.get(card), is.get(card)].into_iter().flatten();
+            let had = [
+                (was.get(card), history.lost(self.line, seat, *card)),
+                (is.get(card), history.lost(self.line + 1, seat, *card)),
+            ];
             done.moved.contains_key(card)
-                && had.any(|(_, o)| o.owner == seat || sees(&o.seen, seat))
+                && had.into_iter().any(|(had, lost)| {
+                    had.is_some_and(|(_, o)| o.owner == seat || !lost && sees(&o.seen, seat))
+                })
         };
         let mut cards: BTreeSet<Card> = match &self.only {
             Some(ids) => {
@@ -391,7 +423,8 @@ impl Plan<'_> {
                     let new = *next;
                     *next += 1;
                     ids.insert(*card, new);
-                    back.push((*old, new, returned(b, id, self.knew(lines, *card, b))));
+                    let b = self.followed(*card, b);
+                    back.push((*old, new, returned(&b, id, self.knew(lines, *card, &b))));
                 }
                 continue;
             }
@@ -411,8 +444,18 @@ impl Plan<'_> {
             if changed.tapped {
                 o.tapped = b.tapped;
             }
+            if changed.sight {
+                let b = self.followed(*card, b);
+                o.seen = union(&o.seen, &b.seen);
+                o.card_known = union(&o.card_known, &self.knew(lines, *card, &b));
+                match b.facts.get(REVEALED) {
+                    Some(fact) => o.facts.insert(REVEALED.into(), fact.clone()),
+                    None => o.facts.remove(REVEALED),
+                };
+            }
             if changed.face {
-                let mut turned = returned(b, id, self.knew(lines, *card, b));
+                let b = self.followed(*card, b);
+                let mut turned = returned(&b, id, self.knew(lines, *card, &b));
                 o.looks = std::mem::take(&mut turned.looks);
                 o.card_known = turned.card_known;
                 for name in [board::FACE_DOWN, PRINTED, "commander"] {
@@ -553,6 +596,20 @@ impl Plan<'_> {
         tied
     }
 
+    /// A card as it was before the line, unseen by the seats the line left unable to tell it:
+    /// giving it back to them would say which card was picked.
+    fn followed(&self, card: Card, before: &Object) -> Object {
+        let mut o = before.clone();
+        let done = &self.history.done[self.line as usize];
+        for (seat, cards) in &done.lost {
+            if cards.contains(&card) {
+                o.seen = without(&o.seen, *seat, &self.before);
+                o.card_known = without(&o.card_known, *seat, &self.before);
+            }
+        }
+        o
+    }
+
     /// Who knew a card before the line or has seen it since. Undoing makes nobody forget.
     fn knew(&self, lines: &[Line], card: Card, before: &Object) -> Known {
         let later = lines[self.line as usize + 1..].iter();
@@ -567,10 +624,7 @@ impl Plan<'_> {
         });
         let mut all = before.card_known.clone();
         for known in since {
-            match (&mut all, known) {
-                (Known::Only(some), Known::Only(more)) => some.extend(more),
-                _ => all = Known::All,
-            }
+            all = union(&all, known);
         }
         all
     }
@@ -663,7 +717,7 @@ mod tests {
             facts: BTreeMap::new(),
         };
         start.objects.insert(1, card);
-        (Table::new(start).unwrap(), 1)
+        (Table::new(start, 1).unwrap(), 1)
     }
 
     fn shuffle(table: &mut Table, seat: Seat) -> Seq {

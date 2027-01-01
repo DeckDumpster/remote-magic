@@ -6,4 +6,5 @@ publish.workspace = true
 
 [dependencies]
 record = { path = "../record" }
+serde = "1"
 serde_json = "1"
