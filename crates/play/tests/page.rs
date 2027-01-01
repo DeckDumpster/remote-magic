@@ -76,6 +76,8 @@ impl Live {
         let config = BrowserConfig::builder()
             .chrome_executable(chromium)
             .no_sandbox()
+            // Every test starts one at once, and a busy machine is slow to start them all.
+            .launch_timeout(Duration::from_secs(120))
             .user_data_dir(self.dir.path().join(folder))
             .args([
                 "--disable-gpu",
@@ -1353,9 +1355,7 @@ async fn cards_are_picked_with_a_box_drawn_and_dragged_between_zones() {
     }
     let table = live.table(state);
     // The other player is at the table, so their turn is not this one's to pass.
-    let other = serve().await;
-    let other = other.browser().await;
-    let _theirs = seated(&other, &live.url(&table, 1)).await;
+    let _theirs = seated(&browser, &live.url(&table, 1)).await;
     let page = slow(&browser, &live.url(&table, 0)).await;
     let held = async || count(&page, "#hand .hc").await;
     let grave = async || {
@@ -3341,7 +3341,7 @@ fn says(css: &str, words: &str) -> String {
     format!("!!document.querySelector(`{css}`)?.textContent.includes(`{words}`)")
 }
 
-/// A page of a browser of its own, which only its closing takes away.
+/// A tab holding a seat until it is closed.
 async fn seated(browser: &Browser, url: &str) -> Page {
     let page = open(browser, url, SIZE).await;
     until(&page, DRAWN).await;
@@ -3421,8 +3421,6 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
     use DispatchMouseEventType::{MouseMoved, MousePressed, MouseReleased};
     let live = serve().await;
     let browser = live.browser().await;
-    let other = serve().await;
-    let other = other.browser().await;
     let table = live.table(dealt(2, false));
     let proxy = Proxy::before(live.addr).await;
     let mine = browser.new_page("about:blank").await.unwrap();
@@ -3434,8 +3432,9 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
         .unwrap();
     mine.goto(proxy.url(&table, 0)).await.unwrap();
     until(&mine, DRAWN).await;
-    let theirs = seated(&other, &live.url(&table, 1)).await;
+    let theirs = seated(&browser, &live.url(&table, 1)).await;
     until(&theirs, &gone(".away")).await;
+    mine.bring_to_front().await.unwrap();
 
     let (ring, grave) = (card("Sol Ring"), "#me [data-pile=\"graveyard:0\"]");
     let buried = format!("+document.querySelector(`{grave} b`).textContent");
@@ -3518,13 +3517,12 @@ async fn a_connection_lost_mid_drag_is_said_retried_and_caught_up() {
 async fn an_absent_players_turn_can_be_passed_and_not_before() {
     let live = serve().await;
     let browser = live.browser().await;
-    let other = serve().await;
-    let other = other.browser().await;
     let mut state = creatures(2);
     state.moment.active = Some(1);
     let table = live.table(state);
-    let theirs = seated(&other, &live.url(&table, 1)).await;
+    let theirs = seated(&browser, &live.url(&table, 1)).await;
     let mine = seated(&browser, &live.url(&table, 0)).await;
+    mine.bring_to_front().await.unwrap();
 
     until(&mine, &gone(".away")).await;
     until(&mine, &says("#turn", "Cloud's turn")).await;
@@ -3538,7 +3536,7 @@ async fn an_absent_players_turn_can_be_passed_and_not_before() {
     tap_on(&mine, "#turn").await;
     until(&mine, &says("#turn", "Next turnturn 8")).await;
 
-    let theirs = seated(&other, &live.url(&table, 1)).await;
+    let theirs = seated(&browser, &live.url(&table, 1)).await;
     until(&theirs, &says("#turn", "Ann's turnturn 8")).await;
     until(&mine, &gone(".away")).await;
 }
@@ -3561,14 +3559,10 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
         state.objects.get_mut(&attacker).unwrap().links.push(link);
     }
     let table = live.table(state);
-    let servers = [serve().await, serve().await, serve().await];
-    let mut browsers = Vec::new();
-    for server in &servers {
-        browsers.push(server.browser().await);
-    }
+    let browser = live.browser().await;
     let mut pages = Vec::new();
-    for (seat, browser) in browsers.iter().enumerate() {
-        pages.push(seated(browser, &live.url(&table, seat as Seat)).await);
+    for seat in 0..3 {
+        pages.push(seated(&browser, &live.url(&table, seat)).await);
     }
     let [ann, cloud, sauron] = &pages[..] else {
         unreachable!()
@@ -3583,6 +3577,7 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
 
     let theirs = ".seat[data-seat=\"1\"] .tile";
     let leave = async || {
+        cloud.bring_to_front().await.unwrap();
         tap_on(cloud, "[data-leave]").await;
         tap_on(cloud, "#pop [data-yes]").await;
         for page in &pages {
@@ -3607,6 +3602,7 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
     tap_on(cloud, "[data-log]").await;
     leave().await;
 
+    sauron.bring_to_front().await.unwrap();
     tap_on(sauron, "#turn").await;
     for page in &pages {
         until(page, &there(".seat.active[data-seat=\"0\"]")).await;
@@ -3619,17 +3615,14 @@ async fn leaving_mid_combat_takes_the_cards_and_the_attacks_and_the_others_play_
 async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
     let live = serve().await;
     let browser = live.browser().await;
-    let other = serve().await;
-    let other = other.browser().await;
-    let third = serve().await;
-    let third = third.browser().await;
     let table = live.table(creatures(2));
     let proxy = Proxy::before(live.addr).await;
     let mine = seated(&browser, &live.url(&table, 0)).await;
-    let theirs = seated(&other, &live.url(&table, 1)).await;
+    let theirs = seated(&browser, &live.url(&table, 1)).await;
     // A second screen of theirs, which will miss the ending.
-    let missed = seated(&third, &proxy.url(&table, 1)).await;
+    let missed = seated(&browser, &proxy.url(&table, 1)).await;
 
+    theirs.bring_to_front().await.unwrap();
     for page in [&mine, &theirs] {
         until(page, &there("[data-leave]")).await;
         assert_eq!(count(page, "[data-end]").await, 0);
@@ -3643,6 +3636,7 @@ async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
 
     proxy.set(Wire::Cut);
     until(&missed, LOST).await;
+    mine.bring_to_front().await.unwrap();
     tap_on(&mine, "[data-end]").await;
     tap_on(&mine, "#pop [data-yes]").await;
     proxy.set(Wire::Carries);
