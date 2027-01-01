@@ -2777,7 +2777,7 @@ async fn each_keeps_an_opening_hand_before_turn_1() {
         let said = format!("{taken} mulligan");
         until(&mine, &holds("#firsthand h2", &said)).await;
     }
-    let counted = "window.__sent = 0; const send = WebSocket.prototype.send; WebSocket.prototype.send = function (data) { window.__sent++; send.call(this, data); };";
+    let counted = "window.__sent = 0; const send = WebSocket.prototype.send; WebSocket.prototype.send = function (data) { if (!data.includes('\"pong\"')) window.__sent++; send.call(this, data); };";
     eval(&mine, counted).await;
     let at = centre(&mine, button).await;
     nth_click(&mine, at, 2).await;
