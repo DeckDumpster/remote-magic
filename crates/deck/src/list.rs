@@ -11,6 +11,10 @@ pub struct LineError {
     pub reason: String,
 }
 
+/// So many copies a list may ask for in all. No deck comes near it; a count past it would only
+/// fill the memory of whoever makes a card of each.
+const MOST_COPIES: u64 = 2000;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Section {
     Commander,
@@ -42,6 +46,7 @@ pub(crate) fn read(list: &str) -> (Vec<Line>, Vec<LineError>) {
     let (mut lines, mut wrong) = (Vec::new(), Vec::new());
     let mut section = Section::Main;
     let mut commanders = false;
+    let mut copies = 0;
     for (at, text) in list.trim_start_matches('\u{feff}').lines().enumerate() {
         let text = text.trim();
         // Some sites export a blank line, not a heading, between the commander and the rest.
@@ -57,7 +62,15 @@ pub(crate) fn read(list: &str) -> (Vec<Line>, Vec<LineError>) {
             commanders = false;
         } else if comment.is_none() {
             match card(text) {
+                Some((count, ..)) if copies + u64::from(count) > MOST_COPIES => {
+                    wrong.push(LineError {
+                        line: at + 1,
+                        text: text.into(),
+                        reason: format!("more than {MOST_COPIES} cards in one list"),
+                    });
+                }
                 Some((count, name, set, number)) => {
+                    copies += u64::from(count);
                     commanders |= section == Section::Commander;
                     lines.push(Line {
                         line: at + 1,

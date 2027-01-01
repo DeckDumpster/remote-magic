@@ -49,6 +49,8 @@ pub struct Room {
     pub phase: Phase,
     clients: HashMap<ClientId, ClientHandle>,
     next_client: ClientId,
+    /// How many lists each seat has sent, so that only the latest one's lookup is kept.
+    lists: HashMap<Seat, u64>,
     hooks: Arc<dyn DiskHooks>,
 }
 
@@ -80,6 +82,7 @@ impl Room {
             phase: Phase::Lobby,
             clients: HashMap::new(),
             next_client: 1,
+            lists: HashMap::new(),
             hooks,
         }
     }
@@ -100,6 +103,7 @@ impl Room {
             phase: Phase::Running { table, journal },
             clients: HashMap::new(),
             next_client: 1,
+            lists: HashMap::new(),
             hooks,
         }
     }
@@ -170,6 +174,18 @@ impl Room {
             s.deck = deck;
         }
         self.save_seats(candidate)
+    }
+
+    /// Drops the seat's deck for a list now being looked up, and numbers that list.
+    pub fn new_list(&mut self, seat: Seat) -> Result<u64, (u16, &'static str)> {
+        self.set_deck(seat, None)?;
+        let number = self.lists.entry(seat).or_default();
+        *number += 1;
+        Ok(*number)
+    }
+
+    pub fn is_latest_list(&self, seat: Seat, number: u64) -> bool {
+        self.lists.get(&seat) == Some(&number)
     }
 
     fn save_seats(&mut self, seats: Vec<SeatRecord>) -> Result<(), (u16, &'static str)> {

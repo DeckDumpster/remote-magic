@@ -222,6 +222,17 @@ fn requests_name_the_program_and_keep_their_distance() {
 }
 
 #[test]
+fn a_count_that_would_fill_memory_is_a_wrong_line() {
+    let dir = Dir::new("copies");
+    let list = "1999 Shock\n1000000000 Shock\n1 Shock\n1 Shock";
+    let Err(Error::List(wrong)) = scryfall(&dir).0.deck(list) else {
+        panic!("read");
+    };
+    let lines: Vec<_> = wrong.iter().map(|l| l.line).collect();
+    assert_eq!(lines, [2, 4]);
+}
+
+#[test]
 fn a_list_looked_up_before_asks_for_nothing() {
     let dir = Dir::new("kept");
     let first = scryfall(&dir).0.deck(COMMANDER).unwrap();

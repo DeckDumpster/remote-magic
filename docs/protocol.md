@@ -122,7 +122,9 @@ every wrong line of every list (`list` and `line` count from 0 and 1):
 ```
 
 Also `502 Bad Gateway` if Scryfall cannot be reached, `400 Bad Request` for no list or more than
-two, `401 Unauthorized`, `404 Not Found`, and `409 Conflict` once the game has begun. A seat is
+two, `401 Unauthorized`, `404 Not Found`, and `409 Conflict` once the game has begun or if the seat
+sent a newer list while this one was being looked up. A list asking for more than 2000 cards has
+a wrong line. A seat is
 `ready` while it holds a deck. The sideboard is left out of the game.
 
 ### Begin a game

@@ -389,15 +389,15 @@ async fn set_deck(
         return (StatusCode::BAD_REQUEST, "paste one or two decks").into_response();
     }
     let secret = bearer_secret(&headers).unwrap_or_default();
-    let seat = {
+    let (seat, number) = {
         let mut room = room.lock().await;
         let Some(seat) = room.seat_for_secret(&secret) else {
             return (StatusCode::UNAUTHORIZED, "unknown secret").into_response();
         };
-        if let Err(refused) = room.set_deck(seat, None) {
-            return refusal(refused);
+        match room.new_list(seat) {
+            Ok(number) => (seat, number),
+            Err(refused) => return refusal(refused),
         }
-        seat
     };
     let scryfall = server.inner.scryfall.clone();
     let read = tokio::task::spawn_blocking(move || read_lists(&scryfall, &req.lists)).await;
@@ -407,7 +407,11 @@ async fn set_deck(
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let summary = opening::summary(&deck);
-    match room.lock().await.set_deck(seat, Some(deck)) {
+    let mut room = room.lock().await;
+    if !room.is_latest_list(seat, number) {
+        return (StatusCode::CONFLICT, "a newer list was sent").into_response();
+    }
+    match room.set_deck(seat, Some(deck)) {
         Ok(()) => Json(summary).into_response(),
         Err(refused) => refusal(refused),
     }

@@ -2139,6 +2139,11 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
             assert_eq!(info.life, 20);
             assert!(info.seats.iter().all(|s| !s.ready));
 
+            let unread = ["1 Unreachable Card"];
+            let (status, body) = deck_via_http(&base, &created.table, &created.secret, &unread);
+            assert_eq!(status, 502, "{body}");
+            assert_eq!(body, "Scryfall can't be reached. Try again.");
+
             let (status, body) =
                 deck_via_http(&base, &created.table, &created.secret, &[COMMANDER]);
             assert_eq!(status, 200, "{body}");
@@ -2213,8 +2218,95 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
     let told = bo.raw_frames[heard..].concat();
     assert!(told.contains("Ann took a mulligan"), "{told}");
     for name in held(&views[0], 0).into_iter().chain(held(mine, 0)) {
-        let basic = ["Mountain", "Plains", "Swamp"].contains(&name.as_str());
+        let mut seen = views[0].objects.values().chain(mine.objects.values());
+        let basic = seen.any(|o| o.name() == name && o.looks.types.iter().any(|t| t == "Basic"));
         assert!(basic || !told.contains(&name), "{name}: {told}");
     }
+    live.stop();
+}
+
+/// Holds the first lookup, and no other, until it is let go.
+struct Held {
+    entered: std::sync::mpsc::Sender<()>,
+    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl deck::Sender for Held {
+    fn send(&self, request: &deck::Request) -> std::io::Result<(u16, String)> {
+        if let Some(release) = self.release.lock().unwrap().take() {
+            self.entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        let body: serde_json::Value = serde_json::from_str(&request.body)?;
+        let identifiers = body["identifiers"].as_array().unwrap();
+        Ok((200, scryfall::saved_cards::answer(identifiers)))
+    }
+}
+
+struct NoWait;
+
+impl deck::Clock for NoWait {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn sleep(&self, _: Duration) {}
+}
+
+#[tokio::test]
+async fn only_the_last_list_a_seat_sent_makes_it_ready() {
+    let dir = TempDir::new().unwrap();
+    let cards = TempDir::new().unwrap();
+    let (entered, has_entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let held = Held {
+        entered,
+        release: Mutex::new(Some(released)),
+    };
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(5),
+        scryfall: Some(Arc::new(deck::Scryfall::with(held, NoWait, cards.path()))),
+        ..Config::default()
+    })
+    .await;
+    let base = format!("http://{}", live.addr);
+
+    tokio::task::spawn_blocking(move || {
+        let mut resp = http_agent()
+            .post(&format!("{base}/api/tables"))
+            .header("content-type", "application/json")
+            .send(r#"{"name":"Ann"}"#)
+            .unwrap();
+        let text = resp.body_mut().read_to_string().unwrap();
+        let ann: CreateTableResp = serde_json::from_str(&text).unwrap();
+        join_via_http(&base, &ann.table, "Bo");
+        let send = |lists: &[&str]| deck_via_http(&base, &ann.table, &ann.secret, lists);
+        let ready = || {
+            let (_, info) = get_via_http(&base, &format!("/api/tables/{}", ann.table));
+            let info: TableInfoResp = serde_json::from_str(&info).unwrap();
+            info.seats[0].ready
+        };
+
+        // A slow lookup that comes back after a newer list was sent is dropped.
+        std::thread::scope(|scope| {
+            let slow = scope.spawn(|| send(&["1 Shock"]));
+            has_entered.recv().unwrap();
+            assert_eq!(send(&[""]).0, 200);
+            release.send(()).unwrap();
+            assert_eq!(slow.join().unwrap().0, 409);
+        });
+        let (_, body) = send(&[""]);
+        let kept: DeckSummary = serde_json::from_str(&body).unwrap();
+        assert_eq!(kept.cards, 0);
+
+        // A list with a mistake takes the good one before it away.
+        assert!(ready());
+        assert_eq!(send(&["not a card line"]).0, 422);
+        assert!(!ready());
+        assert_eq!(begin_via_http(&base, &ann.table, &ann.secret).0, 409);
+    })
+    .await
+    .unwrap();
     live.stop();
 }

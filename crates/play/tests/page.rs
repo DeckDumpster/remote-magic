@@ -2387,6 +2387,15 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     let ready = "document.querySelectorAll('#lobby .seats .ready').length";
     assert_eq!(eval(&theirs, ready).await, json!(0));
 
+    // With Scryfall out of reach the page says so and keeps what was pasted.
+    let unread = "1 Unreachable Card";
+    paste(&mine, &format!("{FIRST} textarea"), unread).await;
+    tap_on(&mine, "#lobby [data-use]").await;
+    let away =
+        "document.querySelector('#lobby').textContent.includes(\"Scryfall can't be reached\")";
+    until(&mine, away).await;
+    assert_eq!(eval(&mine, &kept).await, json!(unread));
+
     send_lists(&mine, &[commander]).await;
     assert_eq!(
         text(&mine, "#lobby .mine").await,
