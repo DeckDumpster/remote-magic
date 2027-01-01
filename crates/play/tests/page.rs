@@ -3836,6 +3836,124 @@ async fn signed_counters_change_the_numbers_and_creature_types_show_as_words() {
 
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
+async fn abilities_and_effects_are_given_by_name_and_show_as_words() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    for _ in 0..2 {
+        add(&mut state, 0, Battlefield, GOBLIN);
+        add(&mut state, 0, Battlefield, "Plains");
+    }
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    let goblin = on(0, "Goblin");
+    let words = format!("{goblin}:has(.effects)");
+    let line = format!("{words} .effects");
+    let brief = format!("{line} .brief");
+    let undo = "#pop [data-do=\"undo\"]:not([disabled])";
+    let chip = "#pop [data-do=\"unmark\"]";
+    let give = async |name: &str| {
+        type_into(&mine, "#pop #effect", name).await;
+        does(&mine, "#pop [data-do=\"effect\"]").await;
+    };
+    until(&theirs, &there(&goblin)).await;
+    assert_eq!(count(&theirs, &goblin).await, 1, "two alike share a pile");
+
+    // Until end of turn: words on one of the two, outlined, for both players.
+    card_menu(&mine, &goblin).await;
+    give("  Protection from red  ").await;
+    for page in [&mine, &theirs] {
+        says(page, &line, "Protection from red").await;
+        until(page, &there(&brief)).await;
+        assert_eq!(count(page, &goblin).await, 2, "they differ in it");
+    }
+    assert_eq!(count(&theirs, &words).await, 1);
+    let tip = format!("document.querySelector(`{line}`).dataset.tip2");
+    assert_eq!(
+        eval(&theirs, &tip).await,
+        json!("Protection from red: until end of turn")
+    );
+
+    // Undo takes it off.
+    until(&mine, &there(undo)).await;
+    does(&mine, undo).await;
+    until(&theirs, &gone(&words)).await;
+    assert_eq!(count(&theirs, &goblin).await, 1);
+    press(&mine, "Escape").await;
+
+    card_menu(&mine, &goblin).await;
+    give("Protection from red").await;
+    says(&theirs, &line, "Protection from red").await;
+    press(&mine, "Escape").await;
+    press(&mine, "n").await;
+    says(&theirs, "#turn small", "turn 8").await;
+    for page in [&mine, &theirs] {
+        until(page, &gone(&words)).await;
+        assert_eq!(count(page, &goblin).await, 1);
+    }
+
+    // Kept, beside one that ends: only that one is outlined, and the other outlasts the turn.
+    card_menu(&mine, &goblin).await;
+    does(&mine, "#pop #last").await;
+    give("Protection from red").await;
+    says(&theirs, &line, "Protection from red").await;
+    does(&mine, "#pop #last").await;
+    give("<img src=x onerror=alert(1)>").await;
+    says(&theirs, &line, "<img src=x onerror=alert(1)>").await;
+    assert_eq!(count(&theirs, &brief).await, 1);
+    assert_eq!(count(&theirs, ".effects img, #pop img").await, 0);
+    assert_eq!(count(&mine, chip).await, 2);
+    press(&mine, "Escape").await;
+    press(&mine, "n").await;
+    says(&theirs, "#turn small", "turn 9").await;
+    until(&theirs, &gone(&brief)).await;
+    says(&theirs, &line, "Protection from red").await;
+
+    // A name with a picture is that one, whatever its capitals, and no word.
+    card_menu(&mine, &words).await;
+    give("fLYING").await;
+    let flying = format!("{words} .ic[data-tip=\"Flying\"] svg");
+    until(&theirs, &there(&flying)).await;
+    until(
+        &mine,
+        &there("#pop [data-do=\"mark\"][data-v=\"Flying\"].on"),
+    )
+    .await;
+    assert_eq!(count(&mine, chip).await, 1);
+
+    // In other capitals it is the same one, in the wording first given; a click takes it off.
+    give("protection from RED").await;
+    until(&theirs, &there(&brief)).await;
+    says(&theirs, &line, "Protection from red").await;
+    assert_eq!(count(&mine, chip).await, 1);
+    does(&mine, chip).await;
+    until(&theirs, &gone(&words)).await;
+    press(&mine, "Escape").await;
+
+    // Two lands that differ in it leave their pile.
+    let plains = on(0, "Plains");
+    assert_eq!(count(&theirs, &plains).await, 1);
+    card_menu(&mine, &plains).await;
+    give("Shroud").await;
+    until(&theirs, &there(&format!("{plains} .effects"))).await;
+    assert_eq!(count(&theirs, &plains).await, 2);
+    press(&mine, "Escape").await;
+
+    // Picked together, one Add gives it to both.
+    let bare = format!("{plains}:not(:has(.effects))");
+    let named = format!("{plains}:has(.effects)");
+    click_with(&mine, centre(&mine, &bare).await, META).await;
+    click_with(&mine, centre(&mine, &named).await, META).await;
+    card_menu(&mine, &named).await;
+    give("Exalted").await;
+    until(
+        &theirs,
+        &format!("[...document.querySelectorAll(`{plains} .effects`)].filter((e) => e.textContent.includes('Exalted')).reduce((n, e) => n + Number(e.closest('.tile').querySelector('.qty')?.textContent.slice(1) ?? 1), 0) === 2"),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
 async fn a_token_dragged_onto_its_twin_joins_it_only_with_the_same_types() {
     let live = serve().await;
     let browser = live.browser().await;
@@ -3885,9 +4003,11 @@ async fn long_and_many_creature_types_stay_inside_the_card_at_four_seats() {
     let long = "Extraordinarily-Long-Winded Brontosaurus Wrangler";
     let mut state = dealt(4, true);
     let types = json!({ "a": long, "b": "Knight", "c": "Wizard" });
+    let effects = json!({ long: "turn", "Shroud": "lasting" });
     for o in state.objects.values_mut() {
         if o.zone == Battlefield && o.looks.types.iter().any(|t| t == "Creature") {
             o.facts.insert("creature_types".into(), fact(types.clone()));
+            o.facts.insert("markers".into(), fact(effects.clone()));
         }
     }
     let table = live.table(state);
@@ -3896,6 +4016,11 @@ async fn long_and_many_creature_types_stay_inside_the_card_at_four_seats() {
     let outside = "[...document.querySelectorAll('.types')].filter((e) => { const t = e.closest('.tile'), w = e.parentElement; return w.offsetLeft < 0 || w.offsetTop < t.querySelector('h6').offsetHeight || w.offsetLeft + w.offsetWidth > t.offsetWidth || e.offsetWidth > w.offsetWidth || e.scrollWidth <= e.clientWidth || !e.dataset.tip.endsWith('Knight, Wizard'); }).length";
     assert!(count(&page, ".types").await >= 4);
     assert_eq!(eval(&page, outside).await, json!(0));
+    let outside = outside
+        .replace(".types", ".effects")
+        .replace("Knight, Wizard", "Shroud");
+    assert!(count(&page, ".effects").await >= 4);
+    assert_eq!(eval(&page, &outside).await, json!(0));
     assert_eq!(eval(&page, FAULTS).await, json!([]));
 }
 
