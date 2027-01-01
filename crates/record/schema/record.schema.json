@@ -1,0 +1,833 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Line",
+  "type": "object",
+  "required": [
+    "seq",
+    "what"
+  ],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0.0
+    },
+    "what": {
+      "$ref": "#/definitions/What"
+    }
+  },
+  "definitions": {
+    "Answer": {
+      "type": "object",
+      "required": [
+        "choice",
+        "picked"
+      ],
+      "properties": {
+        "choice": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "facts": {
+          "description": "What an option leaves open: a number, how damage is divided.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Fact"
+          }
+        },
+        "picked": {
+          "description": "Options by id, in the order chosen.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        }
+      }
+    },
+    "Card": {
+      "type": "object",
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "description": "The oracle id, or whatever names the card for the source.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "Choice": {
+      "description": "The game asks a player something. What was answered is a later line, so reading up to here gives nothing away.",
+      "type": "object",
+      "required": [
+        "complete",
+        "kind",
+        "least",
+        "most",
+        "options",
+        "question",
+        "who"
+      ],
+      "properties": {
+        "because": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Target"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "complete": {
+          "description": "Whether `options` holds everything that was legal.",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "`priority`, `attack`, `block`, `target`, `mode`, `mulligan`, `pay`, `order`, or a name of its own.",
+          "type": "string"
+        },
+        "least": {
+          "description": "How many may be chosen.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "most": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Choosable"
+          }
+        },
+        "question": {
+          "type": "string"
+        },
+        "who": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Choosable": {
+      "type": "object",
+      "required": [
+        "id",
+        "text"
+      ],
+      "properties": {
+        "about": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Target"
+          }
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "Event": {
+      "description": "Something that happened. `name` and `because` are for the reader; `sets` is what it did.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "amount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "because": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Target"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "facts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Fact"
+          }
+        },
+        "name": {
+          "description": "`cast`, `resolve`, `move`, `damage`, `life`, `draw`, `die_roll`, or a name of its own.",
+          "type": "string"
+        },
+        "sets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Set"
+          }
+        },
+        "to": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Target"
+          }
+        }
+      }
+    },
+    "Fact": {
+      "description": "Anything the fixed parts have no place for: `speed` 3, `ring_bearer` true, `chosen_type` \"Elf\".",
+      "type": "object",
+      "required": [
+        "value"
+      ],
+      "properties": {
+        "known": {
+          "$ref": "#/definitions/Known"
+        },
+        "value": true
+      }
+    },
+    "Header": {
+      "type": "object",
+      "required": [
+        "format",
+        "source",
+        "version"
+      ],
+      "properties": {
+        "facts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Fact"
+          }
+        },
+        "format": {
+          "type": "string"
+        },
+        "source": {
+          "description": "What played the game or wrote it down, such as an engine and its build.",
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Known": {
+      "description": "Who knows something.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "all"
+          ]
+        },
+        {
+          "description": "Only these players; with none, nobody.",
+          "type": "object",
+          "required": [
+            "only"
+          ],
+          "properties": {
+            "only": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "minimum": 0.0
+              },
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Link": {
+      "description": "A tie to something else: `attached_to`, `attacks`, `blocks`, `targets`, `copy_of`, `exiled_by`, `source`, `was`.",
+      "type": "object",
+      "required": [
+        "name",
+        "to"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/definitions/Target"
+        }
+      }
+    },
+    "Looks": {
+      "description": "What an object is now, with every effect counted in.",
+      "type": "object",
+      "properties": {
+        "abilities": {
+          "description": "Every ability it has now, keywords included.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "colors": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "mana_cost": {
+          "default": "",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "power": {
+          "description": "Text, for the values that are not numbers.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toughness": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "types": {
+          "description": "Supertypes, types and subtypes, in the order of a type line.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Moment": {
+      "type": "object",
+      "required": [
+        "step",
+        "turn"
+      ],
+      "properties": {
+        "active": {
+          "description": "Whose turn it is.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "priority": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "step": {
+          "type": "string"
+        },
+        "turn": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Note": {
+      "description": "What someone thinks about a line, and no part of the game: an AI's scores, a reviewer's, an error.",
+      "type": "object",
+      "required": [
+        "about",
+        "body",
+        "by",
+        "kind"
+      ],
+      "properties": {
+        "about": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "body": true,
+        "by": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      }
+    },
+    "Object": {
+      "type": "object",
+      "required": [
+        "controller",
+        "kind",
+        "looks",
+        "owner",
+        "place",
+        "zone"
+      ],
+      "properties": {
+        "card": {
+          "description": "The card that it is, which a face-down one keeps from some players.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Card"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "card_known": {
+          "default": "all",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Known"
+            }
+          ]
+        },
+        "controller": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "counters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "damage": {
+          "default": 0,
+          "type": "integer",
+          "format": "int32"
+        },
+        "facts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Fact"
+          }
+        },
+        "kind": {
+          "description": "`card`, `token`, `copy`, `ability` or `emblem`.",
+          "type": "string"
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Link"
+          }
+        },
+        "looks": {
+          "$ref": "#/definitions/Looks"
+        },
+        "owner": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "place": {
+          "description": "Its place in its zone, from 0 at the bottom, so that a draw moves no other card.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "seen": {
+          "description": "Who sees the object as it looks now.",
+          "default": "all",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Known"
+            }
+          ]
+        },
+        "tapped": {
+          "default": false,
+          "type": "boolean"
+        },
+        "zone": {
+          "$ref": "#/definitions/ZoneKind"
+        }
+      }
+    },
+    "Player": {
+      "type": "object",
+      "required": [
+        "life",
+        "name"
+      ],
+      "properties": {
+        "counters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "facts": {
+          "description": "Commander damage, extra lands, monarch and the like.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Fact"
+          }
+        },
+        "life": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "mana": {
+          "description": "Unspent mana by kind.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "out": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "Set": {
+      "description": "One thing's new state. Whole things, so a reader needs no rules to apply it.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "moment"
+          ],
+          "properties": {
+            "moment": {
+              "$ref": "#/definitions/Moment"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "player"
+          ],
+          "properties": {
+            "player": {
+              "type": "object",
+              "required": [
+                "now",
+                "seat"
+              ],
+              "properties": {
+                "now": {
+                  "$ref": "#/definitions/Player"
+                },
+                "seat": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "object"
+          ],
+          "properties": {
+            "object": {
+              "type": "object",
+              "required": [
+                "id",
+                "now"
+              ],
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "now": {
+                  "$ref": "#/definitions/Object"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "gone"
+          ],
+          "properties": {
+            "gone": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "No value takes the fact away.",
+          "type": "object",
+          "required": [
+            "fact"
+          ],
+          "properties": {
+            "fact": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "now": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/Fact"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "State": {
+      "type": "object",
+      "required": [
+        "moment",
+        "objects",
+        "players"
+      ],
+      "properties": {
+        "facts": {
+          "description": "Day or night, effects waiting to happen and the like.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Fact"
+          }
+        },
+        "moment": {
+          "$ref": "#/definitions/Moment"
+        },
+        "objects": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Object"
+          }
+        },
+        "players": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Player"
+          }
+        }
+      }
+    },
+    "Target": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "object"
+          ],
+          "properties": {
+            "object": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "player"
+          ],
+          "properties": {
+            "player": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "What": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "header"
+          ],
+          "properties": {
+            "header": {
+              "$ref": "#/definitions/Header"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The rules text of cards not met before, by the id that [`Card`] uses.",
+          "type": "object",
+          "required": [
+            "cards"
+          ],
+          "properties": {
+            "cards": {
+              "type": "object",
+              "required": [
+                "texts"
+              ],
+              "properties": {
+                "texts": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The whole state, at the start and wherever a reader may want to begin.",
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "$ref": "#/definitions/State"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "event"
+          ],
+          "properties": {
+            "event": {
+              "$ref": "#/definitions/Event"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "choice"
+          ],
+          "properties": {
+            "choice": {
+              "$ref": "#/definitions/Choice"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "answer"
+          ],
+          "properties": {
+            "answer": {
+              "$ref": "#/definitions/Answer"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "note"
+          ],
+          "properties": {
+            "note": {
+              "$ref": "#/definitions/Note"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ZoneKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "library",
+            "hand",
+            "battlefield",
+            "graveyard",
+            "stack",
+            "exile",
+            "command"
+          ]
+        },
+        {
+          "description": "Outside the game.",
+          "type": "string",
+          "enum": [
+            "outside"
+          ]
+        }
+      ]
+    }
+  }
+}

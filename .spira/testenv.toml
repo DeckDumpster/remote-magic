@@ -1,0 +1,14 @@
+# `testenv --suites gate <branch> remote-magic` runs what CI runs.
+image = "docker.io/library/rust:1.101.0-bookworm"
+workdir = "/work"
+timeout = 2400
+ci_entry = "bash gate.sh"
+default = ["gate"]
+
+[tier.gate]
+argv = ["bash", "gate.sh"]
+timeout = 2400
+
+[tier.build]
+argv = ["bash", "gate.sh", "--build-only"]
+timeout = 2400

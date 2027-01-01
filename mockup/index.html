@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>remote-magic mock-up</title>
+<meta name="viewport" content="width=device-width"><link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css"></head>
+<body>
+<main id="table">
+  <div id="mats"></div>
+  <div id="opps"></div>
+  <div id="me"></div>
+  <svg id="arrows" aria-hidden="true"><defs><marker id="tip" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0 10 5 0 10 3 5Z" fill="context-stroke"/></marker></defs><g></g></svg>
+  <div id="stack"></div>
+  <div id="bar"></div>
+  <div id="hand" data-drop="hand:0" data-anchor="hand:0"></div>
+  <div id="fx"></div>
+</main>
+<nav id="mock"><b>Mock-up</b><span id="seats"></span><button data-tab="try">Try</button><button data-tab="log">Log</button><button data-tab="keys">Keys</button><button id="sound" aria-pressed="false">Sound off</button><button id="late" aria-pressed="false" title="A late game: fifteen cards in hand, full boards">Crowded</button><button id="restart">Restart</button></nav>
+<aside id="side" hidden></aside>
+<div id="peek" hidden></div><div id="tip2" role="tooltip" hidden></div><div id="banner"></div>
+<div id="pop" hidden></div><div id="box" hidden></div><div id="toast" role="status"></div>
+<dialog id="dlg"></dialog>
+<script type="module" src="page.js"></script>
+</body></html>
