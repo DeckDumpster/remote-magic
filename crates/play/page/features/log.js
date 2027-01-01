@@ -1,6 +1,6 @@
 // The log, opened and closed by its button: newest line first, each with what puts it back, and
 // pointing at one lights the cards it changed.
-import { log, now, undone } from "../connect.js";
+import { log, now, stays, undone } from "../connect.js";
 import { drawn } from "../lists.js";
 import { paint } from "../paint.js";
 import * as play from "../play.js";
@@ -13,7 +13,7 @@ let pointed = null;
 
 const row = (l) => {
   const back = undone.has(l.seq), cls = `line ${back ? "undone" : ""} ${l.turn ? "turn" : ""}`;
-  const button = back || l.stays || ui.over ? "" : `<button data-back="${l.seq}">Undo</button>`;
+  const button = back || stays.has(l.seq) || ui.over ? "" : `<button data-back="${l.seq}">Undo</button>`;
   return `<div class="${cls}" data-line="${l.seq}" style="--p:${PLAYER[l.by] ?? "var(--line)"}"><span>${esc(l.text)}</span>${button}</div>`;
 };
 

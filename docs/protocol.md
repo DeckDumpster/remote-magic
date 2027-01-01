@@ -315,14 +315,15 @@ begins. Holds the seat's entire `record::View` and complete per-seat log so far.
 and omitted otherwise.
 
 Each log entry may also carry, omitted when false or empty:
-- `stays: true`: the line can never be put back, such as a shuffle, a mulligan or a die roll.
 - `turn: true`: the line passed the turn.
 - `cards`: ids of the cards the line changed, of those the seat saw then and has not lost track of.
   In a `snapshot` each is the id the card has now, as far as the seat may follow it; in an `update`
   it is the id the line left, and later `moves` say how it changes.
 
-`snapshot` and `update` carry `undone`, the numbers of the lines that have been put back whole, as
-they stand. It is omitted when there are none.
+`snapshot` and `update` carry two lists of line numbers, each as it stands and omitted when empty:
+- `undone`: the lines that have been put back whole.
+- `stays`: the lines that can never be put back, such as a shuffle, a mulligan, a die roll, or a
+  draw from a library shuffled since.
 
 #### `update`
 Broadcast to every connection of each seat after an action is written and synced to disk. Holds

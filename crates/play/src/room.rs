@@ -251,6 +251,7 @@ impl Room {
                     view: Box::new(final_state.seen_by(seat)),
                     log: Vec::new(),
                     undone: Vec::new(),
+                    stays: Vec::new(),
                 },
                 ServerMsg::Ended {
                     seq: *final_seq,
@@ -491,7 +492,7 @@ impl Room {
                     let event_seq = added[0].seq;
                     let undoes = table.undoes(event_seq);
                     let marks = table.marks();
-                    let undone = marks.put_back();
+                    let (undone, stays) = (marks.put_back(), marks.stays());
                     let mut encoded_per_seat: HashMap<Seat, String> = HashMap::new();
                     for (&s, before) in &before_views {
                         let after = table.state().seen_by(s);
@@ -509,7 +510,6 @@ impl Room {
                                 text,
                                 by: table.by(event_seq),
                                 undoes,
-                                stays: mark.stays,
                                 turn: mark.turn,
                                 cards: mark.cards,
                             },
@@ -517,6 +517,7 @@ impl Room {
                             pointed,
                             shown,
                             undone: undone.clone(),
+                            stays: stays.clone(),
                         };
                         if let Ok(json) = serde_json::to_string(&update) {
                             encoded_per_seat.insert(s, json);
@@ -816,7 +817,6 @@ fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
                 text,
                 by: table.by(line.seq),
                 undoes: table.undoes(line.seq),
-                stays: mark.stays,
                 turn: mark.turn,
                 cards: mark.cards,
             });
@@ -832,6 +832,7 @@ fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
         view: Box::new(table.state().seen_by(seat)),
         log,
         undone: marks.put_back(),
+        stays: marks.stays(),
     }
 }
 

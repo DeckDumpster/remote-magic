@@ -1394,12 +1394,13 @@ fn a_log_marks_what_stays_what_was_put_back_and_only_the_cards_a_seat_saw() {
         },
     });
     let draw = act(&mut t, 0, top);
+    assert_eq!(t.marks().stays(), [die]);
     let shuffle = act(&mut t, 0, Action::Shuffle(0));
     let turn = act(&mut t, 0, Action::NextTurn);
 
+    // The card drawn came out of a library that has been shuffled since.
     let marks = t.marks();
-    let stays = [die, tapped, draw, shuffle, turn].map(|line| marks.of(1, line).stays);
-    assert_eq!(stays, [true, false, false, true, false]);
+    assert_eq!(marks.stays(), [die, draw, shuffle]);
     assert_eq!(marks.of(1, tapped).cards, [bear]);
     assert_eq!(marks.of(0, draw).cards.len(), 1);
     assert_eq!(marks.of(1, draw).cards, Vec::<ObjectId>::new());

@@ -17,7 +17,7 @@ function apply(was, delta) {
 }
 
 // The log, newest last, and the lines in it that have been put back.
-export const log = [], undone = new Set();
+export const log = [], undone = new Set(), stays = new Set();
 let socket = null, base = null, seq = 0, asked = 0, on = null;
 // Whether the server can be told anything, and whether the game is over.
 let up = false, over = false;
@@ -40,9 +40,12 @@ function show(news) {
   if (view) on.show(view, news);
 }
 
-function putBack(lines = []) {
-  undone.clear();
-  for (const line of lines) undone.add(line);
+// Which lines have been put back, and which never can be.
+function marked(message) {
+  for (const [set, lines] of [[undone, message.undone], [stays, message.stays]]) {
+    set.clear();
+    for (const line of lines ?? []) set.add(line);
+  }
 }
 
 // Why nothing can be changed just now, if it can't.
@@ -152,14 +155,14 @@ function open(join) {
     } else if (message.type === "snapshot") {
       [base, seq] = [message.view, message.seq];
       log.splice(0, log.length, ...message.log);
-      putBack(message.undone);
+      marked(message);
       caughtUp();
       show({ reset: true });
     } else if (message.type === "update") {
       base = apply(base, message.delta);
       seq = message.seq;
       log.push(message.log);
-      putBack(message.undone);
+      marked(message);
       for (const { from_id, to_id } of message.moves ?? []) {
         if (from_id === undefined || to_id === undefined || from_id === to_id) continue;
         renamed.set(from_id, to_id);

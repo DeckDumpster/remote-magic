@@ -3482,10 +3482,22 @@ async fn a_line_of_the_log_is_put_back_after_a_later_one_in_every_browser() {
         .await;
     }
 
-    // A shuffle can never be put back.
+    // A shuffle can never be put back, nor from then on can a draw from the library before it.
+    let from = json!({ "top": { "seat": 0, "count": 1 } });
+    let to = json!({ "seat": 0, "zone": "hand", "place": "top" });
+    send(
+        &live,
+        &table,
+        0,
+        json!({ "move": { "from": from, "to": to } }),
+    )
+    .await;
+    until(&mine, &there(&format!("{} [data-back]", line(1)))).await;
     send(&live, &table, 0, json!({ "shuffle": 0 })).await;
     until(&mine, &says(&line(1), "shuffled")).await;
-    assert_eq!(count(&mine, &format!("{} [data-back]", line(1))).await, 0);
+    for n in [1, 2] {
+        assert_eq!(count(&mine, &format!("{} [data-back]", line(n))).await, 0);
+    }
 
     tap_on(&mine, "[data-log]").await;
     until(&mine, "document.querySelector('#side').hidden").await;

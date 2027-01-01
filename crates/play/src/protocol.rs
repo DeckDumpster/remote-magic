@@ -108,9 +108,6 @@ pub struct LogEntry {
     pub by: Option<Seat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undoes: Option<Seq>,
-    /// It can never be put back.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub stays: bool,
     /// It passed the turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub turn: bool,
@@ -252,6 +249,9 @@ pub enum ServerMsg {
         /// The lines that have been put back.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         undone: Vec<Seq>,
+        /// The lines that can never be put back.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stays: Vec<Seq>,
     },
     Update {
         seq: Seq,
@@ -266,6 +266,9 @@ pub enum ServerMsg {
         /// The lines that have been put back, as they stand after this one.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         undone: Vec<Seq>,
+        /// The lines that can never be put back, as they stand after this one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stays: Vec<Seq>,
     },
     Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -344,6 +347,8 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     log: Vec<LogEntry>,
                     #[serde(default)]
                     undone: Vec<Seq>,
+                    #[serde(default)]
+                    stays: Vec<Seq>,
                 }
                 let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
                 Ok(ServerMsg::Snapshot {
@@ -351,6 +356,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     view: b.view,
                     log: b.log,
                     undone: b.undone,
+                    stays: b.stays,
                 })
             }
             "update" => {
@@ -367,6 +373,8 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     shown: Option<CardShow>,
                     #[serde(default)]
                     undone: Vec<Seq>,
+                    #[serde(default)]
+                    stays: Vec<Seq>,
                 }
                 let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
                 Ok(ServerMsg::Update {
@@ -377,6 +385,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     pointed: b.pointed,
                     shown: b.shown,
                     undone: b.undone,
+                    stays: b.stays,
                 })
             }
             "reply" => {
