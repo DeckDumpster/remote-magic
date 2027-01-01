@@ -38,6 +38,7 @@ function undoButton(id) {
     undoCache.set(id, { key, info: null });
     ask(id).then((info) => {
       if (undoCache.get(id)?.key !== key) return;
+      if (info.reason === "lost") return undoCache.delete(id);
       undoCache.set(id, { key, info });
       if (mode?.kind === "browse") paintBrowse();
     });

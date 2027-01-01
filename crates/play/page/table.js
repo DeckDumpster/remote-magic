@@ -18,7 +18,7 @@ const SLIM = 104; // the width of an opponent's strip while another is zoomed in
 // The cards picked, the pile spread out, and what the last draw worked out that dragging needs.
 // What is being aimed, the arrows of pointing until they fade, and how far each large cast card has
 // been dragged aside.
-export const ui = { view: null, others: [], zoom: null, sel: new Set(), fan: new Set(), portraits: {}, names: {}, aiming: null, pointed: [], aside: new Map() };
+export const ui = { view: null, others: [], zoom: null, sel: new Set(), fan: new Set(), portraits: {}, names: {}, aiming: null, pointed: [], aside: new Map(), away: new Set() };
 export const shut = () => {
   ui.sel.clear();
   ui.fan.clear();
@@ -86,7 +86,7 @@ export function draw(view, news = {}) {
     dress(section, `${seatClass(i)} ${slim ? "slim" : wide ? "wide" : ""}`, place);
     dress(f, "field", "top:64px");
     lay(f, laid[i]);
-    paint(h, hud(view, i, wide ? 66 : 50, portraits, canZoom(i) ? { on: ui.zoom === i, key: n + 1 } : null));
+    paint(h, hud(view, i, wide ? 66 : 50, portraits, canZoom(i) ? { on: ui.zoom === i, key: n + 1 } : null, ui.away.has(i)));
     paint(p, piles(view, i));
     return [i, place];
   });

@@ -56,7 +56,7 @@ pub use point::Point;
 pub use reveal::Last;
 pub use show::{Show, Shown};
 pub use sync::{CardMove, CardResolution, CardShow, LibraryEdge, Pointed, ShowKind, ZonePlace};
-pub use undo::Undo;
+pub use undo::{Mark, Marks, Undo};
 
 /// Something a seat does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

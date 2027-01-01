@@ -1373,3 +1373,44 @@ fn a_card_keeps_its_pictures_and_a_copy_takes_the_face_it_shows() {
     let buried = left.find(|o| o.zone == Graveyard).unwrap();
     assert_eq!(buried.facts[cards::PICTURES].value, pictures);
 }
+
+#[test]
+fn a_log_marks_what_stays_what_was_put_back_and_only_the_cards_a_seat_saw() {
+    let mut start = game(2);
+    let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");
+    add(&mut start, 0, Library, "A", "Creature");
+    let mut t = Table::new(start, 1).unwrap();
+
+    let die = act(&mut t, 0, Action::Chance(Chance::Die { sides: 6 }));
+    let tapped = act(&mut t, 0, change(&[bear], Change::Tap(true)));
+    let top = Action::Move(Move {
+        from: Source::Top { seat: 0, count: 1 },
+        to: To {
+            seat: 0,
+            zone: Hand,
+            place: Place::Top,
+            tapped: false,
+            face_down: false,
+        },
+    });
+    let draw = act(&mut t, 0, top);
+    let shuffle = act(&mut t, 0, Action::Shuffle(0));
+    let turn = act(&mut t, 0, Action::NextTurn);
+
+    let marks = t.marks();
+    let stays = [die, tapped, draw, shuffle, turn].map(|line| marks.of(1, line).stays);
+    assert_eq!(stays, [true, false, false, true, false]);
+    assert_eq!(marks.of(1, tapped).cards, [bear]);
+    assert_eq!(marks.of(0, draw).cards.len(), 1);
+    assert_eq!(marks.of(1, draw).cards, []);
+    assert!(marks.of(1, turn).turn && !marks.of(1, tapped).turn);
+    assert_eq!(marks.put_back(), []);
+
+    undo(&mut t, 1, turn, None);
+    undo(&mut t, 0, tapped, None);
+    assert_eq!(t.marks().put_back(), [tapped, turn]);
+    // Putting the putting back back leaves the line standing again.
+    let again = t.lines().last().unwrap().seq;
+    undo(&mut t, 0, again, None);
+    assert_eq!(t.marks().put_back(), [turn, again]);
+}

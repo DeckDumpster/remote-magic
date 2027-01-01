@@ -4,10 +4,12 @@ import { pile, who } from "./card.js";
 import { esc, picture, PLAYER, tip } from "./text.js";
 
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const OFF = svg("M4 4l16 16M9 7l2-2a4 4 0 0 1 6 6l-2 2M15 17l-2 2a4 4 0 0 1-6-6l2-2");
 const EYE = svg("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"), BACK = svg("M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5");
 
 // `zoom` is the button that zooms in on this seat, where there is one: whether it is zoomed, and its key.
-export function hud(view, seat, size, portraits, zoom) {
+// `away` says this player has lost connection.
+export function hud(view, seat, size, portraits, zoom, away) {
   const p = view.players[seat], mine = seat === view.you, name = who(view, seat);
   const commanders = view.facts.commanders?.value ?? {};
   const hits = Object.entries(p.facts?.commander_damage?.value ?? {})
@@ -18,7 +20,7 @@ export function hud(view, seat, size, portraits, zoom) {
     .join("") + (p.counters?.poison ? `<i style="--p:#7bd66b" ${tip(`${p.counters.poison} of 10 poison`)}>☠ ${p.counters.poison}</i>` : "");
   const hand = mine ? 0 : pile(view, "hand", seat).length;
   const label = zoom?.on ? "Show everyone" : `Zoom in on ${name}`;
-  return `<div class="facewrap"><div class="face" role="img" data-face="${seat}" style="--s:${size}px;--p:${PLAYER[seat]};${picture(portraits[seat])}" aria-label="${esc(name)}, ${p.life} life"><span class="lifeN">${p.life}</span></div></div>
+  return `<div class="facewrap"><div class="face" role="img" data-face="${seat}" style="--s:${size}px;--p:${PLAYER[seat]};${picture(portraits[seat])}" aria-label="${esc(name)}, ${p.life} life"><span class="lifeN">${p.life}</span></div>${away ? `<i class="away" aria-label="${esc(name)} has lost connection" ${tip("Connection lost")}>${OFF}</i>` : ""}</div>
     <div class="who">${mine ? "" : `<span>${esc(name)}</span>`}${zoom ? `<button class="zoom icon" data-zoom="${seat}" aria-label="${esc(label)}" ${tip(label, `Key ${zoom.on ? "Esc" : zoom.key}`)}>${zoom.on ? BACK : EYE}</button>` : ""}${hits ? `<div class="cmdr">${hits}</div>` : ""}</div>
     ${mine ? "" : `<div class="backs" data-hand="${seat}" ${tip(`${hand} in hand`)}>${`<div class="back"></div>`.repeat(Math.min(hand, 9))}<b>${hand}</b></div>`}`;
 }

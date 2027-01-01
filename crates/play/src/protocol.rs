@@ -107,6 +107,15 @@ pub struct LogEntry {
     pub by: Option<Seat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undoes: Option<Seq>,
+    /// It can never be put back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stays: bool,
+    /// It passed the turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn: bool,
+    /// The cards it changed that this seat may light.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<ObjectId>,
 }
 
 /// The diff between two [`record::View`] snapshots for one seat.
@@ -218,6 +227,8 @@ pub enum ClientMsg {
         #[serde(default)]
         how: Option<String>,
     },
+    /// Answers a `ping`.
+    Pong,
 }
 
 /// Messages sent by the server over the WebSocket.
@@ -237,6 +248,9 @@ pub enum ServerMsg {
         seq: Seq,
         view: Box<View>,
         log: Vec<LogEntry>,
+        /// The lines that have been put back.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        undone: Vec<Seq>,
     },
     Update {
         seq: Seq,
@@ -248,6 +262,9 @@ pub enum ServerMsg {
         pointed: Option<Pointed>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shown: Option<CardShow>,
+        /// The lines that have been put back, as they stand after this one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        undone: Vec<Seq>,
     },
     Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,6 +295,12 @@ pub enum ServerMsg {
         seq: Seq,
         how: String,
     },
+    /// The seats with no connection.
+    Away {
+        seats: Vec<Seat>,
+    },
+    /// Asks for a `pong`, to hear that the connection still carries.
+    Ping,
 }
 
 // Custom Deserialize avoids serde's internally-tagged `Content` buffer, which rejects integer map
@@ -318,12 +341,15 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     seq: Seq,
                     view: Box<View>,
                     log: Vec<LogEntry>,
+                    #[serde(default)]
+                    undone: Vec<Seq>,
                 }
                 let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
                 Ok(ServerMsg::Snapshot {
                     seq: b.seq,
                     view: b.view,
                     log: b.log,
+                    undone: b.undone,
                 })
             }
             "update" => {
@@ -338,6 +364,8 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     pointed: Option<Pointed>,
                     #[serde(default)]
                     shown: Option<CardShow>,
+                    #[serde(default)]
+                    undone: Vec<Seq>,
                 }
                 let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
                 Ok(ServerMsg::Update {
@@ -347,6 +375,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     moves: b.moves,
                     pointed: b.pointed,
                     shown: b.shown,
+                    undone: b.undone,
                 })
             }
             "reply" => {
@@ -410,9 +439,27 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     how: b.how,
                 })
             }
+            "away" => {
+                #[derive(Deserialize)]
+                struct Body {
+                    seats: Vec<Seat>,
+                }
+                let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
+                Ok(ServerMsg::Away { seats: b.seats })
+            }
+            "ping" => Ok(ServerMsg::Ping),
             other => Err(D::Error::unknown_variant(
                 other,
-                &["lobby", "snapshot", "update", "reply", "undo_info", "ended"],
+                &[
+                    "lobby",
+                    "snapshot",
+                    "update",
+                    "reply",
+                    "undo_info",
+                    "ended",
+                    "away",
+                    "ping",
+                ],
             )),
         }
     }

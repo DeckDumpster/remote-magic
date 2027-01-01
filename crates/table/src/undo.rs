@@ -542,6 +542,71 @@ fn was_of(o: &Object) -> Option<ObjectId> {
     })
 }
 
+/// What a log shows of its lines beside their words.
+pub struct Marks<'a> {
+    history: History,
+    lines: &'a [Line],
+}
+
+/// What a log shows of one line beside its words, to one seat.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Mark {
+    /// It can never be put back.
+    pub stays: bool,
+    /// It passed the turn.
+    pub turn: bool,
+    /// The cards it changed that the seat saw then and has not lost track of since, by the ids
+    /// it left them with.
+    pub cards: Vec<ObjectId>,
+}
+
+impl<'a> Marks<'a> {
+    pub(crate) fn new(lines: &'a [Line]) -> Marks<'a> {
+        Marks {
+            history: History::new(lines),
+            lines,
+        }
+    }
+
+    /// The lines that have been put back, all of each.
+    pub fn put_back(&self) -> Vec<Seq> {
+        let done = self.history.done.iter().enumerate();
+        done.filter(|(_, d)| d.whole_undone)
+            .map(|(seq, _)| seq as Seq)
+            .collect()
+    }
+
+    /// Line `seq` for `seat`.
+    pub fn of(&self, seat: Seat, seq: Seq) -> Mark {
+        let index = usize::try_from(seq).unwrap_or(usize::MAX);
+        let (Some(done), Some(What::Event(event))) = (
+            self.history.done.get(index),
+            self.lines.get(index).map(|l| &l.what),
+        ) else {
+            return Mark::default();
+        };
+        let moved: Option<Vec<ObjectId>> = read(event, MOVED);
+        // The same test `plan` makes, and a line that changed nothing, such as a die.
+        let stays = done.shuffle
+            || moved
+                .as_ref()
+                .is_none_or(|m| m.is_empty() && event.sets.is_empty());
+        let mut cards = moved.unwrap_or_default();
+        if let Some(mut after) = State::at(self.lines, seq) {
+            event.sets.iter().for_each(|s| after.apply(s));
+            cards.retain(|id| {
+                after.objects.get(id).is_some_and(|o| sees(&o.seen, seat))
+                    && !self.history.lost(seq, seat, self.history.card(*id))
+            });
+        }
+        Mark {
+            stays,
+            turn: event.name == "next_turn",
+            cards,
+        }
+    }
+}
+
 pub(crate) fn last_on(lines: &[Line], seat: Seat, id: ObjectId) -> Option<Seq> {
     let history = History::new(lines);
     let card = history.card(id);
