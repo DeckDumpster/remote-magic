@@ -38,7 +38,10 @@ add("y", "Tidy your cards", play.tidy);
 add("n", "Next turn, or pass that of a player who has lost connection", play.nextTurn);
 add("z", "Undo", () => (ui.sel.size ? play.undo([...ui.sel]) : play.undoLast()));
 onCards("t", "Tap or untap", (ids) => play.tap(ids.filter(play.onBoard)));
-onCards("+", "Add a +1/+1 counter", (ids) => play.count(ids.filter(play.onBoard), 1));
+const counter = (ids) => play.count(ids.filter(play.onBoard), 1);
+onCards("+", "Add a +1/+1 counter", counter);
+// "+" without Shift.
+onCards("=", "Add a +1/+1 counter", counter);
 onCards("-", "Take off a +1/+1 counter", (ids) => play.count(ids.filter(play.onBoard), -1));
 onCards("g", "To the graveyard", (ids) => play.move(ids, "graveyard"));
 onCards("e", "To exile", (ids) => play.move(ids, "exile"));

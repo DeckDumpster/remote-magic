@@ -1,7 +1,7 @@
 // The Settings menu, on your side of the table and beside your name while the table waits: your
 // name, sound, the keys, leaving and ending the game.
 import { end } from "../connect.js";
-import { drawn, keys, same } from "../lists.js";
+import { drawn, keys } from "../lists.js";
 import { myName } from "../lobby.js";
 import * as play from "../play.js";
 import * as sound from "../sound.js";
@@ -16,11 +16,7 @@ const label = (key) => (key === "Escape" ? "Esc" : key.toUpperCase());
 // Every key there is, those that do one thing on one line.
 function keyList() {
   const lines = new Map();
-  for (const { key, says } of keys) {
-    const line = lines.get(says) ?? new Set();
-    lines.set(says, line.add(key));
-    for (const [other, means] of Object.entries(same)) if (means === key) line.add(other);
-  }
+  for (const { key, says } of keys) lines.set(says, (lines.get(says) ?? new Set()).add(key));
   const rows = [...lines].map(([says, line]) => `<dt>${[...line].map((key) => `<kbd data-key="${esc(key)}">${esc(label(key))}</kbd>`).join("")}</dt><dd>${esc(says)}</dd>`);
   return `<div class="row"><em>Keys. Those for a card take the ones selected, or else the one under the pointer.</em></div><dl class="keys">${rows.join("")}</dl>`;
 }
