@@ -21,7 +21,14 @@ Decided by the owner on the mock-up, 2026-12-31. `mockup/` shows each of these w
 - **Every icon explains itself** on pointing.
 - **Every dialog and menu** looks like the rest of the table.
 - **A game starts as it does in person.** Everyone rolls a d20, and every player sees all the rolls in the middle of the table; ties for highest roll again. The highest chooses: **Play first** or **Draw first** with two players, and who goes first with more. Anyone may choose for a winner who has lost connection. No hand is dealt until then. The rolls then leave the table, and are read in the log. Nothing is skipped or drawn for anyone on turn 1.
-- **A deck sent from deckdumpster waits under Your decks**, by name, where a table waits to begin. A click puts its list in the deck box, or in the second box once that is open and the first is filled. The newest goes into an empty first box by itself. Nothing is sent until **Use this deck**. Any deck can be removed.
+Asked for on 2027-01-01, after the live site was tried; the mock-up does not show it.
+
+- **Nobody is asked for a name.** Opening a table's link takes a seat at once. The name is the one deckdumpster has, or the account's, or **Player 2** by the seat's place; Settings changes it, and that change is kept.
+- **Starting a table asks one thing**, how much life: **20** or **40, for Commander**. Neither is chosen beforehand, and pressing one starts the table.
+- **A waiting table asks which deck.** Your decks in deckdumpster are listed by name with the commander, with a box to filter them when there are many. A click makes your seat ready, and another may be clicked until the game begins. Not signed in there, one button opens its sign-in, and the decks appear on coming back. Where there are none, or deckdumpster can't be reached, a line says so.
+- **Play this deck** in deckdumpster makes your seat ready with that deck: at the waiting table you joined last, or else at a new one, after the question of life.
+- **Pasting is out of the way** under **Paste a list**, which stands open where no deckdumpster is set. It takes a text list or the CSV a deckdumpster deck page downloads, and holds the second deck for Jumpstart. A deck with lines that can't be read is put there with those lines marked.
+- **A deck sent from deckdumpster also waits there under Your decks**, by name. A click puts its list in the deck box, or in the second box once that is open and the first is filled. The newest goes into an empty first box by itself. Any deck can be removed.
 
 Asked for in issue #40; the mock-up does not show it.
 

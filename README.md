@@ -36,6 +36,11 @@ site's own followed by `/auth/callback`.
 With none of them set there is no sign-in. With only some, or a provider that can't be reached, the
 server does not start and says why, naming every setting still missing.
 
+`PLAY_DECKDUMPSTER_URL`, such as `https://deckdumpster.example`, is the address of the deckdumpster
+whose decks a waiting table lists, read by the player's browser with their own sign-in there. Unset,
+the page does not show that part, and a deploy succeeds without it. On the host it is one more line
+of `~/.config/play/play.env`.
+
 ## Hosting
 
 A commit that lands on `main` and passes CI is running at <https://play.dumpster.cards> a few minutes

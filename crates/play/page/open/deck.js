@@ -1,6 +1,6 @@
 // At `/deck`: keeps the deck named after the `#`, which the browser sends to no server, and goes on
 // to the table.
-import { keep } from "./decks.js";
+import { keep, send } from "./decks.js";
 
 // The most characters of each, once decoded.
 const MOST = { name: 200, list: 32000 };
@@ -22,6 +22,7 @@ function receive(fragment) {
   if ([...name].length > MOST.name || [...list].length > MOST.list) return "This deck is too long to keep, so no deck was kept.";
   try {
     keep(name, list);
+    send(list);
   } catch {
     return "This browser would not keep the deck.";
   }

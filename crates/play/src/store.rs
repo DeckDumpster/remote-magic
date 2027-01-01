@@ -41,6 +41,12 @@ pub struct SeatRecord {
     /// Who holds the seat: a signed-in account's `sub`, or without sign-in a hash of the browser's
     /// cookie.
     pub person: String,
+    /// Whether the player has changed the name themselves, which nothing else then writes over.
+    #[serde(default)]
+    pub chosen_name: bool,
+    /// Where this taking of a seat comes among all of them, the later the higher.
+    #[serde(default)]
+    pub joined: u64,
     /// The player's decks as one, once their lists have been read without a mistake.
     #[serde(default)]
     pub deck: Option<Deck>,

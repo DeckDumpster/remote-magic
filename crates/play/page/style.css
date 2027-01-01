@@ -138,8 +138,7 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 #lobby{position:fixed;inset:0;z-index:40;overflow:auto;display:flex;padding:24px;user-select:text;-webkit-user-select:text;background:radial-gradient(ellipse at 50% 40%,#2a2036,#08070a 70%)}
 #lobby .panel{margin:auto;width:min(760px,100%);display:grid;gap:12px;padding:22px 26px;border-radius:14px;background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d}
 #lobby h1{margin:0;font-size:20px;color:var(--gold)}#lobby p{margin:0;color:var(--dim)}#lobby p:empty{display:none}#lobby form{display:grid;gap:12px;justify-items:start}
-#lobby input:not([type=radio]),#lobby textarea{font:inherit;color:var(--ink);background:#0007;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
-#lobby fieldset{border:1px solid var(--line);border-radius:8px;display:flex;gap:18px}
+#lobby input,#lobby textarea{font:inherit;color:var(--ink);background:#0007;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
 #lobby button{padding:6px 14px}#lobby .refused,#lobby .wrong{color:#ff9b8f}
 #lobby .invite,#lobby .row{display:flex;gap:8px}#lobby .invite input{flex:1}
 #lobby .seats,#lobby .wrong{list-style:none;margin:0;padding:0;display:grid;gap:4px;align-content:start}
@@ -148,6 +147,11 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 #lobby .wrong{max-height:170px;overflow:auto;font-size:13px}
 #lobby .sent{display:grid;gap:6px;width:100%}#lobby h2{margin:0;font-size:14px;color:var(--dim)}#lobby .sent ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}#lobby .sent li{display:flex;gap:2px;min-width:0}#lobby .sent [data-put]{overflow-wrap:anywhere}
 #lobby [data-begin]{justify-self:center;font-size:16px}
+#lobby .lives{justify-content:center;flex-wrap:wrap}#lobby .lives button{font-size:20px;padding:12px 28px;min-width:150px}
+#lobby .choose,#lobby .pick{display:grid;gap:10px;min-width:0}#lobby .pick [data-signin]{justify-self:start}
+#lobby .theirs{list-style:none;margin:0;padding:0 0 3px;display:grid;gap:6px;max-height:320px;overflow:auto}#lobby .theirs button{width:100%;text-align:left;overflow-wrap:anywhere}#lobby .theirs span{margin-left:8px;font-weight:400;color:var(--dim)}#lobby .theirs [aria-pressed=true]{outline:2px solid var(--good);outline-offset:-2px}
+#lobby summary{cursor:pointer;font-weight:700;color:var(--dim)}#lobby details[open] summary{margin-bottom:10px}
+@media(max-width:600px){#lobby{padding:10px}#lobby .panel{padding:16px 14px}#lobby .list{grid-template-columns:1fr}#lobby .invite input{min-width:0}#lobby .row{flex-wrap:wrap}}
 
 /* the log, and what stands on your side for leaving */
 #turn.pass{font-size:12px}.stand.logs{top:264px}
