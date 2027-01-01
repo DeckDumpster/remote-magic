@@ -156,6 +156,7 @@ dlg.addEventListener("cancel", (event) => {
 });
 
 dlg.addEventListener("close", () => {
+  if (dlg.open) return;
   mode = null;
   dlg.innerHTML = "";
 });
