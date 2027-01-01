@@ -2600,7 +2600,8 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
         let buttons = count(page, "#opening [data-first]").await;
         assert_eq!(buttons, if seat == won { 4 } else { 0 });
         // Nothing else stands there to be used, but the log.
-        assert_eq!(count(page, "#turn, #me .stand:not([data-log])").await, 0);
+        let usable = "[...document.querySelectorAll('#turn, #me .stand:not([data-log]), .lifeB')].filter((e) => e.offsetParent).length";
+        assert_eq!(number(page, usable).await, 0);
     }
     let first = (won + 1) % 4;
     tap_on(&pages[won], &format!("#opening [data-first=\"{first}\"]")).await;

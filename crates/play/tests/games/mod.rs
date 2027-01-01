@@ -216,8 +216,8 @@ struct Game {
 }
 
 impl Game {
-    /// Starts a table at 40 life in the first browser, seats the others at its link, and begins
-    /// once each has pasted a Commander list.
+    /// Starts a table at 40 life in the first browser, seats the others at its link, begins once
+    /// each has pasted a Commander list, and has the winner of the roll choose.
     async fn start(seats: Seat) -> Self {
         let dir = TempDir::new().unwrap();
         let server = Serving::start(dir.path(), 1).await;
@@ -258,6 +258,10 @@ impl Game {
         let ready = "document.querySelector('#lobby [data-begin]')?.disabled === false";
         until(&pages[0], ready).await;
         tap_on(&pages[0], "#lobby [data-begin]").await;
+        // Whoever wins the roll has Ann go first, which the script of the game counts on.
+        let won = winner(&pages[0]).await;
+        until(&pages[won], &there("#opening [data-first=\"0\"]")).await;
+        tap_on(&pages[won], "#opening [data-first=\"0\"]").await;
 
         let game = Self {
             server,
@@ -645,8 +649,9 @@ impl Game {
         let turns = record::turns(&lines);
         let last = *turns.keys().next_back().unwrap();
         assert!(last >= 8, "only {last} turns");
+        // Turn 0 is the table as it waited for someone to go first.
         assert!(
-            turns.keys().copied().eq(1..=last),
+            turns.keys().copied().eq(0..=last),
             "a turn has no whole state"
         );
         let whole = lines.iter().filter(|l| matches!(l.what, What::State(_)));
