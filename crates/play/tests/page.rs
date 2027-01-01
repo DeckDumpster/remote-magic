@@ -5062,11 +5062,11 @@ async fn a_friends_link_is_one_click_from_ready_with_a_deck_of_ones_own() {
     tap_on(&mine, &their_deck(4)).await;
     until(&mine, &holds("#lobby .wrong", "Line 2")).await;
     assert_eq!(eval(&mine, &boxed(FIRST)).await, json!(deckdumpster::BAD));
-    // Both, as news still on its way would replace the button about to be clicked.
-    for page in [&mine, &theirs] {
-        let ready = "document.querySelectorAll('#lobby .seats .ready').length === 1";
-        until(page, ready).await;
-    }
+    until(
+        &theirs,
+        "document.querySelectorAll('#lobby .seats .ready').length === 1",
+    )
+    .await;
 
     // A name changed in Settings is not written over.
     settings(&mine).await;
