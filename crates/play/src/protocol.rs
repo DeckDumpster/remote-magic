@@ -69,6 +69,9 @@ pub struct JoinTableReq {
     /// As in [`CreateTableReq`].
     #[serde(default)]
     pub name: Option<String>,
+    /// A seat the caller's account already holds, to go back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<Seat>,
 }
 
 /// A name another site knows the player by.
@@ -94,6 +97,9 @@ pub struct TableInfoResp {
     pub started: bool,
     /// The caller's own seat, if they have one here.
     pub you: Option<Seat>,
+    /// Where this browser has no seat, those the caller's account holds.
+    #[serde(default)]
+    pub held: Vec<Seat>,
 }
 
 /// What the page is told of the caller.
@@ -101,7 +107,7 @@ pub struct TableInfoResp {
 pub struct MeResp {
     /// The address of the deckdumpster that decks are read from, if one is set.
     pub deckdumpster: Option<String>,
-    /// The link of the waiting table the caller joined last, if they have a seat at any.
+    /// The link of the waiting table the caller had open last, if they have a seat at any.
     pub table: Option<String>,
 }
 

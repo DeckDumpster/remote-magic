@@ -6,7 +6,9 @@ never leave the server.
 
 ## Who is asking
 
-A seat belongs to a person, and no request, answer or address names one by a secret.
+A seat belongs to a person, and no request, answer or address names one by a secret. A browser is
+known by the `play_browser` cookie (`HttpOnly`, `SameSite=Lax`) the server sets on one that has
+none, and the server keeps only its hash, in the table's seats file and never in the game record.
 
 - **With sign-in** (the `PLAY_OIDC_*` settings of `dumpster-kit-oidc`), the person is the signed-in
   account's `sub`, carried by the kit's session cookie. The kit's `/auth/login`, `/auth/callback`,
@@ -14,9 +16,17 @@ A seat belongs to a person, and no request, answer or address names one by a sec
   `/page/open/`, and everything else needs a session of an account in
   the required group: without one, a `GET` is sent to sign in (`303`) and back again, and anything
   else is `401`; outside the group, everything is `403` with the kit's "Access denied" page.
-- **Without sign-in**, the person is the browser, known by the `play_browser` cookie (`HttpOnly`,
-  `SameSite=Lax`) the server sets on a browser that has none. The server keeps only its hash, and
-  listens on this machine only.
+- **Without sign-in**, the person is the browser, and the server listens on this machine only.
+
+### An account's seats
+
+With sign-in, one account may hold several seats at a table, and each of its browsers shows one of
+them: that is the browser's own seat, which it keeps through reloads, lost connections, restarts
+and signing in again. Below, "the caller's seat" is that one. A browser of the account that has no
+seat at the table yet has none until it joins: it takes a new seat, or goes back to one the account
+holds. Several browsers may show one seat, and going back to a seat takes it from none of them.
+Without sign-in a browser has one seat. A table saved before seats had browsers takes every browser
+of its accounts as new to it.
 
 Either way, a request or socket whose `Origin` is not the server's own is `403` before anything
 else: the origin of `PLAY_OIDC_REDIRECT_URL` with sign-in, this machine's own addresses and port
@@ -37,7 +47,7 @@ The page at `/deck` needs no sign-in. It keeps the deck in the browser and goes 
 browser keeps the last eight, newest first; the same name sent again replaces the earlier one.
 
 The deck just sent is then given to the player's seat. Where they have one at a waiting table, `/`
-goes to the one joined last; otherwise it asks how much life, and the deck is given at the table
+goes to the one they had open last; otherwise it asks how much life, and the deck is given at the table
 that starts, or at a friend's whose link the same tab follows first.
 
 The name may be 200 characters and the list 32,000, both after decoding. A longer one, a link
@@ -100,7 +110,8 @@ Response (`200 OK`):
 { "deckdumpster": "https://deckdumpster.example", "table": "/table/<join_id>" }
 ```
 `deckdumpster` is the address decks are read from, or `null` where none is set. `table` is the link
-of the waiting table the caller took a seat at last, or `null` where they have a seat at none.
+of the waiting table the caller had open last (took a seat at, or opened a connection to), of those
+they have a seat at, or `null` where they have a seat at none.
 
 ### Create a table
 
@@ -127,6 +138,17 @@ Response (`201 Created`):
 
 Creates a lobby table seated with the creator at seat `0`.
 
+### How long a table waits
+
+A table whose game has not begun is removed once it has gone an hour with no connection from any of
+its seats, whether or not the server ran all that time. While one is connected, the server notes it
+in the table's file every minute, so a table open when the server stops has its hour from within a
+minute of then. One saved before tables were timed has its hour from the first start that finds it.
+A table whose game has begun is never removed this way.
+
+A table that is removed, by this or because its last seat was left, is from then on one the server
+does not have: `404` everywhere.
+
 ### Read lobby info
 
 `GET /api/tables/{join_id}`
@@ -138,11 +160,15 @@ Response (`200 OK`):
   "life": 40,
   "seats": [{ "seat": 0, "name": "Alice", "ready": true }, { "seat": 1, "name": "Bob", "ready": false }],
   "started": false,
-  "you": null
+  "you": null,
+  "held": []
 }
 ```
 
-`you` is the caller's own seat, or `null`. The names are those the seats go by now. Returns
+`you` is the caller's own seat, or `null`. `held` lists the seats the caller's account holds while
+this browser has none of them, such as `[0, 2]`, and is otherwise empty. The page asks which to go
+back to, or whether to take another while there is room; where there is no room and the account
+holds one seat, it goes back to it unasked. The names are those the seats go by now. Returns
 `404 Not Found` if the table does not exist, and `410 Gone` if it has ended while this server has
 run, with who ended it: `{ "seat": 1, "name": "Bob" }`. Never says who holds a seat.
 
@@ -150,11 +176,15 @@ run, with who ended it: `{ "seat": 1, "name": "Bob" }`. Never says who holds a s
 
 `POST /api/tables/{join_id}/join`
 
-Request:
+Request, for a new seat:
 ```json
 {}
 ```
-`name` may be given, and is taken as for a new table.
+`name` may be given, and is taken as for a new table. Or, to go back to a seat the caller's account
+holds:
+```json
+{ "seat": 1 }
+```
 
 Response (`200 OK`):
 ```json
@@ -167,11 +197,26 @@ Response (`200 OK`):
 }
 ```
 
-Seats the caller in seat order (`1`, `2`, `3`) up to four seats. A person who already has a seat
-here is answered with it, and with the name it goes by now, also once the table is full or the game
-has begun. Otherwise refused with `409 Conflict` if the
-table already has four seats or has already begun, `400 Bad Request` for an empty name, and
+A browser that has a seat here is answered with it, whatever it asks, and with the name the seat
+goes by now, also once the table is full or the game has begun.
+
+Otherwise `seat` takes the browser back to that seat, at any time, and is `403 Forbidden` where the
+caller does not hold it. Without `seat`, the caller takes the first free seat (`0` to `3`), up to
+four seats. Where the account already holds a seat, the new one's name has the first number from 2
+that makes a name no seat goes by: `Bob 2`, then `Bob 3`. A seat with no name to number is called by
+its place, numbered only if another seat goes by that. This is refused with `409 Conflict` if
+the table already has four seats or has already begun, and `400 Bad Request` for an empty name.
 `404 Not Found` if no such table exists. Connected lobby sockets receive an updated `lobby` message.
+
+### Leave a waiting table
+
+`POST /api/tables/{join_id}/leave`
+
+No body. Frees the caller's own seat, with its name and deck, and closes that seat's connections.
+Another seat of the same account is kept; every browser that showed the one left has none from then.
+The other seats keep their numbers, and are sent `lobby`. The last seat to leave takes the table
+with it. Response: `204 No Content`. `403 Forbidden` without a seat here, `404 Not Found`, `409
+Conflict` once the game has begun.
 
 ### Offer a seat a name
 
@@ -180,7 +225,8 @@ table already has four seats or has already begun, `400 Bad Request` for an empt
 For the caller's own seat: the name another site knows them by.
 
 Request: `{ "name": "Bob" }`. Response: `204 No Content`. The seat takes the name unless its player
-has changed it themselves with `rename`, which is kept. `400 Bad Request` for an empty name,
+has changed it themselves with `rename`, which is kept. A further seat of an account takes it with a
+number, the one it has where that is free: `Bob 2`. `400 Bad Request` for an empty name,
 `403 Forbidden` without a seat here, `404 Not Found`, `409 Conflict` once the game has begun.
 
 ### Give a seat its deck
@@ -220,7 +266,9 @@ a wrong line. A seat is
 
 `POST /api/tables/{join_id}/begin`
 
-No body. Any seated player may begin once at least two players are seated and each has a deck. Commanders start in the
+No body. Any seated player may begin once at least two players are seated and each has a deck. Where
+seats that were left have made gaps, the seats are first numbered again from `0` in their order, and
+`lobby` tells each connection its number. Commanders start in the
 command zone, every other card in its owner's library, and each seat rolls a d20 for who chooses who
 goes first; seats tied for highest roll again until one is highest. Nothing is shuffled or dealt yet:
 the turn is 0 and nobody is active. Each seat's player fact `tokens`, the tokens its deck makes, is
@@ -344,7 +392,9 @@ Answers a `ping`. It carries no `id` and gets no reply.
 The server sends each connection a `ping` every 5 seconds, and closes one it has heard nothing from
 for 15. A page that has heard nothing for 15 seconds takes its connection as lost, and opens another
 a second later, asking `GET /api/tables/{join_id}` first: `410` means the game has ended, and says who ended it; `404` that the server does
-not have the table, which the page says while it goes on trying. What was
+not have the table. For a game the page says so while it goes on trying, as a damaged one may be
+repaired; a table that was still waiting is gone, so the page says so, offers a new one and stops.
+An answer whose `you` is `null` means the seat was left, which the page says, and it stops. What was
 sent and not answered is not sent again; the `snapshot` on return shows whether it counted.
 
 ### Server -> Client
