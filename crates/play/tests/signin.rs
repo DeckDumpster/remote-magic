@@ -10,7 +10,7 @@ use async_tungstenite::tokio::connect_async;
 use dumpster_kit_oidc::testing::{CLIENT_ID, CLIENT_SECRET, FakeProvider, GROUP, TokenSpec};
 use dumpster_kit_oidc::{OidcConfig, SESSION_COOKIE};
 use futures_util::StreamExt;
-use play::protocol::{CreateTableResp, ServerMsg, TableInfoResp};
+use play::protocol::{CreateTableResp, JoinTableResp, ServerMsg, TableInfoResp};
 use play::{Config, Server, SignIn, parse_listen_addr, store};
 use serde_json::json;
 use tempfile::TempDir;
@@ -91,10 +91,13 @@ impl Site {
         get(self.addr, &back, &[("cookie", &flow)]).await
     }
 
-    /// The session cookie of `who`, a member of the group.
+    /// The cookies of a browser that has not been here, signed in as `who`, a member of the group:
+    /// the session's and the one that names the browser.
     async fn sign_in(&self, who: &str) -> String {
         let done = self.approve("/", account(who)).await;
-        done.cookie(SESSION_COOKIE)
+        let session = done.cookie(SESSION_COOKIE);
+        let page = get(self.addr, "/", &[("cookie", &session)]).await;
+        format!("{session}; {}", page.cookie(play::BROWSER_COOKIE))
     }
 
     /// The status a socket to `table` is refused with, or the socket.
@@ -332,20 +335,15 @@ async fn a_seat_is_its_accounts_alone_and_lasts_a_restart() {
     let mut to_ann = vec![deck(&site, &ann, &table).await];
     let to_bo = join(&site, &bo, &table, "Bo").await;
 
-    // The same account in another browser has the same seat, not a second one.
+    // The same account in another browser takes a seat of its own, told apart by a number.
     let elsewhere = site.sign_in("ann").await;
-    assert_eq!(info(&site, &elsewhere, &table).await.you, Some(0));
-    let path = format!("/api/tables/{table}/join");
-    let again = post(
-        site.addr,
-        &path,
-        &[("cookie", &elsewhere)],
-        json!({ "name": "Ann again" }),
-    )
-    .await;
-    assert_eq!(again.status, 200);
-    assert_eq!(info(&site, &ann, &table).await.seats.len(), 2);
-    to_ann.push(again.body);
+    let told = info(&site, &elsewhere, &table).await;
+    assert_eq!((told.you, told.held), (None, vec![0]));
+    to_ann.extend(join(&site, &elsewhere, &table, "Ann").await);
+    let told = info(&site, &ann, &table).await;
+    assert_eq!((told.you, told.held), (Some(0), vec![]));
+    let names: Vec<_> = told.seats.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Ann", "Bo", "Ann 2"]);
 
     // A restart in the lobby keeps seat and deck.
     let site = site.restart(dir.path(), |_| {}).await;
@@ -367,7 +365,8 @@ async fn a_seat_is_its_accounts_alone_and_lasts_a_restart() {
     // Someone else, signed in, gets nothing of the running game.
     let cy = site.sign_in("cy").await;
     let headers = [("cookie", cy.as_str())];
-    assert_eq!(info(&site, &cy, &table).await.you, None);
+    let told = info(&site, &cy, &table).await;
+    assert_eq!((told.you, told.held), (None, vec![]));
     assert!(matches!(site.socket(&table, &headers).await, Err(403)));
     let refused = [409, 403, 403];
     for ((path, body), status) in posts(&table).into_iter().skip(1).zip(refused) {
@@ -375,18 +374,20 @@ async fn a_seat_is_its_accounts_alone_and_lasts_a_restart() {
         assert_eq!(answer.status, status, "{path}");
     }
 
-    // A restart in the game keeps the seat, for the full table's own players too.
+    // A restart in the game keeps each browser its own seat.
     let site = site.restart(dir.path(), |_| {}).await;
-    assert_eq!(info(&site, &elsewhere, &table).await.you, Some(0));
+    assert_eq!(info(&site, &ann, &table).await.you, Some(0));
+    assert_eq!(info(&site, &elsewhere, &table).await.you, Some(2));
     let mut heard = to_bo;
     heard.push(frame);
-    for (cookie, seat, told) in [(&bo, 1u8, &mut heard), (&ann, 0u8, &mut to_ann)] {
+    for (cookie, seat) in [(&bo, 1u8), (&ann, 0), (&elsewhere, 2)] {
         let socket = site.socket(&table, &[("cookie", cookie)]).await;
         let (message, frame) = socket.ok().unwrap().hear().await;
         assert!(
             matches!(&message, ServerMsg::Snapshot { view, .. } if view.you == seat),
             "{frame}"
         );
+        let told = if seat == 1 { &mut heard } else { &mut to_ann };
         told.push(frame);
     }
 
@@ -397,11 +398,97 @@ async fn a_seat_is_its_accounts_alone_and_lasts_a_restart() {
     }
     let record = std::fs::read_to_string(store::running_path(dir.path(), 1)).unwrap();
     assert!(!record.contains("account-") && !record.contains("@private"));
+    for seat in store::read_seats(dir.path(), 1).unwrap().seats {
+        assert!(seat.browsers.iter().all(|b| !record.contains(b)));
+    }
     let seats = std::fs::read_to_string(store::seats_path(dir.path(), 1)).unwrap();
     assert!(
         !seats.contains("@private") && !seats.contains("secret"),
         "{seats}"
     );
+}
+
+/// What `join` with `body` answers.
+async fn ask(site: &Site, cookie: &str, table: &str, body: serde_json::Value) -> Answer {
+    let path = format!("/api/tables/{table}/join");
+    post(site.addr, &path, &[("cookie", cookie)], body).await
+}
+
+/// The seat `join` answers with.
+async fn seat(site: &Site, cookie: &str, table: &str, body: serde_json::Value) -> u8 {
+    let answer = ask(site, cookie, table, body).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    serde_json::from_str::<JoinTableResp>(&answer.body)
+        .unwrap()
+        .seat
+}
+
+#[tokio::test]
+async fn a_browser_shows_one_seat_and_goes_back_only_to_its_accounts_own() {
+    let dir = TempDir::new().unwrap();
+    let site = Site::start(dir.path()).await;
+    let ann = site.sign_in("ann").await;
+    let bo = site.sign_in("bo").await;
+    let table = create(&site, &ann, "Ann").await;
+    // A name in use is skipped.
+    assert_eq!(
+        seat(&site, &bo, &table, json!({ "name": "Ann 2" })).await,
+        1
+    );
+    let second = site.sign_in("ann").await;
+
+    // Before it has chosen, a browser sends no deck, begins nothing and has no socket.
+    let headers = [("cookie", second.as_str())];
+    for (path, body) in posts(&table).into_iter().skip(2) {
+        assert_eq!(post(site.addr, &path, &headers, body).await.status, 403);
+    }
+    assert!(matches!(site.socket(&table, &headers).await, Err(403)));
+
+    let another = json!({ "name": "Ann" });
+    assert_eq!(seat(&site, &second, &table, another.clone()).await, 2);
+    assert_eq!(info(&site, &ann, &table).await.seats[2].name, "Ann 3");
+    // Another tab has the same cookies, and so the same seat, whatever it asks.
+    for body in [another.clone(), json!({ "seat": 0 })] {
+        assert_eq!(seat(&site, &second, &table, body).await, 2);
+    }
+    // Signed in afresh, the browser is still in its seat.
+    let session = site.sign_in("ann").await;
+    let session = session.split("; ").next().unwrap();
+    let again = format!("{session}; {}", second.split("; ").nth(1).unwrap());
+    assert_eq!(info(&site, &again, &table).await.you, Some(2));
+
+    // Another account has no seat of Ann's by naming it.
+    let cy = site.sign_in("cy").await;
+    for wanted in [0, 2, 3] {
+        let answer = ask(&site, &cy, &table, json!({ "seat": wanted })).await;
+        assert_eq!(answer.status, 403, "{wanted}");
+    }
+
+    assert_eq!(seat(&site, &cy, &table, json!({ "name": "Cy" })).await, 3);
+    for who in [site.sign_in("ann").await, site.sign_in("dee").await] {
+        assert_eq!(ask(&site, &who, &table, another.clone()).await.status, 409);
+    }
+
+    // Going back does not put out the browser that had the seat.
+    let third = site.sign_in("ann").await;
+    assert_eq!(info(&site, &third, &table).await.held, [0, 2]);
+    assert_eq!(seat(&site, &third, &table, json!({ "seat": 0 })).await, 0);
+    for who in [&ann, &third] {
+        assert_eq!(info(&site, who, &table).await.you, Some(0));
+    }
+
+    // A table saved before seats had browsers opens, and each browser is a new one to it.
+    let path = store::seats_path(dir.path(), 1);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    for seat in saved["seats"].as_array_mut().unwrap() {
+        assert!(seat.as_object_mut().unwrap().remove("browsers").is_some());
+    }
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let site = site.restart(dir.path(), |_| {}).await;
+    let told = info(&site, &ann, &table).await;
+    assert_eq!((told.you, told.held), (None, vec![0, 2]));
+    assert_eq!(seat(&site, &ann, &table, json!({ "seat": 2 })).await, 2);
 }
 
 /// Every POST and the socket, from elsewhere and then from the site itself, as `who`.

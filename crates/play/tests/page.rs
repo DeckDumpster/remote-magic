@@ -3895,6 +3895,20 @@ struct Proxy {
 
 impl Proxy {
     async fn before(server: SocketAddr) -> Self {
+        Self::wired(server, true).await
+    }
+
+    /// For a server with sign-in, whose own address is the wire's.
+    async fn keeping_origin(server: SocketAddr) -> Self {
+        Self::wired(server, false).await
+    }
+
+    fn to(&self, server: SocketAddr) {
+        *self.to.lock().unwrap() = server;
+        self.set(Wire::Carries);
+    }
+
+    async fn wired(server: SocketAddr, rename: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (wire, watched) = watch::channel(Wire::Carries);
@@ -3909,6 +3923,7 @@ impl Proxy {
                     continue;
                 }
                 let (server, watched) = (*upstream.lock().unwrap(), watched.clone());
+                let origin = rename.then_some((addr, server));
                 let tape = Arc::new(Mutex::new(Vec::new()));
                 kept.lock().unwrap().push(tape.clone());
                 tokio::spawn(async move {
@@ -3919,7 +3934,7 @@ impl Proxy {
                         (near.into_split(), far.into_split());
                     let mut cut = watched.clone();
                     tokio::select! {
-                        () = pump(from_near, to_far, watched.clone(), Some((addr, server)), None) => {}
+                        () = pump(from_near, to_far, watched.clone(), origin, None) => {}
                         () = pump(from_far, to_near, watched, None, Some(tape)) => {}
                         () = async { drop(cut.wait_for(|w| *w == Wire::Cut).await) } => {}
                     }
@@ -3960,9 +3975,8 @@ async fn restart(live: &Live, proxy: &Proxy) {
         .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
         .await
         .unwrap();
-    *proxy.to.lock().unwrap() = listener.local_addr().unwrap();
+    proxy.to(listener.local_addr().unwrap());
     tokio::spawn(server.serve(listener));
-    proxy.set(Wire::Carries);
 }
 
 /// Carries bytes one way. Towards the server, `origin` is the wire's address and the server's:
@@ -4696,6 +4710,217 @@ async fn two_packs_sent_one_after_the_other_fill_both_boxes() {
     assert_ready(&page, "40 cards").await;
 }
 
+/// Every request `page` makes from now on.
+async fn requests(page: &Page) -> Arc<Mutex<Vec<Value>>> {
+    let mut events = page
+        .event_listener::<EventRequestWillBeSent>()
+        .await
+        .unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let kept = sent.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.next().await {
+            let mut request = serde_json::to_value(&event.request).unwrap();
+            // The browser keeps what follows the `#` to itself.
+            request.as_object_mut().unwrap().remove("urlFragment");
+            kept.lock().unwrap().push(request);
+        }
+    });
+    sent
+}
+
+/// The provider has no page of its own, so the account is approved by the test.
+const AT_PROVIDER: &str = "(location.pathname === '/authorize' || location.protocol === 'chrome-error:') && document.readyState === 'complete'";
+
+/// Approves `who` for the sign-in that `requests` led to, and comes back to the site at `at`.
+async fn approve(
+    page: &Page,
+    at: SocketAddr,
+    provider: &FakeProvider,
+    requests: &[Value],
+    who: TokenSpec,
+) {
+    let mut urls = requests.iter().map(|r| r["url"].as_str().unwrap());
+    let authorize = urls.find(|url| url.contains("/authorize?")).unwrap();
+    let code = provider.authorize(authorize, who);
+    let url = url::Url::parse(authorize).unwrap();
+    let state = url.query_pairs().find(|(name, _)| name == "state").unwrap();
+    let back = format!("http://{at}/auth/callback?code={code}&state={}", state.1);
+    visit(page, &back).await;
+}
+
+/// A page of `browser` that opens `url`, signs in as `who` on the way, and comes back to it.
+async fn signed_in(browser: &Browser, url: &str, provider: &FakeProvider, who: &str) -> Page {
+    let page = open(browser, "about:blank", SIZE).await;
+    page.evaluate_on_new_document(WATCH).await.unwrap();
+    let sent = requests(&page).await;
+    follow(&page, url).await;
+    until(&page, AT_PROVIDER).await;
+    let at = url::Url::parse(url).unwrap().socket_addrs(|| None).unwrap()[0];
+    let spec = TokenSpec {
+        sub: format!("account-{who}"),
+        ..TokenSpec::default()
+    };
+    let requests = sent.lock().unwrap().clone();
+    approve(&page, at, provider, &requests, spec).await;
+    until(&page, &format!("location.href === `{url}`")).await;
+    page
+}
+
+const OFFERED: &str =
+    "[...document.querySelectorAll('#lobby [data-seat]')].map((b) => b.textContent)";
+const NAMES_HELD: &str =
+    "[...document.querySelectorAll('#hand .hc')].map((c) => c.getAttribute('aria-label'))";
+
+/// Plays the first card of the hand, and gives its name.
+async fn play_a_card(page: &Page) -> String {
+    let held: Vec<String> = serde_json::from_value(eval(page, NAMES_HELD).await).unwrap();
+    let at = reach(page, &held[0]).await;
+    click(page, at, 2).await;
+    until(page, "document.querySelectorAll('#hand .hc').length === 6").await;
+    held[0].clone()
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn one_account_takes_two_seats_and_plays_against_itself() {
+    let dir = TempDir::new().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // The site is the wire's address, so that a restart behind it keeps the address.
+    let proxy = Proxy::keeping_origin(listener.local_addr().unwrap()).await;
+    let callback = format!("http://{}/auth/callback", proxy.addr);
+    let provider = FakeProvider::start_with_redirect(&callback).await;
+    let sign_in = SignIn::discover(provider.config()).await.unwrap();
+    let config = || Config {
+        dir: dir.path().join("games"),
+        seed: Some(1),
+        scryfall: scryfall::saved(&dir.path().join("cards")),
+        sign_in: Some(sign_in.clone()),
+        ..Config::default()
+    };
+    let (server, _) = Server::open(config()).unwrap();
+    tokio::spawn(server.serve(listener));
+
+    let one = browser_in(dir.path().join("one")).await;
+    let two = browser_in(dir.path().join("two")).await;
+    let three = browser_in(dir.path().join("three")).await;
+    let other = browser_in(dir.path().join("other")).await;
+
+    let home = format!("http://{}/", proxy.addr);
+    let mine = signed_in(&one, &home, &provider, "ann").await;
+    until(&mine, &there("#lobby [name=who]")).await;
+    paste(&mine, "#lobby [name=who]", "Ann").await;
+    tap_on(&mine, "#lobby button.go").await;
+    until(&mine, &there("#lobby textarea")).await;
+    let link = eval(&mine, "location.href").await;
+    let link = link.as_str().unwrap();
+
+    // A second browser of the account is asked, and takes a seat of its own.
+    let theirs = signed_in(&two, link, &provider, "ann").await;
+    until(&theirs, &there("#lobby [data-seat]")).await;
+    assert_eq!(eval(&theirs, OFFERED).await, json!(["Go back to Ann"]));
+    tap_on(&theirs, "#lobby button.go").await;
+    until(&theirs, &there("#lobby textarea")).await;
+    let seats = "#lobby .seats li b";
+    until(&mine, &holds("#lobby .seats", "Ann 2")).await;
+    assert_eq!(texts(&mine, seats).await, ["Ann (you)", "Ann 2"]);
+    assert_eq!(texts(&theirs, seats).await, ["Ann", "Ann 2 (you)"]);
+
+    let third = signed_in(&three, link, &provider, "ann").await;
+    until(&third, &there("#lobby [data-seat]")).await;
+    let both = json!(["Go back to Ann", "Go back to Ann 2"]);
+    assert_eq!(eval(&third, OFFERED).await, both);
+    assert_eq!(count(&third, "#lobby button.go").await, 1);
+    let bo = signed_in(&other, link, &provider, "bo").await;
+    until(&bo, &there("#lobby [name=who]")).await;
+    assert_eq!(count(&bo, "#lobby [data-seat]").await, 0);
+
+    mine.bring_to_front().await.unwrap();
+    send_lists(&mine, &[include_str!("../../deck/tests/lists/goblins.txt")]).await;
+    theirs.bring_to_front().await.unwrap();
+    let soldiers = include_str!("../../deck/tests/lists/soldiers.txt");
+    send_lists(&theirs, &[soldiers]).await;
+    mine.bring_to_front().await.unwrap();
+    begin_and_compare(&mine, &theirs, 40, 0).await;
+
+    let pages = [&mine, &theirs];
+    let mut played = Vec::new();
+    for page in pages {
+        page.bring_to_front().await.unwrap();
+        played.push(play_a_card(page).await);
+    }
+    let mut hands = Vec::new();
+    for page in pages {
+        for name in &played {
+            until(page, &holds("body", name)).await;
+        }
+        hands.push(eval(page, HELD).await);
+    }
+    // Neither was sent or drew a card of the other's hand. The decks share no name.
+    for (page, theirs) in [(&mine, &theirs), (&theirs, &mine)] {
+        let hidden: Vec<String> = serde_json::from_value(eval(theirs, NAMES_HELD).await).unwrap();
+        let seen = "window.__frames.join() + document.body.innerHTML";
+        let seen = eval(page, seen).await;
+        for name in hidden {
+            assert!(!seen.as_str().unwrap().contains(&name), "{name}");
+        }
+    }
+
+    // A second tab of a browser shows its seat.
+    let tab = open(&one, link, SIZE).await;
+    until(&tab, &format!("JSON.stringify({HELD}) === '{}'", hands[0])).await;
+    tab.close().await.unwrap();
+
+    let reload = async || {
+        for (page, hand) in pages.into_iter().zip(&hands) {
+            page.bring_to_front().await.unwrap();
+            page.reload().await.unwrap();
+            until(page, &format!("JSON.stringify({HELD}) === '{hand}'")).await;
+        }
+    };
+    reload().await;
+    proxy.set(Wire::Cut);
+    for page in pages {
+        until(page, LOST).await;
+    }
+    let (server, report) = Server::open(config()).unwrap();
+    assert_eq!(report.loaded_tables, 1);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    proxy.to(listener.local_addr().unwrap());
+    tokio::spawn(server.serve(listener));
+    for page in pages {
+        until(page, CAUGHT_UP).await;
+    }
+    reload().await;
+
+    // Once it has begun there are only the two to go back to.
+    third.bring_to_front().await.unwrap();
+    third.reload().await.unwrap();
+    until(&third, &there("#lobby [data-seat]")).await;
+    assert_eq!(eval(&third, OFFERED).await, both);
+    assert_eq!(count(&third, "#lobby form").await, 0);
+    bo.bring_to_front().await.unwrap();
+    bo.reload().await.unwrap();
+    until(&bo, &holds("#line", "The game has already begun.")).await;
+    assert_eq!(count(&bo, "#lobby [data-seat]").await, 0);
+
+    third.bring_to_front().await.unwrap();
+    tap_on(&third, "#lobby [data-seat=\"1\"]").await;
+    until(
+        &third,
+        &format!("JSON.stringify({HELD}) === '{}'", hands[1]),
+    )
+    .await;
+    // The browser that had the seat still does.
+    theirs.bring_to_front().await.unwrap();
+    theirs.reload().await.unwrap();
+    until(
+        &theirs,
+        &format!("JSON.stringify({HELD}) === '{}'", hands[1]),
+    )
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
 async fn a_deck_outlasts_signing_in_and_no_request_holds_its_list() {
@@ -4713,26 +4938,11 @@ async fn a_deck_outlasts_signing_in_and_no_request_holds_its_list() {
 
     let browser = browser_in(dir.path().join("chrome")).await;
     let page = open(&browser, "about:blank", SIZE).await;
-    let mut events = page
-        .event_listener::<EventRequestWillBeSent>()
-        .await
-        .unwrap();
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let kept = sent.clone();
-    tokio::spawn(async move {
-        while let Some(event) = events.next().await {
-            let mut request = serde_json::to_value(&event.request).unwrap();
-            // The browser keeps what follows the `#` to itself.
-            request.as_object_mut().unwrap().remove("urlFragment");
-            kept.lock().unwrap().push(request);
-        }
-    });
+    let sent = requests(&page).await;
 
     let list = "1 Vihaan, Goldwaker\n99 Mountain";
     follow(&page, &deck_link(addr, "Vihaan", list)).await;
-    // The provider has no page of its own; the account is approved here instead.
-    let away = "(location.pathname === '/authorize' || location.protocol === 'chrome-error:') && document.readyState === 'complete'";
-    until(&page, away).await;
+    until(&page, AT_PROVIDER).await;
     let requests: Vec<Value> = sent.lock().unwrap().clone();
     let urls: Vec<&str> = requests
         .iter()
@@ -4747,12 +4957,7 @@ async fn a_deck_outlasts_signing_in_and_no_request_holds_its_list() {
         assert!(!all.contains("Mountain") && !all.contains("list="), "{all}");
     }
 
-    let authorize = urls.iter().find(|url| url.contains("/authorize?")).unwrap();
-    let code = provider.authorize(authorize, TokenSpec::default());
-    let url = url::Url::parse(authorize).unwrap();
-    let state = url.query_pairs().find(|(name, _)| name == "state").unwrap();
-    let back = format!("http://{addr}/auth/callback?code={code}&state={}", state.1);
-    visit(&page, &back).await;
+    approve(&page, addr, &provider, &requests, TokenSpec::default()).await;
     take_seat(&page, "Ann").await;
     assert_eq!(eval(&page, &boxed(FIRST)).await, json!(list));
 }

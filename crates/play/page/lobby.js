@@ -54,24 +54,40 @@ export function start() {
   );
 }
 
-// At a table's address: takes the seat already held here, or asks for a name, or says in one line why
-// there is no taking a seat.
+// At a table's address: takes the seat this browser has here, offers those its account holds, or
+// asks for a name, or says in one line why there is no taking a seat.
 export async function arrive(join, enter, say) {
   const answer = await fetch(`/api/tables/${join}`).catch(() => null);
   if (!answer?.ok) return say(answer ? "There is no such table." : "The server can't be reached.");
-  const { started, seats, life, you } = await answer.json();
+  const { started, seats, life, you, held } = await answer.json();
   if (you !== null) return enter();
-  if (started) return say("The game has already begun.");
-  if (seats.length >= 4) return say("The table is full.");
-  open(`<h1>Join the table</h1><p>${seats.map((s) => esc(s.name)).join(", ")} at a table of ${life} life.</p>
-    <form>${NAME}<button class="go">Join</button><p class="refused" role="alert"></p></form>`);
-  form(
-    (data) => post(`/api/tables/${join}/join`, { name: data.get("who") }),
-    () => {
-      close();
-      enter();
-    },
-  );
+  const closed = started ? "The game has already begun." : seats.length >= 4 ? "The table is full." : null;
+  const taken = () => {
+    close();
+    enter();
+  };
+  const ask = (body) => post(`/api/tables/${join}/join`, body);
+  const back = async (seat) => {
+    const answer = await ask({ seat });
+    if (answer.ok) taken();
+    else say(await answer.text());
+  };
+  const another = (name, button) => `<form>${name}<button class="go">${button}</button><p class="refused" role="alert"></p></form>`;
+  if (held.length) {
+    // Nothing to choose between.
+    if (closed && held.length === 1) return back(held[0]);
+    open(`<h1>Your seat</h1><div class="row">${held.map((s) => `<button type="button" data-seat="${s}">Go back to ${esc(seats[s].name)}</button>`).join("")}</div>
+      ${closed ? "" : another(NAME, "Play another seat")}`);
+    for (const b of root.querySelectorAll("[data-seat]")) b.onclick = () => back(Number(b.dataset.seat));
+    if (closed) return;
+    // The server numbers it, to tell the two apart.
+    $("form").elements.who.value = seats[held[0]].name;
+  } else {
+    if (closed) return say(closed);
+    open(`<h1>Join the table</h1><p>${seats.map((s) => esc(s.name)).join(", ")} at a table of ${life} life.</p>
+      ${another(NAME, "Join")}`);
+  }
+  form((data) => ask({ name: data.get("who") }), taken);
 }
 
 // The table as it waits, as the server last told it.

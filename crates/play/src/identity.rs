@@ -1,5 +1,6 @@
 //! Who is asking: the signed-in account, or without sign-in the browser, known by a cookie this
-//! server sets. Also turns away requests and sockets from other sites.
+//! server sets. With sign-in the same cookie tells one account's browsers apart. Also turns away
+//! requests and sockets from other sites.
 
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use dumpster_kit_oidc::{Oidc, OidcConfig, SessionUser};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
-/// The cookie that names a browser where there is no sign-in.
+/// The cookie that names a browser.
 pub const BROWSER_COOKIE: &str = "play_browser";
 /// The longest a browser keeps a cookie: 400 days.
 const BROWSER_COOKIE_SECS: u32 = 400 * 86_400;
@@ -53,15 +54,19 @@ impl SignIn {
 #[derive(Clone, Debug)]
 pub(crate) struct Person {
     pub key: String,
+    /// With sign-in, which of the account's browsers this is, as a hash of its cookie. Without,
+    /// the browser is the person and `key` says it.
+    pub browser: Option<String>,
     /// The account's name, if it has one.
     pub name: Option<String>,
 }
 
 impl Person {
-    pub fn signed_in(user: &SessionUser) -> Self {
+    pub fn signed_in(user: &SessionUser, token: &str) -> Self {
         let name = user.name.trim();
         Self {
             key: user.sub.clone(),
+            browser: Some(Self::browser(token).key),
             name: (!name.is_empty()).then(|| name.to_string()),
         }
     }
@@ -71,6 +76,7 @@ impl Person {
         let hash = Sha256::digest(token.as_bytes());
         Self {
             key: hash.iter().map(|byte| format!("{byte:02x}")).collect(),
+            browser: None,
             name: None,
         }
     }
@@ -85,16 +91,10 @@ impl<S: Send + Sync> FromRequestParts<S> for Person {
     }
 }
 
-/// Behind the kit's layer: the signed-in account is the person.
-pub(crate) async fn signed_in(mut req: Request, next: Next) -> Response {
-    if let Some(person) = req.extensions().get::<SessionUser>().map(Person::signed_in) {
-        req.extensions_mut().insert(person);
-    }
-    next.run(req).await
-}
-
-/// Without sign-in: the browser is the person, and one without a cookie is given the `fresh` token.
-pub(crate) async fn browser(
+/// Says who is asking, giving a browser without a cookie the `fresh` token. With sign-in, behind
+/// the kit's layer, the signed-in account is the person; without, the browser is.
+pub(crate) async fn identify(
+    sign_in: bool,
     fresh: impl FnOnce() -> String,
     mut req: Request,
     next: Next,
@@ -109,7 +109,15 @@ pub(crate) async fn browser(
             (token, HeaderValue::from_str(&set).ok())
         }
     };
-    req.extensions_mut().insert(Person::browser(&token));
+    let person = if sign_in {
+        let user = req.extensions().get::<SessionUser>();
+        user.map(|user| Person::signed_in(user, &token))
+    } else {
+        Some(Person::browser(&token))
+    };
+    if let Some(person) = person {
+        req.extensions_mut().insert(person);
+    }
     let mut response = next.run(req).await;
     if let Some(set) = set {
         response.headers_mut().append(header::SET_COOKIE, set);
@@ -194,11 +202,12 @@ mod tests {
             exp: 0,
             signed_in: 0,
         };
-        let ann = Person::signed_in(&user("Ann"));
+        let ann = Person::signed_in(&user("Ann"), "a token");
+        assert_eq!(ann.browser, Some(Person::browser("a token").key));
         assert_eq!(
             (ann.key.as_str(), ann.name.as_deref()),
             ("user-1", Some("Ann"))
         );
-        assert_eq!(Person::signed_in(&user(" ")).name, None);
+        assert_eq!(Person::signed_in(&user(" "), "a token").name, None);
     }
 }

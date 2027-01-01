@@ -64,7 +64,12 @@ pub struct CreateTableResp {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JoinTableReq {
+    /// For a new seat.
+    #[serde(default)]
     pub name: String,
+    /// A seat the caller's account already holds, to go back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<Seat>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -84,6 +89,9 @@ pub struct TableInfoResp {
     pub started: bool,
     /// The caller's own seat, if they have one here.
     pub you: Option<Seat>,
+    /// Where this browser has no seat, those the caller's account holds.
+    #[serde(default)]
+    pub held: Vec<Seat>,
 }
 
 /// What the page is told of the caller.
