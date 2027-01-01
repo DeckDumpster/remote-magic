@@ -182,6 +182,11 @@ impl Client {
     async fn pong(&mut self) {
         while !matches!(self.recv_any().await, ServerMsg::Ping) {}
         self.send_msg(&ClientMsg::Pong).await;
+        self.spoken().await;
+    }
+
+    /// Says something, and waits until the server has read it.
+    async fn spoken(&mut self) {
         self.send_raw("not a message").await;
         while !matches!(self.recv().await, ServerMsg::Reply { .. }) {}
     }
@@ -3102,7 +3107,7 @@ async fn a_waiting_table_not_open_for_an_hour_is_gone() {
             at(now);
             live.server.tick().await;
             for client in clients.iter_mut() {
-                client.pong().await;
+                client.spoken().await;
             }
         }
     };
