@@ -213,7 +213,7 @@ pub(crate) fn place(
 
 /// The new object a card is in the zone it has changed to: front face up, with only what stays with
 /// a card.
-fn fresh(old: Object, was: ObjectId, zone: ZoneKind) -> Object {
+pub(crate) fn fresh(old: Object, was: ObjectId, zone: ZoneKind) -> Object {
     let known = match zone {
         ZoneKind::Library => Known::Only(BTreeSet::new()),
         ZoneKind::Hand => Known::Only([old.owner].into()),

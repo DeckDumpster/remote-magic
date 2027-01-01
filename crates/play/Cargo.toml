@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio", "ws"] }
+deck = { path = "../deck" }
 flate2 = "1"
 futures-util = "0.3"
 getrandom = "0.4"

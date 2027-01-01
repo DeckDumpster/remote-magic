@@ -11,6 +11,16 @@ A virtual table for playing Magic: The Gathering live with friends, two to four 
 | `crates/record` | the saved game's format, shared with commander-lab |
 | `mockup/` | the reference for the page; never shipped |
 
+## Run it on one machine
+
+```sh
+cargo run --release -p play
+```
+
+Then open <http://127.0.0.1:8080>, start a table, and send its link to the other players. Each seat
+belongs to a browser, so a second player on the same machine needs another browser or a private
+window. Reading a deck list needs Scryfall; what it answers is kept in `.runtime/cards`.
+
 `bash gate.sh` runs every check, in the image named in `.spira/testenv.toml`. Outside it,
 `PLAY_CHROMIUM=/path/to/chrome cargo run --release -p play --example speed` reports what one tap costs
 the page at four seats; the mock-up takes about 16 ms.

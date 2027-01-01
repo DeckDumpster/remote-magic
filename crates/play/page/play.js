@@ -99,6 +99,11 @@ export function tidy() {
   if (arranged(you)) act({ tidy: you }, guess.tidy(you));
 }
 
+// Nothing of it can be guessed.
+export function mulligan() {
+  act("mulligan");
+}
+
 // `target` is a player or a planeswalker, as the action has it.
 export function attack(ids, target) {
   if (ids.length) act({ combat: { attack: { cards: ids, target } } }, guess.attack(ids, target));

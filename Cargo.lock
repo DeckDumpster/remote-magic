@@ -852,6 +852,7 @@ dependencies = [
  "async-tungstenite",
  "axum",
  "chromiumoxide",
+ "deck",
  "flate2",
  "futures-util",
  "getrandom 0.4.4",

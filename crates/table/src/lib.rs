@@ -79,6 +79,8 @@ pub enum Action {
     Show(Show),
     /// Shuffles this seat's library.
     Shuffle(Seat),
+    /// Shuffles your hand into your library and deals you seven.
+    Mulligan,
     Slide(Slide),
     /// Groups the cards of this seat's board by kind again.
     Tidy(Seat),
@@ -246,6 +248,21 @@ impl Table {
             next,
             rng: chance::Rng::new(seed),
         })
+    }
+
+    /// The opening of a game: a player picked by chance goes first on turn 1, and each library of
+    /// `start` is shuffled and deals seven. A header as for [`Table::with_header`].
+    pub fn deal(header: Header, mut start: State, seed: u64) -> Option<Table> {
+        valid_seats(&start)?;
+        let mut rng = chance::Rng::new(seed);
+        start.moment.turn = 1;
+        start.moment.active = Some(rng.under(start.players.len() as u64) as Seat);
+        for seat in 0..start.players.len() as Seat {
+            shuffle::deal(seat, &mut start, &mut rng);
+        }
+        let mut table = Table::with_header(header, start, seed)?;
+        table.rng = rng;
+        Some(table)
     }
 
     /// Rebuilds a table from saved record lines, continuing chance from `seed` and never reusing
@@ -495,6 +512,12 @@ impl Table {
                     did.name = "shuffle";
                     shuffle::apply(whose, &mut after, &mut rng)?;
                     did.to.push(Target::Player(whose));
+                }
+                Action::Mulligan => {
+                    did.name = "mulligan";
+                    let renewed = shuffle::mulligan(seat, &mut after, &mut next, &mut rng);
+                    did.moved = Some(renewed);
+                    did.to.push(Target::Player(seat));
                 }
                 Action::Slide(action) => {
                     did.name = "slide";

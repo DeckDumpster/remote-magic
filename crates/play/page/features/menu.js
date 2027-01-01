@@ -1,5 +1,5 @@
 // The menu of the picked cards, beside the card that was clicked; the small menus that choose; and
-// what stands on the table for all to use: the turn, Tidy and End combat.
+// what stands on the table to use: the turn, Tidy, End combat and Mulligan.
 import { ask } from "../connect.js";
 import { who } from "../card.js";
 import { drawn, menu } from "../lists.js";
@@ -176,13 +176,15 @@ function drawTable(view) {
   const onMe = attacks.some(([, l]) => l.to.player === view.you || view.objects[l.to.object]?.controller === view.you);
   const stand = attacks.length ? `<button class="stand ${onMe ? "go" : ""}" data-stand>End combat</button>` : play.arranged(view.you) ? `<button class="stand" data-tidy ${tip("Tidy up", "Groups your cards by kind again. Key Y")}>Tidy</button>` : "";
   const warn = onMe && !links.some(([, l]) => l.name === "blocks") ? `<div id="hint"><b>${esc(who(view, attacks[0][0].controller))} attacks you</b>Drag a creature onto an attacker to block it.</div>` : "";
-  paint(turn, `<button id="turn" class="${yours ? "" : "wait"}">${yours ? "Next turn" : `${esc(who(view, view.moment.active))}'s turn`}<small>turn ${view.moment.turn}</small></button>${stand}${warn}`);
+  paint(turn, `<button id="turn" class="${yours ? "" : "wait"}">${yours ? "Next turn" : `${esc(who(view, view.moment.active))}'s turn`}<small>turn ${view.moment.turn}</small></button>${stand}${view.moment.turn === 1 ? `<button class="stand mulligan" data-mulligan ${tip("Mulligan", "Shuffles your hand back and deals you seven")}>Mulligan</button>` : ""}${warn}`);
 }
 
 addEventListener("click", (event) => {
   if (event.target.closest("#turn")) play.nextTurn();
   else if (event.target.closest("[data-tidy]")) play.tidy();
   else if (event.target.closest("[data-stand]")) play.endCombat();
+  // It can't be put back, so a double click takes one.
+  else if (event.target.closest("[data-mulligan]") && event.detail < 2) play.mulligan();
 });
 
 drawn.push(() => {
