@@ -5,7 +5,7 @@ Decided by the owner on the mock-up, 2026-12-31. `mockup/` shows each of these w
 - **It is a table, not a rules engine.** Nothing adds up damage, kills a creature, checks a cost or says what is legal. A button that added up combat damage was built and removed.
 - **Cards are stylized**, in the manner of Arena: name, picture, power and toughness, and status are always visible. The full card appears on pointing.
 - **A highlight never means "legal to play".** It means pointed at, selected, attacking, blocking, linked or just changed.
-- **A board has no zones.** Cards group by kind and use all the free space. Once a player slides a card, every card on that board stays where it was put, a newcomer finds a free place beside its kind, and **Tidy** groups them again. Everyone sees the same arrangement.
+- **A board has no zones.** Cards group by kind and use all the free space. Once a player slides a card, every card on that board stays where it was put, a newcomer finds a free place beside its kind, and **Tidy** groups them again. Everyone sees the same arrangement, and each opponent's board is turned to face you.
 - **Dragging is exact.** A card lands where it was let go and nothing else moves.
 - **Identical lands and tokens share a pile** with a count. A click spreads the pile so each card can be picked, tapped or dragged by itself. Dragging a closed pile moves all of it.
 - **A click opens the card's menu** beside the card. Shift-click taps. Cmd-click, or dragging a box, selects several.
