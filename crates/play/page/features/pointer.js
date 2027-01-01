@@ -1,11 +1,14 @@
 // The mouse: a click opens a card's menu or spreads its pile, shift-click taps, Cmd-click or a box
-// picks several, and a drag moves a card between zones, along a board or onto a creature.
+// picks several, and a drag moves a card between zones, along a board or onto a creature. While
+// something is being aimed, a click on a card says which.
 import { face, pile, who } from "../card.js";
 import { spots } from "../field.js";
 import { hint } from "../hint.js";
+import * as motion from "../motion.js";
 import * as play from "../play.js";
 import { redraw, shut, ui } from "../table.js";
 import { tile } from "../tile.js";
+import { hit } from "./combat.js";
 import { at as menuAt, choose } from "./menu.js";
 
 const $ = (q) => document.querySelector(q), $$ = (q) => [...document.querySelectorAll(q)];
@@ -17,11 +20,15 @@ const idsOf = (el) => el.dataset.ids.split(",").map(Number);
 // What is being held: cards, or an empty part of a board for a box.
 let held = null;
 
-// The creatures a dragged card can be dropped on, to attach it.
+// Equipment and the like is dropped on a creature to attach it; anything else, on an attacker to
+// block it.
+const attaches = (c) => c.gear && !c.creature;
 function aims(id) {
   const c = play.card(id);
-  if (!play.onBoard(id) || c.creature || !c.gear) return [];
-  return Object.entries(ui.view.objects).filter(([other, o]) => o.zone === "battlefield" && Number(other) !== c.host).map(([other]) => play.card(other)).filter((o) => o.creature).map((o) => o.id);
+  if (!play.onBoard(id)) return [];
+  const others = Object.entries(ui.view.objects).filter(([other, o]) => o.zone === "battlefield" && Number(other) !== id).map(([other]) => play.card(other));
+  if (attaches(c)) return others.filter((o) => o.creature && o.id !== c.host).map((o) => o.id);
+  return others.filter((o) => o.attacking && o.controller !== c.controller).map((o) => o.id);
 }
 
 // Where something dragged can be let go: a pile, a board or your hand.
@@ -83,7 +90,7 @@ addEventListener("pointermove", (e) => {
   held.ghost.style.top = `${e.clientY - held.grab[1] - held.h / 2}px`;
   // The table may have been drawn again since the last move.
   const targets = aims(held.ids[0]);
-  $$("#table .tile").forEach((t) => t.classList.toggle("target", targets.includes(idsOf(t).at(-1))));
+  $$("#table .tile[data-ids]").forEach((t) => t.classList.toggle("target", targets.includes(idsOf(t).at(-1))));
   clearOver();
   (targetAt(e.clientX, e.clientY) ?? dropAt(e.clientX, e.clientY)?.el)?.classList.add("over");
 });
@@ -102,6 +109,7 @@ function slide(h, seat, field) {
   // Several taken from one spread pile land as a pile, and the rest closes up.
   if (ui.fan.has(lead) && goal.has(lead)) ids.forEach((id) => ui.fan.has(id) && goal.set(id, goal.get(lead)));
   shut();
+  motion.dropped({ ids, by: [h.dx, h.dy] });
   // Let go on top of its twin, it joins the pile.
   const like = (a, b) => (a.token || a.land) && JSON.stringify([a.name, a.tapped, a.counters, a.owner]) === JSON.stringify([b.name, b.tapped, b.counters, b.owner]);
   for (const id of ids) {
@@ -122,24 +130,56 @@ function drop(h, e, spot, target) {
   const you = ui.view.you;
   if (!h.ids.every((id) => ui.view.objects[id])) return redraw();
   const first = play.card(h.ids[0]), from = ui.view.objects[h.ids[0]].zone;
-  if (target) return play.attach(h.ids, target);
+  // What goes somewhere starts from where it was let go.
+  const letGo = (ids) => motion.dropped({ ids, at: [e.clientX - h.grab[0], e.clientY - h.grab[1]], w: h.w, rot: h.w0 && ui.view.objects[h.ids[0]].tapped ? 9 : 0 });
+  const ids = h.one && !h.alone ? h.all : h.ids;
+  if (target && attaches(first)) {
+    letGo(h.ids);
+    return play.attach(h.ids, target);
+  }
+  if (target) {
+    shut();
+    letGo(ids);
+    return play.block(ids, target);
+  }
+  // A large cast card let go anywhere but a pile or the hand is set aside, on this screen alone.
+  if (from === "stack" && (!spot || spot.zone === "battlefield")) {
+    const [x, y] = ui.aside.get(first.id) ?? [0, 0];
+    ui.aside.set(first.id, [x + e.clientX - h.x, y + e.clientY - h.y]);
+    letGo([first.id]);
+    return redraw();
+  }
   if (!spot) return redraw();
   if (spot.zone === from && spot.seat === first.controller) {
     if (from !== "battlefield") return redraw();
-    if (first.host !== null) return play.takeOff(h.ids, spotOn(h, e, spot));
+    const blockers = ids.filter((i) => play.card(i).blocking);
+    if (blockers.length) {
+      shut();
+      letGo(blockers);
+      return play.unblock(blockers);
+    }
+    if (first.host !== null) {
+      letGo(h.ids);
+      return play.takeOff(h.ids, spotOn(h, e, spot));
+    }
     return slide({ ...h, dx: e.clientX - h.x, dy: e.clientY - h.y }, spot.seat, spot.el);
   }
-  const ids = h.one && !h.alone ? h.all : h.ids;
   shut();
   redraw();
-  if (spot.zone === "library") return choose("Into the library", ["top", "bottom"].map((place) => [place === "top" ? "Top" : "Bottom", () => play.move(ids, "library", { place })]), [e.clientX, e.clientY]);
+  const into = (place) => () => {
+    letGo(ids);
+    play.move(ids, "library", { place });
+  };
+  if (spot.zone === "library") return choose("Into the library", [["Top", into("top")], ["Bottom", into("bottom")]], [e.clientX, e.clientY]);
   const at = spot.zone === "battlefield" && play.arranged(spot.seat) ? spotOn(h, e, spot) : undefined;
+  letGo(ids);
   if (spot.zone === "battlefield" && spot.seat === you && ids.length === 1 && from === "hand") return play.play(ids[0], at);
   play.move(ids, spot.zone, { seat: spot.seat, at });
 }
 
 function click(h) {
   const one = h.all.at(-1), o = ui.view.objects[one];
+  if (o && ui.aiming) return hit({ object: one });
   if (!o || o.zone === "stack") return;
   if (h.add && o.zone === "battlefield") {
     const on = ui.sel.has(one);
@@ -190,7 +230,8 @@ addEventListener("pointerup", (e) => {
   }
   if (h.going) return drop(h, e, spot, target && idsOf(target).at(-1));
   if (h.ids) return click(h);
-  if (ui.sel.size || ui.fan.size) {
+  if (ui.sel.size || ui.fan.size || ui.aiming) {
+    ui.aiming = null;
     shut();
     redraw();
   }
@@ -201,8 +242,10 @@ table.addEventListener("dblclick", (e) => {
   if (el?.dataset.ids) play.play(Number(el.dataset.ids));
 });
 
-// A click on your library offers to draw; the other things a pile can do come later.
+// A click on your library offers to draw; cast.js has what the other piles do.
 addEventListener("click", (e) => {
+  // A choice that opened another has already left the page.
+  if (!e.target.isConnected) return;
   const stack = e.target.closest(".pile");
   if (!stack) {
     if (!e.target.closest("#table, #pop")) pop.hidden = true;

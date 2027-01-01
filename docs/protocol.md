@@ -146,7 +146,7 @@ Begins the game from the lobby once at least two seats are filled.
 - `action`: a serialized `table::Action` (`snake_case` variants):
   - `{ "move": { "from": { "cards": [...] } | { "top": { "seat": 0, "count": 1 } }, "to": { "seat": 0, "zone": "battlefield", "place": "top" | "bottom" | { "nth": 0 } | { "spot": { "at": [0.5, 0.5], "others": [] } }, "tapped": false, "face_down": false } } }`
   - `{ "card": { "cards": [...], "change": { "tap": true } | { "counter": { "name": "+1/+1", "delta": 1 } } | { "mark": { "name": "Flying", "until_end_of_turn": false } } | { "unmark": { "name": "Flying" } } | { "note": "text" } | { "set_pt": ["3", "3"] } | { "boost": { "power": 2, "toughness": 2 } } | { "damage": 2 } | "turn_over" | { "face_down": true } | { "control": 1 } | { "attach": { "object": 5 } | { "player": 1 } | null } | { "take_off": [0.5, 0.5] } } }`
-  - `{ "combat": { "attack": { "cards": [...], "target": { "player": 1 } | { "object": 5 } } } | { "block": { "cards": [...], "attacker": 5 } } | "end" }`
+  - `{ "combat": { "attack": { "cards": [...], "target": { "player": 1 } | { "object": 5 } } } | { "block": { "cards": [...], "attacker": 5 } } | { "unblock": { "cards": [...] } } | "end" }`
   - `{ "make": { "token": { "seat": 0, "looks": { ... }, "count": 1 } } | { "copy": { "seat": 0, "of": 5, "count": 1 } } | { "emblem": { "seat": 0, "name": "...", "text": "...", "count": 1 } } }`
   - `{ "player": { "life": { "seat": 0, "delta": -3 } } | { "counter": { "seat": 0, "name": "poison", "delta": 1 } } | { "commander_damage": { "seat": 1, "commander": 5, "delta": 3 } } | { "commander_tax": { "commander": 5, "delta": 2 } } | { "out": { "seat": 1 } } }`
   - `"next_turn"`
@@ -160,6 +160,7 @@ Begins the game from the lobby once at least two seats are filled.
   - `{ "shuffle": 0 }`
   - `{ "slide": { "seat": 0, "cards": [[5, [0.2, 0.4]]], "others": [[6, [0.5, 0.5]]] } }`: cards of `seat`'s board, each to its own spot, which lie on top. `others` is where that board's other cards are drawn, kept if it is not yet arranged
   - `{ "tidy": 0 }`: takes every card of that seat's board off its spot
+  - `{ "point": { "card": 10, "at": { "player": 1 } | { "object": 5 } } }`: changes nothing; each seat that can see both ends is told in `pointed`
 
 **Clashes and own quick actions:**
 - If the acting seat's own earlier actions after `last_seq` gave a card a new object id, and the
@@ -219,12 +220,13 @@ begins. Holds the seat's entire `record::View` and complete per-seat log so far.
     "facts": {}
   },
   "log": [
-    { "seq": 2, "text": "You tapped Bear" },
-    { "seq": 3, "text": "You put back ...", "undoes": 2 }
+    { "seq": 2, "text": "You tapped Bear", "by": 0 },
+    { "seq": 3, "text": "You put back ...", "by": 0, "undoes": 2 }
   ]
 }
 ```
-`undoes` is included on undo log entries and omitted otherwise.
+`by` is the seat that acted, which the text already names. `undoes` is included on undo log entries
+and omitted otherwise.
 
 #### `update`
 Broadcast to every connection of each seat after an action is written and synced to disk. Holds
@@ -241,7 +243,7 @@ only what changed in that seat's view, that seat's log line, and moved cards.
     "unseen": [{ "zone": "hand", "owner": 0, "count": 1 }],
     "facts": {}
   },
-  "log": { "seq": 4, "text": "You moved Bear onto the battlefield" },
+  "log": { "seq": 4, "text": "You moved Bear onto the battlefield", "by": 0 },
   "moves": [
     {
       "from_id": 10,
@@ -253,6 +255,8 @@ only what changed in that seat's view, that seat's log line, and moved cards.
 }
 ```
 - Empty fields in `delta` and empty `moves` are omitted.
+- `pointed`, `{ "from": 10, "to": { "player": 1 } | { "object": 5 } }`, comes only with a line that
+  pointed, and only to a seat that can see both ends.
 - Applying `delta` to the seat's previous `View` reproduces `state.seen_by(seat)` exactly.
 - In each `moves` entry:
   - `from_id` is included only if this seat saw the card before and did not lose track of it in a

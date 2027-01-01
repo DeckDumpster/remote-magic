@@ -13,9 +13,9 @@ export const arranged = (seat) => board(seat).some((c) => c.at);
 export const within = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // Moves cards into a zone, to `at` on an arranged board if one is named, each further one a step on.
-export function move(ids, zone, { seat = ui.view.you, place = "top", at } = {}) {
+export function move(ids, zone, { seat = ui.view.you, place = "top", at, down = false } = {}) {
   if (!ids.length) return;
-  const spot = zone === "battlefield" && at, to = { seat, zone, place: spot ? { spot: { at, others: [] } } : place };
+  const spot = zone === "battlefield" && at, to = { seat, zone, place: spot ? { spot: { at, others: [] } } : place, face_down: down };
   // Each further card lands a step on, unless it joins the pile of the one before, as the table has it.
   let next = spot, last = null;
   const each = spot ? ids.map((id) => {
@@ -28,11 +28,12 @@ export function move(ids, zone, { seat = ui.view.you, place = "top", at } = {}) 
   act({ move: { from: { cards: ids }, to } }, guess.move(ids, to, each));
 }
 
-// Plays a card from hand. On an arranged board it is shown first, and the place it finds is sent.
-export function play(id, at) {
-  const c = card(id), you = ui.view.you, zone = c.spell ? "stack" : "battlefield";
-  if (zone === "stack" || at || !arranged(you)) return move([id], zone, { at });
-  const to = { seat: you, zone, place: "top" };
+// Plays or casts a card: an instant or sorcery to the stack, unless face down. On an arranged board it
+// is shown first, and the place it finds is sent.
+export function play(id, at, down = false) {
+  const c = card(id), you = ui.view.you, zone = c.spell && !down ? "stack" : "battlefield";
+  if (zone === "stack" || at || !arranged(you)) return move([id], zone, { at, down });
+  const to = { seat: you, zone, place: "top", face_down: down };
   let found = null;
   ui.sel.delete(id);
   act(
@@ -93,6 +94,31 @@ export async function mulligan() {
   mulliganing = true;
   await act("mulligan");
   mulliganing = false;
+}
+
+// `target` is a player or a planeswalker, as the action has it.
+export function attack(ids, target) {
+  if (ids.length) act({ combat: { attack: { cards: ids, target } } }, guess.attack(ids, target));
+}
+
+export function block(ids, attacker) {
+  if (ids.length) act({ combat: { block: { cards: ids, attacker } } }, guess.block(ids, attacker));
+}
+
+export function unblock(ids) {
+  act({ combat: { unblock: { cards: ids } } }, guess.unblock(ids));
+}
+
+export function endCombat() {
+  act({ combat: "end" }, guess.endCombat());
+}
+
+export function point(from, at) {
+  act({ point: { card: from, at } });
+}
+
+export function raiseTax(commander) {
+  act({ player: { commander_tax: { commander, delta: 2 } } });
 }
 
 export function nextTurn() {

@@ -1,6 +1,7 @@
 // Joins the connection to the drawing.
 import { begin, connect, seat } from "./connect.js";
 import "./features.js";
+import { pointed } from "./features/combat.js";
 import "./lists.js";
 import { hint } from "./hint.js";
 import * as lobby from "./lobby.js";
@@ -12,17 +13,17 @@ const say = (text) => {
   line.hidden = !text;
 };
 
-const show = (view) => {
+const show = (view, news) => {
   say("");
   lobby.close();
-  draw(view);
+  draw(view, news);
 };
 addEventListener("resize", redraw);
 
 const { join, secret } = seat();
 const sit = (secret) => {
   const waiting = (message) => lobby.waiting(message, join, secret, begin);
-  connect(join, secret, { show, say, hint, renamed: rename, lobby: waiting });
+  connect(join, secret, { show, say, hint, pointed, renamed: rename, lobby: waiting });
 };
 if (!join) lobby.start();
 else if (secret) sit(secret);

@@ -22,6 +22,9 @@ export function read(view, id) {
     owner: o.owner,
     controller: o.controller,
     token: o.kind === "token",
+    emblem: o.kind === "emblem",
+    commander: fact(o, "commander") !== undefined,
+    planeswalker: !down && types.includes("Planeswalker"),
     down,
     name: down ? "Face down" : o.looks.name || o.card?.name || "",
     land: !down && types.includes("Land"),
@@ -52,6 +55,8 @@ export function read(view, id) {
     attacking: link(o, "attacks") !== undefined,
     target: link(o, "attacks") ?? null,
     blocking: link(o, "blocks") !== undefined,
+    // The attacker it blocks.
+    blocks: link(o, "blocks")?.object ?? null,
     // To a card or a player: such a card has no place of its own on a board.
     attached: link(o, "attached_to") !== undefined,
   };

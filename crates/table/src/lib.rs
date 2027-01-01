@@ -23,6 +23,7 @@ mod look;
 mod make;
 mod moves;
 pub mod player;
+mod point;
 mod reveal;
 mod show;
 mod shuffle;
@@ -51,9 +52,10 @@ pub use look::{Dest, Look, Send};
 pub use make::Make;
 pub use moves::{Move, Place, Source, To};
 pub use player::PlayerChange;
+pub use point::Point;
 pub use reveal::Last;
 pub use show::{Show, Shown};
-pub use sync::{CardMove, CardResolution, LibraryEdge, ZonePlace};
+pub use sync::{CardMove, CardResolution, LibraryEdge, Pointed, ZonePlace};
 pub use undo::Undo;
 
 /// Something a seat does.
@@ -82,6 +84,7 @@ pub enum Action {
     Slide(Slide),
     /// Groups the cards of this seat's board by kind again.
     Tidy(Seat),
+    Point(Point),
 }
 
 /// What an action did, for its line.
@@ -525,6 +528,12 @@ impl Table {
                     did.changed(arrange::tidy(whose, &mut after)?);
                     did.cards = Vec::new();
                     did.to.push(Target::Player(whose));
+                }
+                Action::Point(action) => {
+                    action.apply(seat, &after)?;
+                    did.name = "point";
+                    did.cards = same(vec![action.card]);
+                    did.to.push(action.at);
                 }
             }
             Ok(())

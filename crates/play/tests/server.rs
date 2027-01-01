@@ -988,7 +988,10 @@ async fn reconnect_receives_whole_view_and_whole_log_with_undoes() {
     c1.close().await;
     let (upd_tap, _) = c0.act_ok(tap(&[bear], true)).await;
     let tap_seq = match upd_tap {
-        ServerMsg::Update { log, .. } => log.seq,
+        ServerMsg::Update { log, .. } => {
+            assert_eq!(log.by, Some(0), "the update says who acted");
+            log.seq
+        }
         other => panic!("{other:?}"),
     };
     c0.act_ok(counter(&[bear], "+1/+1", 2)).await;
@@ -1006,6 +1009,7 @@ async fn reconnect_receives_whole_view_and_whole_log_with_undoes() {
             assert_eq!(view.objects[&bear].counters["+1/+1"], 2);
             assert_eq!(log.len(), 3);
             assert_eq!(log[0].seq, tap_seq);
+            assert_eq!(log[0].by, Some(0));
             assert_eq!(log[0].undoes, None);
             assert_eq!(log[2].undoes, Some(tap_seq));
         }

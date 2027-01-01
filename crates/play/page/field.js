@@ -9,12 +9,13 @@ const sizes = new Map(); // the card size each arranged board was last drawn at
 export const spots = new Map();
 
 // Identical lands and tokens share one place. A face-down card never piles.
-const pilable = (c) => (c.token || c.land) && !c.down && !c.worn.length && !c.blocking;
+const pilable = (c) => (c.token || c.land) && !c.down && !c.worn.length && !c.blocking && !c.blocked;
 const likeness = (c) => JSON.stringify([c.at, c.name, c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.marks, c.note, c.base, c.target, c.token]);
 
 // This seat's cards on the battlefield as [key, html]. `mine` is the board of the one looking: every
 // other is turned to face them, so that its front row is nearest the middle.
-export function field(seat, cards, W, H, { mine, portraits, names, sel, fan }) {
+// `left` is where the board stands on the screen, and `where` gathers the middle of each attacker.
+export function field(seat, cards, W, H, { mine, portraits, names, sel, fan, where, left }) {
   const K = Math.min(1.35, innerHeight / 800), out = [], groups = [];
   const seen = new Map(), at = (c) => JSON.stringify(c.at);
   const owners = (px, py) => (mine ? [px / W, py / H] : [1 - px / W, 1 - py / H]);
@@ -66,10 +67,12 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan }) {
         const [fx, fy] = owners(x0 + n * by + w / 2, y + h / 2);
         Object.assign(seen.get(i.id), { fx, fy });
         show([i.id], i, { x: x0 + n * by, y, w, z: 20 + n, cls: "fanned" });
+        if (i.attacking) where.set(i.id, left + x0 + n * by + w / 2);
       });
       return;
     }
     show(g.map((i) => i.id), c, { x, y: y + step, w, z: 4 });
+    for (const i of g) if (i.attacking) where.set(i.id, left + x + w / 2);
     // Attached cards lie behind their host, peeking out at the upper right.
     c.worn.forEach((worn, n, all) => {
       const d = (n + 1) * peek(all.length), up = Math.max(d * h * 1.35, 15 * (n + 1));
@@ -77,6 +80,13 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan }) {
     });
   };
   const width = (g) => (big(g) ? p.w : p.s), kind = (g) => (big(g) ? 0 : g[0].land ? 1 : 2);
+  const foes = groups.filter((g) => where.has(g[0].blocks)), to = (g) => where.get(g[0].blocks) - left;
+  // Beside its attacker's column, next to anyone else blocking the same one.
+  const meet = (g) => {
+    const same = foes.filter((f) => f[0].blocks === g[0].blocks), n = same.indexOf(g) - (same.length - 1) / 2;
+    const y = 30 + p.w / WIDE / 2;
+    put(g, to(g) + n * p.w * 1.06, mine ? y : H - y, p.w);
+  };
 
   if (arranged) {
     // Positions are as the board's own player sees it.
@@ -106,10 +116,12 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan }) {
     // Tapping part of a pile slides that part half out, until it is the same as the rest again.
     const shared = new Map();
     for (const [g, x, y] of taken) {
+      if (foes.includes(g)) continue;
       const k = JSON.stringify(g[0].at ?? g[0].id), n = shared.get(k) ?? 0;
       shared.set(k, n + 1);
       put(g, x + n * width(g) * 0.45, y + n * 10, width(g));
     }
+    foes.forEach(meet);
     return out;
   }
 
@@ -117,12 +129,35 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan }) {
   const line = (gs, w, cy, x0, room) => {
     const gap = w * 0.1, wide = (g) => (g ? units(g) * w : w * 0.25), total = gs.reduce((n, g) => n + wide(g) + gap, -gap);
     let x = x0 + (room - total) / 2;
-    gs.forEach((g) => {
-      if (g) put(g, x + w / 2, cy, w);
+    const xs = gs.map((g) => {
+      const middle = x + w / 2;
       x += wide(g) + gap;
+      return middle;
     });
+    // A row with blockers shifts towards their attackers, as far as it has room.
+    const met = gs.filter((g) => foes.includes(g)), slack = Math.max(0, (room - total) / 2);
+    const off = met.length ? met.reduce((n, g) => n + to(g) - xs[gs.indexOf(g)], 0) / met.length : 0;
+    const shift = Math.max(-slack, Math.min(slack, off));
+    gs.forEach((g, n) => g && put(g, xs[n] + shift, cy, w));
   };
   const edge = (v) => (mine ? v : H - v); // measured from the middle of the table
+  // Blockers stand in the front row, each in the free place nearest its attacker.
+  if (foes.length && p.a.length) {
+    const len = p.a[0].length, free = front.filter((g) => !foes.includes(g));
+    const head = [...foes.slice(0, len), ...free.splice(0, Math.max(0, len - foes.length))];
+    const places = head.map((_, n) => fl + FW / 2 + (n - (head.length - 1) / 2) * p.w * 1.1), order = Array(head.length);
+    const met = head.filter((g) => foes.includes(g)).sort((a, b) => to(a) - to(b));
+    for (const g of met) {
+      const [nearest] = places.map((_, n) => n).filter((n) => !order[n]).sort((a, b) => Math.abs(places[a] - to(g)) - Math.abs(places[b] - to(g)));
+      order[nearest] = g;
+    }
+    for (const g of head.filter((g) => !met.includes(g))) order[order.findIndex((x) => !x)] = g;
+    const rest = [...foes.slice(len), ...free], per = p.a[1]?.length ?? 1;
+    p.a = [order];
+    // A blocker that is not a creature stands there too, and not in its own row as well.
+    p.b = p.b.map((r) => r.filter((g) => !foes.includes(g)));
+    while (rest.length) p.a.push(rest.splice(0, per));
+  }
   p.a.forEach((r, n) => line(r, p.w, edge(Math.min(20 + spare * 0.3, 60) + p.gap * 0.5 + fh / 2 + n * (fh + p.gap)), fl, FW));
   p.b.forEach((r, n) => line(r, p.s, edge(H - 10 - Math.min(spare * 0.15, 16) - sh / 2 - n * (sh + p.gap)), bl, BW));
   return out;
