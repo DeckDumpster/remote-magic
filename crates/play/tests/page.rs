@@ -1840,6 +1840,396 @@ async fn asked_for_less_motion_nothing_flies() {
     assert_eq!(eval(&page, &still).await, json!("none"));
 }
 
+/// A page of one seat that keeps all that it is sent.
+async fn listening(browser: &Browser, url: &str) -> Page {
+    let page = browser.new_page("about:blank").await.unwrap();
+    let screen = SetDeviceMetricsOverrideParams::new(SIZE[0], SIZE[1], 1.0, false);
+    page.execute(screen).await.unwrap();
+    let keep = r#"window.__heard = ''; window.WebSocket = class extends WebSocket {
+      set onmessage(f) { super.onmessage = (e) => { window.__heard += e.data; f(e); }; }
+    };"#;
+    page.evaluate_on_new_document(format!("{SLOW}{keep}"))
+        .await
+        .unwrap();
+    page.goto(url).await.unwrap();
+    until(&page, DRAWN).await;
+    page
+}
+
+/// Both browsers of a table, the first in front.
+async fn pair(live: &Live, browser: &Browser, state: State, other: Seat) -> (Page, Page) {
+    let table = live.table(state);
+    let theirs = listening(browser, &live.url(&table, other)).await;
+    let mine = listening(browser, &live.url(&table, 0)).await;
+    (mine, theirs)
+}
+
+fn there(css: &str) -> String {
+    format!("!!document.querySelector(`{css}`)")
+}
+
+fn gone(css: &str) -> String {
+    format!("!document.querySelector(`{css}`)")
+}
+
+fn on(seat: Seat, name: &str) -> String {
+    format!(".seat[data-seat=\"{seat}\"] .tile[aria-label=\"{name}\"]")
+}
+
+async fn object(page: &Page, css: &str) -> String {
+    until(page, &there(css)).await;
+    ids(page, css).await.remove(0)
+}
+
+async fn choose(page: &Page, label: &str) {
+    let find = format!(
+        "[...document.querySelectorAll('#pop button')].findIndex((b) => b.textContent === `{label}`)"
+    );
+    until(
+        page,
+        &format!("!document.querySelector('#pop').hidden && {find} >= 0"),
+    )
+    .await;
+    let n = number(page, &find).await + 1;
+    tap_on(page, &format!("#pop button:nth-child({n})")).await;
+}
+
+async fn pick(page: &Page, css: &str) {
+    until(page, &there(css)).await;
+    click_with(page, centre(page, css).await, 0).await;
+}
+
+async fn cast_from_hand(page: &Page, name: &str) {
+    let held = reach(page, name).await;
+    click(page, held, 2).await;
+    until(page, &there(&format!("#stack .sc[aria-label=\"{name}\"]"))).await;
+    settled(page).await;
+}
+
+/// Casting: the large card, Point at in both browsers, Done and its menu, and dragging it aside.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_cast_card_points_in_every_browser_and_done_puts_it_away() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    add(&mut state, 0, Battlefield, "Sol Ring");
+    add(&mut state, 1, Battlefield, "Cloud, Ex-SOLDIER");
+    add(&mut state, 0, record::ZoneKind::Hand, "Boros Charm");
+    add(&mut state, 0, record::ZoneKind::Hand, "Mortify");
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    mine.bring_to_front().await.unwrap();
+
+    cast_from_hand(&mine, "Boros Charm").await;
+    let spell = object(&mine, "#stack .sc").await;
+    until(&theirs, &there("#stack .sc[aria-label=\"Boros Charm\"]")).await;
+    let cloud = object(&mine, &on(1, "Cloud, Ex-SOLDIER")).await;
+
+    tap_on(&mine, "#stack [data-pointer]").await;
+    tap_on(&mine, &on(1, "Cloud, Ex-SOLDIER")).await;
+    let arrow = |to: &str| {
+        format!("#arrows path[data-kind=point][data-from=\"{spell}\"][data-to=\"{to}\"]")
+    };
+    for page in [&mine, &theirs] {
+        until(page, &there(&arrow(&cloud))).await;
+    }
+    tap_on(&mine, "#stack [data-pointer]").await;
+    tap_on(&mine, "#opps .face[data-face=\"1\"]").await;
+    for page in [&mine, &theirs] {
+        until(page, &there(&arrow("player:1"))).await;
+    }
+    // Arrows of pointing fade by themselves.
+    for page in [&mine, &theirs] {
+        until(page, &gone("#arrows path[data-kind=point]")).await;
+    }
+
+    // Dragged aside, on this screen alone.
+    let was = centre(&mine, "#stack .sc").await;
+    let there_was = centre(&theirs, "#stack .sc").await;
+    drag(&mine, was, by(was, -300.0, 150.0), 0).await;
+    lands(centre(&mine, "#stack .sc").await, by(was, -300.0, 150.0));
+    lands(centre(&theirs, "#stack .sc").await, there_was);
+    assert_eq!(count(&mine, "#stack .sc").await, 1);
+
+    tap_on(&mine, "#stack [data-resolve]").await;
+    for page in [&mine, &theirs] {
+        until(page, &gone("#stack .sc")).await;
+        until(
+            page,
+            &there("[data-pile=\"graveyard:0\"][aria-label$=\"grave, 1\"]"),
+        )
+        .await;
+    }
+    settled(&mine).await;
+
+    cast_from_hand(&mine, "Mortify").await;
+    tap_on(&mine, "#stack [data-otherwise]").await;
+    let offered = eval(
+        &mine,
+        "[...document.querySelectorAll('#pop button')].map((b) => b.textContent)",
+    )
+    .await;
+    assert_eq!(
+        offered,
+        json!(["Exile", "Hand", "Library top", "Library bottom"])
+    );
+    choose(&mine, "Exile").await;
+    for page in [&mine, &theirs] {
+        until(
+            page,
+            &there("[data-pile=\"exile:0\"][aria-label$=\"exile, 1\"]"),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn cards_are_cast_from_the_command_zone_a_graveyard_and_exile() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    add(&mut state, 0, Battlefield, "Sol Ring");
+    add(&mut state, 1, Battlefield, "Sol Ring");
+    let leader = add(&mut state, 0, Command, "Captain Lannery Storm");
+    let facts = &mut state.objects.get_mut(&leader).unwrap().facts;
+    facts.insert("commander".into(), fact(true));
+    add(&mut state, 0, Graveyard, "Mortify");
+    add(&mut state, 0, Exile, "Lotho, Corrupt Shirriff");
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    mine.bring_to_front().await.unwrap();
+    let captain = card("Captain Lannery Storm");
+    let tax = "[data-pile=\"command:0\"] em";
+
+    pick(&mine, "[data-pile=\"command:0\"]").await;
+    choose(&mine, "Raise it").await;
+    until(&theirs, &there(&on(0, "Captain Lannery Storm"))).await;
+    until(&theirs, &there(tax)).await;
+    settled(&mine).await;
+
+    // Back to the command zone, and cast again leaving the tax as it is.
+    let from = centre(&mine, &captain).await;
+    let zone = centre(&mine, "[data-pile=\"command:0\"] .img").await;
+    drag(&mine, from, zone, 0).await;
+    settled(&mine).await;
+    pick(&mine, "[data-pile=\"command:0\"]").await;
+    choose(&mine, "Leave it").await;
+    until(&theirs, &there(&on(0, "Captain Lannery Storm"))).await;
+    settled(&mine).await;
+    for page in [&mine, &theirs] {
+        assert_eq!(eval(page, &shown(tax)).await, json!("tax 2"));
+    }
+
+    pick(&mine, "[data-pile=\"graveyard:0\"]").await;
+    choose(&mine, "Mortify").await;
+    until(&theirs, &there("#stack .sc[aria-label=\"Mortify\"]")).await;
+    settled(&mine).await;
+    pick(&mine, "[data-pile=\"exile:0\"]").await;
+    choose(&mine, "Lotho, Corrupt Shirriff").await;
+    until(&theirs, &there(&on(0, "Lotho, Corrupt Shirriff"))).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_card_cast_face_down_never_reaches_the_other_browser() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    add(&mut state, 0, Battlefield, "Sol Ring");
+    add(&mut state, 1, Battlefield, "Sol Ring");
+    add(&mut state, 0, record::ZoneKind::Hand, "Boros Charm");
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    mine.bring_to_front().await.unwrap();
+
+    let held = reach(&mine, "Boros Charm").await;
+    click_with(&mine, held, 0).await;
+    tap_on(&mine, "#bar [data-do=facedown]").await;
+    let down = card("Face down");
+    let id = {
+        settled(&mine).await;
+        object(&mine, &down).await
+    };
+    until(&theirs, &there(&on(0, "Face down"))).await;
+    // Attacking with it and pointing at it say no more.
+    pick(&mine, &down).await;
+    tap_on(&mine, "#bar [data-do=attack]").await;
+    until(&theirs, &there("#arrows path[data-kind=attack]")).await;
+    assert!(!id.is_empty());
+    for js in ["window.__heard", "document.documentElement.outerHTML"] {
+        assert_eq!(
+            eval(&theirs, &format!("{js}.includes('Boros Charm')")).await,
+            json!(false),
+            "{js}"
+        );
+    }
+    assert_eq!(
+        eval(
+            &theirs,
+            "window.__heard.includes('attacked you with a card')"
+        )
+        .await,
+        json!(true)
+    );
+}
+
+/// How far the end of the arrow `css` finds is from the middle of what `to` finds.
+async fn short_of(page: &Page, css: &str, to: &str) -> f64 {
+    let js = format!(
+        "(() => {{ const n = document.querySelector(`{css}`).getAttribute('d').split(/[^\\d.-]+/).filter(Boolean).map(Number).slice(-2), r = document.querySelector(`{to}`).getBoundingClientRect(); return Math.hypot(n[0] - r.x - r.width / 2, n[1] - r.y - r.height / 2); }})()"
+    );
+    eval(page, &js).await.as_f64().unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_planeswalker_is_attacked_and_one_opponent_is_attacked_at_once() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    add(&mut state, 0, Battlefield, "Captain Lannery Storm");
+    add(&mut state, 1, Battlefield, "Sol Ring");
+    let (mine, theirs) = pair(&live, &browser, state.clone(), 1).await;
+    mine.bring_to_front().await.unwrap();
+    let captain = card("Captain Lannery Storm");
+    pick(&mine, &captain).await;
+    tap_on(&mine, "#bar [data-do=attack]").await;
+    until(
+        &theirs,
+        &there("#arrows path[data-kind=attack][data-to=\"player:1\"]"),
+    )
+    .await;
+
+    // With a planeswalker to choose, the player clicks which.
+    let walker = add(&mut state, 1, Battlefield, "Mirror Entity");
+    let looks = &mut state.objects.get_mut(&walker).unwrap().looks;
+    looks.types = vec!["Planeswalker".into()];
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    mine.bring_to_front().await.unwrap();
+    pick(&mine, &captain).await;
+    tap_on(&mine, "#bar [data-do=attack]").await;
+    assert_eq!(count(&mine, "#bar [data-cancel]").await, 1);
+    let target = on(1, "Mirror Entity");
+    tap_on(&mine, &target).await;
+    let id = object(&mine, &target).await;
+    let arrow = format!("#arrows path[data-kind=attack][data-to=\"{id}\"]");
+    for page in [&mine, &theirs] {
+        until(page, &there(&arrow)).await;
+        let width = number(
+            page,
+            &format!("document.querySelector(`{target}`).offsetWidth"),
+        )
+        .await;
+        assert!(short_of(page, &arrow, &target).await < width as f64);
+    }
+    tap_on(&mine, "[data-stand]").await;
+    for page in [&mine, &theirs] {
+        until(page, &gone("#arrows g > *")).await;
+    }
+}
+
+/// Four seats: attacks on two players at once, two creatures blocking one, and End combat.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn two_players_are_attacked_and_two_creatures_block_one() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(4);
+    add(&mut state, 0, Battlefield, "Captain Lannery Storm");
+    add(&mut state, 0, Battlefield, "Nighthawk Scavenger");
+    for name in [
+        "Cloud, Ex-SOLDIER",
+        "Mirror Entity",
+        "Lotho, Corrupt Shirriff",
+    ] {
+        add(&mut state, 1, Battlefield, name);
+    }
+    add(&mut state, 2, Battlefield, "Sol Ring");
+    add(&mut state, 3, Battlefield, "Sol Ring");
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    mine.bring_to_front().await.unwrap();
+
+    for (name, seat) in [("Captain Lannery Storm", 1), ("Nighthawk Scavenger", 2)] {
+        pick(&mine, &card(name)).await;
+        tap_on(&mine, "#bar [data-do=attack]").await;
+        tap_on(&mine, &format!("#opps .face[data-face=\"{seat}\"]")).await;
+        settled(&mine).await;
+    }
+    let captain = object(&mine, &card("Captain Lannery Storm")).await;
+    for page in [&mine, &theirs] {
+        for seat in [1, 2] {
+            until(
+                page,
+                &there(&format!(
+                    "#arrows path[data-kind=attack][data-to=\"player:{seat}\"]"
+                )),
+            )
+            .await;
+        }
+    }
+
+    theirs.bring_to_front().await.unwrap();
+    assert_eq!(count(&theirs, "#hint").await, 1);
+    let attacker = on(0, "Captain Lannery Storm");
+    for name in ["Cloud, Ex-SOLDIER", "Mirror Entity"] {
+        let from = centre(&theirs, &card(name)).await;
+        let to = centre(&theirs, &attacker).await;
+        drag(&theirs, from, to, 0).await;
+        settled(&theirs).await;
+    }
+    let clashes = format!("#arrows .clash[data-to=\"{captain}\"]");
+    for page in [&mine, &theirs] {
+        until(
+            page,
+            &format!("document.querySelectorAll(`{clashes}`).length === 2"),
+        )
+        .await;
+        // Blocked, it is no longer aimed at the player.
+        until(page, &gone("#arrows path[data-to=\"player:1\"]")).await;
+    }
+    // Each blocker stands across from its attacker.
+    let width = number(
+        &theirs,
+        &format!("document.querySelector(`{attacker}`).offsetWidth"),
+    )
+    .await as f64;
+    for name in ["Cloud, Ex-SOLDIER", "Mirror Entity"] {
+        let off = centre(&theirs, &card(name)).await.x - centre(&theirs, &attacker).await.x;
+        assert!(off.abs() < width * 1.6, "{name} is {off} from the attacker");
+    }
+
+    // From the menu, and out of the block by dragging back.
+    let lotho = card("Lotho, Corrupt Shirriff");
+    pick(&theirs, &lotho).await;
+    tap_on(&theirs, "#bar [data-do=block]").await;
+    tap_on(&theirs, &attacker).await;
+    until(
+        &theirs,
+        &format!("document.querySelectorAll(`{clashes}`).length === 3"),
+    )
+    .await;
+    settled(&theirs).await;
+    let from = centre(&theirs, &lotho).await;
+    let board = bare(&theirs, "#me .field").await;
+    drag(&theirs, from, board, 0).await;
+    settled(&theirs).await;
+    for page in [&theirs, &mine] {
+        until(
+            page,
+            &format!("document.querySelectorAll(`{clashes}`).length === 2"),
+        )
+        .await;
+    }
+
+    tap_on(&theirs, "[data-stand]").await;
+    for page in [&theirs, &mine] {
+        until(
+            page,
+            &gone("#arrows g > *, .tile.attack, .tile.block, [data-stand]"),
+        )
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn the_page_and_every_module_it_imports_are_served() {
     let live = serve().await;

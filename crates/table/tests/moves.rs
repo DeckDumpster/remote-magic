@@ -756,6 +756,16 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
         9..=17 => random_move(dice, state, seats, seat),
         18 => random_slide(dice, state, seats, seat),
         19 if dice.chance(2) => Action::Tidy(dice.under(seats as usize) as Seat),
+        20 => {
+            let card = some_of(dice, &seen(None)).first().copied().unwrap_or(0);
+            let open = seen(None);
+            let at = if dice.chance(2) || open.is_empty() {
+                Target::Player(dice.under(seats as usize) as Seat)
+            } else {
+                Target::Object(open[dice.under(open.len())])
+            };
+            Action::Point(table::Point { card, at })
+        }
         _ => random_change(dice, state, seats, seat),
     };
     (seat, action)
@@ -802,7 +812,15 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                 } else {
                     None
                 }),
-                4 => Change::Tap(dice.chance(2)),
+                4 if dice.chance(2) => Change::Tap(true),
+                4 => {
+                    // A card that is tapped, or there would rarely be one to untap.
+                    let tapped = state.objects.iter().find(|(_, o)| o.tapped);
+                    return Action::Card(CardChange {
+                        cards: vec![tapped.map_or(0, |(id, _)| *id)],
+                        change: Change::Tap(false),
+                    });
+                }
                 5 => Change::SetPt(if dice.chance(2) {
                     Some(["5".into(), "4".into()])
                 } else {
@@ -838,7 +856,14 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
         }
         6..=7 => {
             let cards = pick_visible(dice, state, seat, true);
-            let action = match dice.under(3) {
+            let action = match dice.under(4) {
+                3 => {
+                    // A card that is blocking, or there would rarely be one to take out.
+                    let mut all = state.objects.iter();
+                    let blocker = all.find(|(_, o)| o.links.iter().any(|l| l.name == "blocks"));
+                    let cards = blocker.map_or(cards, |(id, _)| vec![*id]);
+                    Combat::Unblock { cards }
+                }
                 0 => {
                     let bf: Vec<_> = state
                         .objects
@@ -1899,6 +1924,13 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
                 for s in 0..seats {
                     let told = table.text_for(s, line.seq).unwrap();
                     search(&table, s, line.seq, &told).unwrap();
+                    if let Some(pointed) = table.pointed_for(s, line.seq) {
+                        let view = table.state().seen_by(s);
+                        assert!(view.objects.contains_key(&pointed.from));
+                        if let Target::Object(at) = pointed.to {
+                            assert!(view.objects.contains_key(&at));
+                        }
+                    }
                     let other = 1 + dice.under(line.seq as usize) as u64;
                     if let Err(why) = table.can_undo(s, other, None) {
                         search(&table, s, other, &why.to_string()).unwrap();
@@ -1933,7 +1965,9 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         "detach",
         "attack",
         "block",
+        "unblock",
         "end_combat",
+        "point",
         "token",
         "copy",
         "emblem",

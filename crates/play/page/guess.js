@@ -22,6 +22,7 @@ const untie = (view, id) => {
 };
 
 // `to` is as the action has it; `spots` are where each card lands on an arranged board.
+// A card put down face down says who put it there.
 export const move = (ids, to, spots = []) => (view, now) => {
   ids.map(now).forEach((id, n) => {
     const o = view.objects[id];
@@ -49,6 +50,7 @@ export const move = (ids, to, spots = []) => (view, now) => {
       view.objects[id] = o;
     }
     if (spots[n]) put(o, "position", spots[n]);
+    if (to.face_down) put(o, "face_down", view.you);
   });
 };
 
@@ -103,3 +105,21 @@ export const nextTurn = (turn, active) => (view) => {
   view.moment = { ...view.moment, turn, active };
   for (const o of pileOf(view, "battlefield", active)) if (!o.facts?.markers?.value?.["Doesn't untap"]) o.tapped = false;
 };
+
+const unlinked = (o, name) => (o.links = (o.links ?? []).filter((l) => l.name !== name));
+
+export const attack = (ids, target) =>
+  each(ids, (o) => {
+    o.tapped = true;
+    unlinked(o, "attacks").push({ name: "attacks", to: target });
+  });
+
+export const block = (ids, attacker) => (view, now) => each(ids, (o) => unlinked(o, "blocks").push({ name: "blocks", to: { object: now(attacker) } }))(view, now);
+
+export const unblock = (ids) => each(ids, (o) => unlinked(o, "blocks"));
+
+export const endCombat = () => (view) =>
+  Object.values(view.objects).forEach((o) => {
+    unlinked(o, "attacks");
+    unlinked(o, "blocks");
+  });

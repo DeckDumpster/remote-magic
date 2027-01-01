@@ -43,6 +43,13 @@ pub struct CardMove {
     pub to: Option<ZonePlace>,
 }
 
+/// A line that pointed a card at something, both of which one seat can see.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pointed {
+    pub from: ObjectId,
+    pub to: Target,
+}
+
 /// What a card id named by a seat resolves to against lines added since `last_seq`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardResolution {
@@ -179,6 +186,27 @@ impl Table {
             .filter(|(id, o)| sees(&o.seen, seat) && roots.contains(&self.card_of(**id)))
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    /// What line `seq` pointed at what. None for another kind of line, or if `seat` can't see
+    /// either end.
+    pub fn pointed_for(&self, seat: Seat, seq: Seq) -> Option<Pointed> {
+        let line = self.lines().get(usize::try_from(seq).ok()?)?;
+        let What::Event(event) = &line.what else {
+            return None;
+        };
+        if event.name != "point" {
+            return None;
+        }
+        let state = State::at(self.lines(), seq)?;
+        let cards: Vec<(ObjectId, Option<ObjectId>)> = read(event, CARDS)?;
+        let (from, to) = (cards.first()?.0, event.to.first()?.clone());
+        let seen = |id: ObjectId| state.objects.get(&id).is_some_and(|o| sees(&o.seen, seat));
+        let target = match to {
+            Target::Player(_) => true,
+            Target::Object(id) => seen(id),
+        };
+        (state.players.contains_key(&seat) && seen(from) && target).then_some(Pointed { from, to })
     }
 
     /// Cards that moved, appeared, or left in line `seq`, as `seat` may know them.

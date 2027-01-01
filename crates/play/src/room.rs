@@ -388,6 +388,7 @@ impl Room {
                         let delta = ViewDelta::between(before, &after);
                         let text = table.text_for(s, event_seq).unwrap_or_default();
                         let moves = table.moves_for(s, event_seq);
+                        let pointed = table.pointed_for(s, event_seq);
                         let update = ServerMsg::Update {
                             seq: new_seq,
                             delta,
@@ -398,6 +399,7 @@ impl Room {
                                 undoes,
                             },
                             moves,
+                            pointed,
                         };
                         if let Ok(json) = serde_json::to_string(&update) {
                             encoded_per_seat.insert(s, json);
@@ -790,8 +792,19 @@ fn prepare_action(
                 }
                 resolve(attacker, true)?;
             }
+            Combat::Unblock { cards } => {
+                for id in cards.iter_mut() {
+                    resolve(id, true)?;
+                }
+            }
             Combat::End => {}
         },
+        Action::Point(p) => {
+            resolve(&mut p.card, true)?;
+            if let Target::Object(at) = &mut p.at {
+                resolve(at, true)?;
+            }
+        }
         Action::Make(m) => {
             if let Make::Copy { of, .. } = m {
                 resolve(of, true)?;

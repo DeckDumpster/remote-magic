@@ -1,4 +1,5 @@
-//! Combat marks: attacking a player or planeswalker, blocking an attacker, and ending combat.
+//! Combat marks: attacking a player or planeswalker, blocking an attacker or no longer blocking,
+//! and ending combat.
 
 use record::{Link, Object, ObjectId, Seat, State, Target, ZoneKind};
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,10 @@ pub enum Combat {
     Block {
         cards: Vec<ObjectId>,
         attacker: ObjectId,
+    },
+    /// Takes these cards out of whatever they block.
+    Unblock {
+        cards: Vec<ObjectId>,
     },
     End,
 }
@@ -77,6 +82,7 @@ impl Combat {
         match self {
             Combat::Attack { .. } => "attack",
             Combat::Block { .. } => "block",
+            Combat::Unblock { .. } => "unblock",
             Combat::End => "end_combat",
         }
     }
@@ -133,6 +139,19 @@ impl Combat {
                         to: Target::Object(*attacker),
                     });
                     if *o != before {
+                        changed.push(id);
+                    }
+                }
+                Ok(changed)
+            }
+            Combat::Unblock { cards } => {
+                check_cards(state, by, cards, |z| z == ZoneKind::Battlefield)?;
+                let mut changed = Vec::new();
+                for &id in cards {
+                    let o = state.objects.get_mut(&id).unwrap();
+                    let before = o.links.len();
+                    o.links.retain(|l| l.name != "blocks");
+                    if o.links.len() != before {
                         changed.push(id);
                     }
                 }

@@ -1,7 +1,7 @@
-// The menu of the picked cards, beside the card that was clicked; the small menus of a library; and
-// what stands on the table for all to use: the turn, Tidy and the stack.
+// The menu of the picked cards, beside the card that was clicked; the small menus that choose; and
+// what stands on the table for all to use: the turn, Tidy and End combat.
 import { ask } from "../connect.js";
-import { face, who } from "../card.js";
+import { who } from "../card.js";
 import { drawn, menu } from "../lists.js";
 import { paint } from "../paint.js";
 import * as play from "../play.js";
@@ -67,6 +67,13 @@ const elementOf = (id) => [...document.querySelectorAll("#table [data-ids]")].fi
 
 function drawBar() {
   const ctx = context(), { ids } = ctx;
+  bar.className = ui.aiming ? "aiming" : "";
+  if (ui.aiming) {
+    paint(bar, `<b>${esc(ui.aiming.text)}</b><button data-cancel>Cancel<kbd>Esc</kbd></button>`);
+    bar.style.left = `${play.within(innerWidth / 2 - bar.offsetWidth / 2, 8, innerWidth)}px`;
+    bar.style.top = `${$("#me section").offsetTop - bar.offsetHeight / 2}px`;
+    return;
+  }
   paint(bar, ids.length ? `<b>${esc(ids.length > 1 ? `${ids.length} selected` : play.card(ids[0]).name)}</b>${menu.map((m) => m.offer(ctx) || "").join("")}` : "");
   if (!ids.length) return;
   const w = bar.offsetWidth, h = bar.offsetHeight, mid = $("#me section").offsetTop;
@@ -89,6 +96,10 @@ function drawBar() {
 
 // Choosing closes the menu, except for what often takes several goes.
 bar.addEventListener("click", (event) => {
+  if (event.target.closest("[data-cancel]")) {
+    ui.aiming = null;
+    return redraw();
+  }
   const chosen = event.target.closest("[data-do]");
   if (!chosen) return;
   const m = menu.find((m) => m.name === chosen.dataset.do);
@@ -101,6 +112,8 @@ bar.addEventListener("click", (event) => {
 export function choose(title, choices, [x, y]) {
   pop.innerHTML = `<h4>${esc(title)}</h4><div class="row">${choices.map(([label], n) => `<button data-n="${n}">${esc(label)}</button>`).join("")}</div>`;
   pop.hidden = false;
+  // The close-up would cover what is being chosen from.
+  $("#peek").hidden = true;
   pop.style.left = `${play.within(x, 8, innerWidth - pop.offsetWidth - 8)}px`;
   pop.style.top = `${play.within(y, 8, innerHeight - pop.offsetHeight - 8)}px`;
   pop.onclick = (event) => {
@@ -113,18 +126,18 @@ export function choose(title, choices, [x, y]) {
 
 function drawTable(view) {
   const yours = view.moment.active === view.you, turn = $("#me .turn");
-  paint(turn, `<button id="turn" class="${yours ? "" : "wait"}">${yours ? "Next turn" : `${esc(who(view, view.moment.active))}'s turn`}<small>turn ${view.moment.turn}</small></button>${play.arranged(view.you) ? `<button class="stand" data-tidy ${tip("Tidy up", "Groups your cards by kind again. Key Y")}>Tidy</button>` : ""}`);
-  const stack = $("#stack"), cards = Object.entries(view.objects).filter(([, o]) => o.zone === "stack").sort(([, a], [, b]) => a.place - b.place);
-  stack.style.top = `${$("#me section").offsetTop}px`;
-  paint(stack, cards.map(([id]) => {
-    const c = play.card(id);
-    return `<div class="it"><div class="sc" data-ids="${c.id}" role="img" aria-label="${esc(c.name)}">${face(c)}</div></div>`;
-  }).join(""));
+  const links = Object.values(view.objects).flatMap((o) => (o.links ?? []).map((l) => [o, l]));
+  const attacks = links.filter(([, l]) => l.name === "attacks");
+  const onMe = attacks.some(([, l]) => l.to.player === view.you || view.objects[l.to.object]?.controller === view.you);
+  const stand = attacks.length ? `<button class="stand ${onMe ? "go" : ""}" data-stand>End combat</button>` : play.arranged(view.you) ? `<button class="stand" data-tidy ${tip("Tidy up", "Groups your cards by kind again. Key Y")}>Tidy</button>` : "";
+  const warn = onMe && !links.some(([, l]) => l.name === "blocks") ? `<div id="hint"><b>${esc(who(view, attacks[0][0].controller))} attacks you</b>Drag a creature onto an attacker to block it.</div>` : "";
+  paint(turn, `<button id="turn" class="${yours ? "" : "wait"}">${yours ? "Next turn" : `${esc(who(view, view.moment.active))}'s turn`}<small>turn ${view.moment.turn}</small></button>${stand}${warn}`);
 }
 
 addEventListener("click", (event) => {
   if (event.target.closest("#turn")) play.nextTurn();
   else if (event.target.closest("[data-tidy]")) play.tidy();
+  else if (event.target.closest("[data-stand]")) play.endCombat();
 });
 
 drawn.push(() => {

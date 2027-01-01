@@ -47,8 +47,9 @@ keys.push({
   key: "Escape",
   run: () => {
     const pop = document.querySelector("#pop");
-    if (pop.hidden && !ui.sel.size && !ui.fan.size) return false;
+    if (pop.hidden && !ui.sel.size && !ui.fan.size && !ui.aiming) return false;
     pop.hidden = true;
+    ui.aiming = null;
     shut();
     redraw();
     return true;

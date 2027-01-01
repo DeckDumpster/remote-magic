@@ -202,7 +202,16 @@ impl Words<'_> {
                 let target = self.link(&cards, "blocks");
                 format!("{who} blocked {target} with {}", self.names(&cards))
             }
+            "unblock" => format!("{who} took {} out of the block", self.names(&cards)),
             "end_combat" => format!("{who} ended combat"),
+            "point" => {
+                let at = match self.event.to.first() {
+                    Some(Target::Player(seat)) => self.player(*seat),
+                    Some(Target::Object(id)) => self.names(&[(*id, Some(*id))]),
+                    None => "nothing".into(),
+                };
+                format!("{who} pointed {} at {at}", self.names(&cards))
+            }
             "token" => format!("{who} made tokens: {}", self.names(&cards)),
             "copy" => format!("{who} made copies: {}", self.names(&cards)),
             "emblem" => format!("{who} made emblems: {}", self.names(&cards)),
