@@ -5,13 +5,17 @@
 //! Each program and each copy of the settings is kept under a name made from its contents, and
 //! the units name them. So the units' text alone says whether anything changed, and putting the old
 //! units back puts the old program and settings back.
+//!
+//! It also installs this program itself, which the timers of [`backup`] run.
+
+pub mod backup;
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use dumpster_kit_oidc::OidcConfig;
 use sha2::{Digest, Sha256};
@@ -23,6 +27,11 @@ const PORT: &str = include_str!("../../../deploy/port");
 const PLAY: &str = include_str!("../../../deploy/units/play.container.in");
 const DATA: &str = include_str!("../../../deploy/units/play-data.volume.in");
 const TUNNEL: &str = include_str!("../../../deploy/units/cloudflared-play.container.in");
+
+const BACKUP: &str = include_str!("../../../deploy/units/play-backup.service.in");
+const BACKUP_TIMER: &str = include_str!("../../../deploy/units/play-backup.timer.in");
+const CHECK: &str = include_str!("../../../deploy/units/play-backup-check.service.in");
+const CHECK_TIMER: &str = include_str!("../../../deploy/units/play-backup-check.timer.in");
 
 const COOKIE_KEY: &str = "PLAY_OIDC_COOKIE_KEY";
 const TOKEN: &str = "TUNNEL_TOKEN";
@@ -36,6 +45,7 @@ pub trait Host {
     fn run(&mut self, program: &str, args: &[&str]) -> Result<String, String>;
     fn pause(&mut self, time: Duration);
     fn random(&mut self) -> Result<[u8; 32], String>;
+    fn now(&self) -> SystemTime;
 }
 
 /// A unit file and what it is to say.
@@ -44,12 +54,14 @@ struct Unit {
     text: String,
 }
 
-/// Deploys `binary` for the user whose home is `home`. `number` orders CI's runs, so that one that
+/// Deploys `binary` for the user whose home is `home`, and `tool`, this program, to back its games
+/// up. `number` orders CI's runs, so that one that
 /// finishes late does not put an older program back.
 pub fn deploy(
     host: &mut impl Host,
     home: &Path,
     binary: &Path,
+    tool: &Path,
     number: Option<u64>,
 ) -> Result<String, String> {
     refuse_other_hosts(host)?;
@@ -128,16 +140,84 @@ pub fn deploy(
         )?;
     }
 
+    let (backups_changed, backups_off) = back_up(host, home, tool)?;
+
     if let Some(number) = number {
         fs::write(&newest, number.to_string()).map_err(at(&newest))?;
     }
     for kept in [&program, &settings, &tunnel_settings] {
         forget_others(kept)?;
     }
-    Ok(match (changed, tunnel_changed) {
-        (false, false) => "nothing changed".into(),
-        _ => format!("deployed {}", program.display()),
+    let said = match changed || tunnel_changed || backups_changed {
+        false => "nothing changed".to_string(),
+        true => format!("deployed {}", program.display()),
+    };
+    Ok(match backups_off {
+        Some(why) => format!("{said}; {why}"),
+        None => said,
     })
+}
+
+/// Installs the backup and its check, and sets their timers going if the credential is there.
+/// Says whether anything changed, and what is wrong with the backups if they are not running.
+fn back_up(
+    host: &mut impl Host,
+    home: &Path,
+    tool: &Path,
+) -> Result<(bool, Option<String>), String> {
+    let config = home.join(".config/play");
+    let units = home.join(".config/systemd/user");
+    let bytes = fs::read(tool).map_err(at(tool))?;
+    // Not a name that begins with the server's, whose old copies are cleared by that.
+    let tool = keep(&home.join(".local/lib/play"), "backup", &bytes, 0o755)?;
+    let unit = |name, template: &str| Unit {
+        name,
+        text: template
+            .replace("@TOOL@", &tool.display().to_string())
+            .replace("@CONFIG@", &config.display().to_string()),
+    };
+    let all = [
+        unit("play-backup.service", BACKUP),
+        unit("play-backup.timer", BACKUP_TIMER),
+        unit("play-backup-check.service", CHECK),
+        unit("play-backup-check.timer", CHECK_TIMER),
+    ];
+    fs::create_dir_all(&units).map_err(at(&units))?;
+    let changed = differs(&all, &installed(&units, &all)?);
+    if changed {
+        for unit in &all {
+            replace(&units.join(unit.name), unit.text.as_bytes(), 0o644)?;
+        }
+        host.run("systemctl", &["--user", "daemon-reload"])?;
+    }
+    forget_others(&tool)?;
+
+    let timers = ["play-backup.timer", "play-backup-check.timer"];
+    let settings = config.join("backup.env");
+    if !settings.exists() {
+        for timer in timers {
+            host.run("systemctl", &["--user", "disable", "--now", timer])?;
+        }
+        let why = format!(
+            "backups are NOT running: {} is missing (see README)",
+            settings.display()
+        );
+        return Ok((changed, Some(why)));
+    }
+    private(&settings, 0o600)?;
+    let mut failed = None;
+    for timer in timers {
+        // Before the check first looks, so that it does not find that none has ever succeeded.
+        if timer == "play-backup-check.timer" && !backup::stamp(home).exists() {
+            let first = host.run("systemctl", &["--user", "start", "play-backup.service"]);
+            failed = first.err().map(|e| format!("the first backup failed: {e}"));
+        }
+        host.run("systemctl", &["--user", "enable", "--now", timer])?;
+        if changed {
+            host.run("systemctl", &["--user", "restart", timer])?;
+        }
+    }
+    Ok((changed, failed))
 }
 
 fn refuse_other_hosts(host: &mut impl Host) -> Result<(), String> {

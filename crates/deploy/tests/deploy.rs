@@ -1,10 +1,11 @@
 //! A deploy against a stand-in for the host: its name, systemctl, podman and curl. The stand-in
 //! runs whatever program the installed unit names, and one that says `broken` does not answer.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use play_deploy::{Host, deploy};
 use tempfile::TempDir;
@@ -19,6 +20,8 @@ struct Fake {
     running: Vec<(String, String)>,
     said: Vec<String>,
     keys: u8,
+    /// The timers that are enabled and going.
+    timers: BTreeSet<String>,
 }
 
 impl Fake {
@@ -31,6 +34,7 @@ impl Fake {
             running: Vec::new(),
             said: Vec::new(),
             keys: 0,
+            timers: BTreeSet::new(),
         }
     }
 
@@ -59,7 +63,8 @@ impl Fake {
     }
 
     fn restarts(&self) -> usize {
-        self.said.iter().filter(|s| s.contains(" restart ")).count()
+        let service = |s: &&String| s.contains(" restart ") && s.ends_with(".service");
+        self.said.iter().filter(service).count()
     }
 }
 
@@ -71,17 +76,30 @@ impl Host for Fake {
             ("id", _) => return Ok(format!("{}\n", self.user)),
             ("podman", _) => {}
             ("systemctl", ["--user", "daemon-reload"]) => {
-                self.loaded = match fs::read_dir(self.units()) {
-                    Ok(dir) => dir
-                        .map(|e| {
-                            let path = e.unwrap().path();
-                            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                            (name, fs::read_to_string(path).unwrap())
-                        })
-                        .collect(),
-                    Err(_) => Vec::new(),
+                let dirs = [self.units(), self.home.join(".config/systemd/user")];
+                self.loaded = dirs
+                    .iter()
+                    .filter_map(|dir| fs::read_dir(dir).ok())
+                    .flatten()
+                    .map(|e| {
+                        let path = e.unwrap().path();
+                        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                        (name, fs::read_to_string(path).unwrap())
+                    })
+                    .collect();
+            }
+            ("systemctl", ["--user", verb @ ("enable" | "disable"), "--now", timer]) => {
+                if !self.loaded.iter().any(|(n, _)| n == timer) {
+                    return Err(format!("no such unit: {timer}"));
+                }
+                match *verb {
+                    "enable" => self.timers.insert(timer.to_string()),
+                    _ => self.timers.remove(*timer),
                 };
             }
+            ("systemctl", ["--user", "restart", timer]) if timer.ends_with(".timer") => {}
+            // A copy is made once and is over.
+            ("systemctl", ["--user", "start", "play-backup.service"]) => {}
             ("systemctl", ["--user", verb, service]) => {
                 if *verb == "start" && self.running(service).is_some() {
                     return Ok(String::new());
@@ -109,6 +127,10 @@ impl Host for Fake {
         self.keys += 1;
         Ok([self.keys; 32])
     }
+
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH
+    }
 }
 
 const SETTINGS: &str = "PLAY_OIDC_ISSUER=https://id.gantt.pub
@@ -130,6 +152,8 @@ impl Site {
         fs::create_dir_all(&config).unwrap();
         fs::write(config.join("play.env"), SETTINGS).unwrap();
         fs::write(config.join("cloudflared.env"), "TUNNEL_TOKEN=a-token\n").unwrap();
+        fs::write(config.join("backup.env"), "PLAY_BACKUP_BUCKET=a-bucket\n").unwrap();
+        fs::write(home.path().join("tool"), "backs up").unwrap();
         let host = Fake::new(home.path());
         Self { home, host }
     }
@@ -153,7 +177,8 @@ impl Site {
     fn run(&mut self, program: &str, number: Option<u64>) -> Result<String, String> {
         let binary = self.path("built");
         fs::write(&binary, program).unwrap();
-        deploy(&mut self.host, self.home.path(), &binary, number)
+        let tool = self.path("tool");
+        deploy(&mut self.host, self.home.path(), &binary, &tool, number)
     }
 }
 
@@ -223,7 +248,7 @@ fn the_same_thing_again_restarts_nothing_and_keeps_the_cookie_key_and_the_games(
     assert_eq!(site.unit("play-data.volume"), volume);
     assert!(site.host.said.iter().all(|s| !s.contains("volume")));
     let kept = fs::read_dir(site.path(".local/lib/play")).unwrap().count();
-    assert_eq!(kept, 1, "old programs are cleared away");
+    assert_eq!(kept, 2, "old programs are cleared away");
 }
 
 #[test]
@@ -300,4 +325,56 @@ fn a_run_that_finishes_late_does_not_put_an_older_version_back() {
     assert_eq!(site.host.program(), "two");
     // The same run again is not late.
     assert_eq!(site.run("two", Some(8)).unwrap(), "nothing changed");
+}
+
+const TIMERS: [&str; 2] = ["play-backup-check.timer", "play-backup.timer"];
+
+#[test]
+fn the_backup_and_its_check_are_installed_and_their_timers_enabled() {
+    let mut site = Site::new();
+    site.deploy("one").unwrap();
+    assert!(site.host.timers.iter().eq(TIMERS), "{:?}", site.host.timers);
+    let user = |name: &str| site.read(&format!(".config/systemd/user/{name}"));
+    assert!(user("play-backup.timer").contains("\nOnCalendar=*:0/5\n"));
+    assert!(user("play-backup-check.timer").contains("\nOnUnitActiveSec=60s\n"));
+    for (unit, verb) in [("play-backup", "backup"), ("play-backup-check", "check")] {
+        let service = user(&format!("{unit}.service"));
+        let run = service.lines().find_map(|l| l.strip_prefix("ExecStart="));
+        let (tool, said) = run.unwrap().split_once(' ').unwrap();
+        assert_eq!(
+            (fs::read_to_string(tool).unwrap().as_str(), said),
+            ("backs up", verb)
+        );
+    }
+    let env = site.path(".config/play/backup.env");
+    assert!(user("play-backup.service").contains(&format!("EnvironmentFile={}", env.display())));
+    let mode = fs::metadata(env).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // The first copy is made before the check first looks for one.
+    let at = |what: &str| site.host.said.iter().position(|s| s.ends_with(what));
+    assert!(at("start play-backup.service") < at("enable --now play-backup-check.timer"));
+}
+
+#[test]
+fn a_change_to_only_the_backup_does_not_restart_play() {
+    let mut site = Site::new();
+    site.deploy("one").unwrap();
+    let restarts = site.host.restarts();
+    fs::write(site.path("tool"), "backs up better").unwrap();
+    assert!(site.deploy("one").unwrap().starts_with("deployed"));
+    assert_eq!(site.host.restarts(), restarts);
+    assert_eq!(site.host.program(), "one");
+    let kept = fs::read_dir(site.path(".local/lib/play")).unwrap().count();
+    assert_eq!(kept, 2, "the old backup program is cleared away");
+}
+
+#[test]
+fn without_the_credential_the_deploy_succeeds_and_says_backups_are_not_running() {
+    let mut site = Site::new();
+    site.deploy("one").unwrap();
+    fs::remove_file(site.path(".config/play/backup.env")).unwrap();
+    let said = site.deploy("one").unwrap();
+    assert!(said.contains("backups are NOT running"), "{said}");
+    assert!(site.host.timers.is_empty(), "{:?}", site.host.timers);
+    assert!(site.host.running("play.service").is_some());
 }

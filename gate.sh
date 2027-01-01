@@ -43,10 +43,11 @@ fetch_chrome() {
     "$(paste -sd, "$chrome/chrome-linux64/deb.deps")" >/dev/null
 }
 
-# Terraform and the providers infra/.terraform.lock.hcl names, cached the same way. Needs the
+# Terraform and the providers each root's .terraform.lock.hcl names, cached the same way. Needs the
 # curl and unzip fetch_chrome installs.
 terraform="$cache/terraform-$TERRAFORM_SHA256"
 export TF_PLUGIN_CACHE_DIR="$cache/terraform-plugins"
+roots=(infra infra-backups)
 fetch_terraform() {
   mkdir -p "$TF_PLUGIN_CACHE_DIR"
   if [ ! -d "$terraform" ]; then
@@ -59,7 +60,10 @@ fetch_terraform() {
     mv -T "$scratch/out" "$terraform" 2>/dev/null || true
     rm -rf "$scratch"
   fi
-  "$terraform/terraform" -chdir=infra init -backend=false -input=false -lockfile=readonly >/dev/null
+  local root
+  for root in "${roots[@]}"; do
+    "$terraform/terraform" -chdir="$root" init -backend=false -input=false -lockfile=readonly >/dev/null
+  done
 }
 
 rustup component add rustfmt clippy >/dev/null 2>&1 || true
@@ -74,9 +78,11 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 fetch_chrome
 fetch_terraform
-"$terraform/terraform" -chdir=infra fmt -check -recursive
-"$terraform/terraform" -chdir=infra validate
-"$terraform/terraform" -chdir=infra test
+for root in "${roots[@]}"; do
+  "$terraform/terraform" -chdir="$root" fmt -check -recursive
+  "$terraform/terraform" -chdir="$root" validate
+  "$terraform/terraform" -chdir="$root" test
+done
 "${tests[@]}"
 # The browser tests.
 PLAY_CHROMIUM="$chrome/chrome-linux64/chrome" "${tests[@]}" -- --ignored
