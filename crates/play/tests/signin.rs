@@ -278,6 +278,11 @@ async fn signed_out_and_outside_the_group_are_refused_everything() {
     assert_eq!(get(site.addr, &link, &[("cookie", &bo)]).await.status, 200);
 
     assert_eq!(get(site.addr, "/", &[]).await.status, 303);
+    assert_eq!(get(site.addr, "/page/main.js", &[]).await.status, 303);
+    // Receiving a deck needs no session, or what follows the `#` would be lost.
+    for path in ["/deck", "/page/open/deck.js", "/page/open/decks.js"] {
+        assert_eq!(get(site.addr, path, &[]).await.status, 200, "{path}");
+    }
     for (path, body) in posts(&table) {
         assert_eq!(
             post(site.addr, &path, &[], body).await.status,

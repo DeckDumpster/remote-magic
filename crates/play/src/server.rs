@@ -268,13 +268,16 @@ impl Server {
             }
         };
         let own = Arc::new(own);
-        // Added after the layers, so that a check needs no account.
-        let check = Router::new()
+        // Added after the layers, so that neither needs an account: a check, and receiving a deck,
+        // where being sent to sign in would lose what follows the `#`.
+        let open = Router::new()
             .route("/healthz", get(healthz))
+            .route("/deck", get(serve_deck))
+            .route("/page/open/{*file}", get(serve_open_file))
             .with_state(self.clone());
         routes
             .layer(middleware::from_fn_with_state(own, identity::own_site))
-            .merge(check)
+            .merge(open)
     }
 
     /// Binds a TCP listener on `addr`. Without sign-in it must be on this machine.
@@ -362,6 +365,15 @@ async fn serve_page() -> Response {
 
 async fn serve_file(AxumPath(file): AxumPath<String>) -> Response {
     page_file(&file)
+}
+
+async fn serve_deck() -> Response {
+    page_file("open/deck.html")
+}
+
+/// A file of `page/open/`, which holds nothing private.
+async fn serve_open_file(AxumPath(file): AxumPath<String>) -> Response {
+    page_file(&format!("open/{file}"))
 }
 
 fn page_file(name: &str) -> Response {

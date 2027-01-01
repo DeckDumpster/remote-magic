@@ -146,6 +146,7 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 #lobby .seats li{display:flex;justify-content:space-between;border-left:3px solid var(--p);background:#0006;border-radius:6px;padding:5px 10px}#lobby .seats span{color:var(--dim)}#lobby .seats .ready{color:var(--good);font-weight:700}
 #lobby .lists{display:grid;gap:10px;width:100%}#lobby .list{display:grid;grid-template-columns:1fr 1fr;gap:10px}#lobby textarea{height:170px;resize:vertical;font:13px ui-monospace,monospace}
 #lobby .wrong{max-height:170px;overflow:auto;font-size:13px}
+#lobby .sent{display:grid;gap:6px;width:100%}#lobby h2{margin:0;font-size:14px;color:var(--dim)}#lobby .sent ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}#lobby .sent li{display:flex;gap:2px;min-width:0}#lobby .sent [data-put]{overflow-wrap:anywhere}
 #lobby [data-begin]{justify-self:center;font-size:16px}
 
 /* the log, and what stands on your side for leaving */
