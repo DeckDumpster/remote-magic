@@ -26,6 +26,10 @@ export function read(view, id) {
     name: down ? "Face down" : o.looks.name || o.card?.name || "",
     land: !down && types.includes("Land"),
     creature: down || types.includes("Creature"),
+    // Played, it goes to the stack.
+    spell: !down && (types.includes("Instant") || types.includes("Sorcery")),
+    // Dropped on a creature, it attaches.
+    gear: !down && ["Equipment", "Aura", "Fortification"].some((t) => types.includes(t)),
     colors: o.looks.colors ?? [],
     abilities: o.looks.abilities ?? [],
     makes: down ? [] : (fact(o, "makes") ?? []),
@@ -48,6 +52,8 @@ export function read(view, id) {
     attacking: link(o, "attacks") !== undefined,
     target: link(o, "attacks") ?? null,
     blocking: link(o, "blocks") !== undefined,
+    // To a card or a player: such a card has no place of its own on a board.
+    attached: link(o, "attached_to") !== undefined,
   };
 }
 

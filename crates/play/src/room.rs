@@ -835,7 +835,16 @@ fn prepare_action(
                 }
             }
         }
+        Action::Slide(s) => {
+            for (id, _) in s.cards.iter_mut() {
+                resolve(id, true)?;
+            }
+            for (id, _) in s.others.iter_mut() {
+                resolve(id, false)?;
+            }
+        }
         Action::NextTurn
+        | Action::Tidy(_)
         | Action::Chance(_)
         | Action::Look(_)
         | Action::Reveal

@@ -2,7 +2,8 @@
 import { connect, seat } from "./connect.js";
 import "./features.js";
 import "./lists.js";
-import { draw, redraw } from "./table.js";
+import { hint } from "./hint.js";
+import { draw, redraw, rename } from "./table.js";
 
 const line = document.querySelector("#line");
 const say = (text) => {
@@ -17,5 +18,5 @@ const show = (view) => {
 addEventListener("resize", redraw);
 
 const { join, secret } = seat();
-if (secret) connect(join, secret, { show, say });
+if (secret) connect(join, secret, { show, say, hint, renamed: rename });
 else say("This browser has no seat at this table.");

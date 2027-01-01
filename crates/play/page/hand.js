@@ -10,6 +10,8 @@ export function drawHand(view, W) {
   const grow = big * 0.14, g1 = n < 3 ? big + 8 : Math.min(big + 8, (W - 40 - big - grow * 2 - big * 1.026) / (n - 1.9));
   const b = (W - g1 * (n - 1) - big) / 2 - el.offsetLeft, push = Math.max(0, big * 1.14 - g1) * 0.45;
   el.style.cssText = `--hw:${hw}px;--s:${s};--push:${push}px;--tall:${big * 1.395 + 14}px`;
+  // Where the top of the card pointed at comes to, once it has lifted (see style.css).
+  el.opened = innerHeight - big * 1.395 * 1.14 - 10;
   const old = el.slots ?? new Map(), now = new Map();
   hand.forEach((card, k) => {
     const key = card?.id ?? `unseen ${k}`, u = c ? (k - c) / c : 0, edge = k === n - 1;

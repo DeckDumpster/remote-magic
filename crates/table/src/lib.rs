@@ -13,6 +13,7 @@
 //! `undoes`. Of these only `by`, `undoes` and `shown` are for any seat to see, as is what a die,
 //! coin or random pick says of itself; [`Table::text_for`] words the rest.
 
+mod arrange;
 pub mod board;
 pub mod cards;
 mod chance;
@@ -42,6 +43,7 @@ use serde_json::Value;
 
 use forget::Lost;
 
+pub use arrange::Slide;
 pub use cards::{CardChange, Change};
 pub use chance::Chance;
 pub use combat::Combat;
@@ -75,6 +77,9 @@ pub enum Action {
     Show(Show),
     /// Shuffles this seat's library.
     Shuffle(Seat),
+    Slide(Slide),
+    /// Groups the cards of this seat's board by kind again.
+    Tidy(Seat),
 }
 
 /// What an action did, for its line.
@@ -486,6 +491,16 @@ impl Table {
                 Action::Shuffle(whose) => {
                     did.name = "shuffle";
                     shuffle::apply(whose, &mut after, &mut rng)?;
+                    did.to.push(Target::Player(whose));
+                }
+                Action::Slide(action) => {
+                    did.name = "slide";
+                    did.changed(action.apply(seat, &mut after)?);
+                }
+                Action::Tidy(whose) => {
+                    did.name = "tidy";
+                    did.changed(arrange::tidy(whose, &mut after)?);
+                    did.cards = Vec::new();
                     did.to.push(Target::Player(whose));
                 }
             }

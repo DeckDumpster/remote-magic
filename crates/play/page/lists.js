@@ -2,6 +2,9 @@
 export const menu = []; // what a card's menu offers
 export const keys = []; // { key, run(event) }
 export const drawn = []; // run after every draw
-export const drops = []; // where something dragged can be let go
 
-addEventListener("keydown", (event) => keys.find((k) => k.key === event.key)?.run(event));
+// A key goes to each in turn until one says it has dealt with it. Letters go by either case.
+addEventListener("keydown", (event) => {
+  const key = event.key === "=" ? "+" : event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  keys.some((k) => k.key === key && k.run(event) === true);
+});

@@ -64,6 +64,10 @@ pub enum Change {
     Control(Seat),
     /// Attach to a card or a player, or `None` to detach.
     Attach(Option<Target>),
+    /// Detach, and on an arranged board put it at this spot, as a [`Place::Spot`] has it.
+    ///
+    /// [`Place::Spot`]: crate::Place::Spot
+    TakeOff([f64; 2]),
 }
 
 /// Keeps a card's pictures and mana known to exactly those who may know which card it is.
@@ -317,7 +321,7 @@ impl CardChange {
             Change::FaceDown(false) => "face_up",
             Change::Control(_) => "control",
             Change::Attach(Some(_)) => "attach",
-            Change::Attach(None) => "detach",
+            Change::Attach(None) | Change::TakeOff(_) => "detach",
         }
     }
 
@@ -378,6 +382,7 @@ impl CardChange {
                     }
                 }
             }
+            Change::TakeOff(at) if !board::on_board(at) => return Err(Refusal::NoSuchSpot),
             _ => {}
         }
 
@@ -499,12 +504,25 @@ impl CardChange {
                         o.facts.remove(board::POSITION);
                     }
                 }
+                Change::TakeOff(at) => {
+                    let seat = state.objects[&id].controller;
+                    let arranged = board::arranged(state, seat);
+                    let o = state.objects.get_mut(&id).unwrap();
+                    let was = board::attached(o);
+                    o.links.retain(|l| l.name != "attached_to");
+                    if was && arranged {
+                        board::put(state, id, *at);
+                    }
+                }
             }
             if state.objects[&id] != before {
                 changed.push(id);
             }
         }
-        if matches!(self.change, Change::Control(_) | Change::Attach(None)) {
+        if matches!(
+            self.change,
+            Change::Control(_) | Change::Attach(None) | Change::TakeOff(_)
+        ) {
             board::settle(state);
         }
         Ok(changed)

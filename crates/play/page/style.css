@@ -14,7 +14,7 @@ body{margin:0;background:#08070a;color:var(--ink);font:14px/1.35 ui-sans-serif,s
 .field{position:absolute;inset:0;z-index:2}
 
 /* a card on the table */
-.tile{position:absolute;touch-action:none;transition:translate .13s ease-out}
+.tile{position:absolute;cursor:pointer;touch-action:none;transition:translate .13s ease-out}
 .tile .in{position:absolute;inset:0;border-radius:calc(8px*var(--k));background:linear-gradient(135deg,var(--a),var(--b));padding:calc(3px*var(--k));border:1px solid #000;box-shadow:inset 0 1px 0 #ffffff80,inset 0 -2px 3px #0006,0 calc(4px*var(--k)) calc(7px*var(--k)) #000c;display:flex;flex-direction:column;overflow:hidden;transition:filter .18s}
 .tile h6{margin:0;height:max(13px,calc(18px*var(--k)));font-size:clamp(9px,calc(11.5px*var(--k)),15px);line-height:max(13px,calc(18px*var(--k)));font-weight:700;letter-spacing:-.01em;padding:0 calc(4px*var(--k));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--t);flex:none}
 .tile .art{flex:1;border-radius:calc(4px*var(--k));background:#222 center 25%/cover;box-shadow:inset 0 0 0 1px #000b,inset 0 -14px 16px -8px #000a}
@@ -22,7 +22,7 @@ body{margin:0;background:#08070a;color:var(--ink);font:14px/1.35 ui-sans-serif,s
 .tile.down .art{background:var(--back)}
 .tile.tapped{rotate:9deg}.tile.tapped .in{filter:brightness(.55) saturate(.6)}
 .tile:hover{translate:0 -4px;z-index:5!important}.tile:hover .in{box-shadow:inset 0 1px 0 #fff8,0 0 0 2px #fff,0 0 18px #ffffff70}
-.tile.attack .in{box-shadow:0 0 0 2px var(--red),0 0 20px #ff5a4a99;filter:none}
+.tile.sel .in{box-shadow:0 0 0 3px var(--sel),0 0 20px var(--sel)}.tile.attack .in{box-shadow:0 0 0 2px var(--red),0 0 20px #ff5a4a99;filter:none}
 .pt{position:absolute;right:calc(-4px*var(--k));bottom:calc(-5px*var(--k));min-width:calc(42px*var(--k));padding:0 calc(5px*var(--k));border-radius:calc(7px*var(--k));text-align:center;font-weight:800;font-size:max(12px,calc(19px*var(--k)));line-height:1.35;color:#16130e;background:linear-gradient(#fbf6e8,#c9bfa6);border:1px solid #000;box-shadow:inset 0 1px 0 #fff,0 1px 3px #000}
 .pt.up{background:linear-gradient(#c4f7d6,#4fc07f)}.pt.dn{background:linear-gradient(#ffd3cb,#d9705f)}.pt s{text-decoration:none;color:#b3160b}.pt u{text-decoration:none;opacity:.45;font-weight:600}
 .coins{position:absolute;right:calc(-5px*var(--k));top:calc(25px*var(--k));display:grid;gap:2px;justify-items:end}
@@ -37,6 +37,7 @@ body{margin:0;background:#08070a;color:var(--ink);font:14px/1.35 ui-sans-serif,s
 .deep{position:absolute;inset:0;border-radius:calc(20px*var(--k)) calc(20px*var(--k)) 8px 8px;background:linear-gradient(135deg,var(--a),var(--b));border:1px solid #000;filter:brightness(.6)}
 .from{position:absolute;left:calc(24px*var(--k));bottom:calc(-7px*var(--k));width:calc(34px*var(--k));aspect-ratio:1;border-radius:50%;background:center/cover;border:2px solid var(--p);box-shadow:0 1px 4px #000}
 .note{position:absolute;left:calc(4px*var(--k));right:calc(4px*var(--k));bottom:calc(20px*var(--k));text-align:center;font-size:max(9px,calc(11px*var(--k)));font-weight:600;background:#f0c565;color:#1d1406;border-radius:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile.target .in{box-shadow:0 0 0 3px var(--gold),0 0 20px #f0c56599;animation:aim 1s infinite alternate}@keyframes aim{to{box-shadow:0 0 0 5px var(--gold),0 0 32px var(--gold)}}.tile.target.over{scale:1.07;z-index:6!important}
 .tile.worn:hover{z-index:3!important;translate:calc(9px*var(--k)) calc(-9px*var(--k))}.tile.worn .rail,.tile.worn .coins{display:none}.tile.block .in{box-shadow:0 0 0 2px #9cc8ff,0 0 20px #9cc8ff88}
 
 /* players */
@@ -55,26 +56,45 @@ button{font:inherit;color:inherit;background:linear-gradient(#433c4f,#2a2533);bo
 
 /* piles */
 .piles{position:absolute;z-index:4;right:12px;bottom:10px;display:flex;gap:9px}.pile{position:relative;width:54px;text-align:center;font-size:11px;color:var(--dim);transition:translate .13s}.pile:hover{translate:0 -6px;color:#fff}
+#me .pile[data-pile^="library"]{cursor:pointer}
 .pile .img{height:75px;border-radius:5px;background:#0007 center/cover;border:1px solid #ffffff38;box-shadow:0 2px 0 #0009,0 4px 0 #ffffff1a,0 6px 8px #000a}.pile.none .img{border-style:dashed;box-shadow:none}.pile b{position:absolute;right:-5px;top:-7px;min-width:20px;border-radius:99px;background:#16130e;border:1px solid var(--gold);color:var(--gold);font-size:12px;padding:0 5px}
 .pile em{position:absolute;left:0;right:0;top:54px;font-style:normal;font-weight:700;background:#000c;color:#fff;font-size:11px}
 
 /* hand: only the tops show until you reach for one */
 #hand{position:absolute;left:190px;right:280px;bottom:0;height:var(--peek);z-index:12;pointer-events:none}
-.slot{position:absolute;bottom:0;height:100%;left:var(--l0);width:var(--w0);pointer-events:auto;transition:left .2s cubic-bezier(.2,.9,.3,1)}
+.slot{position:absolute;bottom:0;height:100%;left:var(--l0);width:var(--w0);pointer-events:auto;cursor:grab;transition:left .2s cubic-bezier(.2,.9,.3,1)}
 .hc{position:absolute;left:0;bottom:calc(var(--peek) - var(--hw)*1.395);width:var(--hw);height:calc(var(--hw)*1.395);border-radius:calc(var(--hw)*.05);overflow:hidden;box-shadow:0 -2px 12px #000c;transform-origin:0 100%;rotate:var(--r);translate:0 var(--y);pointer-events:none;transition:bottom .2s cubic-bezier(.2,.9,.3,1),translate .2s cubic-bezier(.2,.9,.3,1),rotate .2s,scale .2s cubic-bezier(.2,.9,.3,1)}
 #hand::before{content:"";position:fixed;left:0;right:0;bottom:0;height:46vh;background:linear-gradient(transparent,#000c 55%);opacity:0;transition:opacity .2s;pointer-events:none}
-#hand:has(.slot:hover){z-index:25}#hand:has(.slot:hover)::before{opacity:1}
-#hand:has(.slot:hover) .slot{left:var(--l1);width:var(--w1);height:var(--tall)}
-#hand:has(.slot:hover) .hc{bottom:0;rotate:0deg;translate:0 -6px;scale:var(--s)}
-#hand .slot:hover{z-index:5}#hand .slot:hover .hc{scale:calc(var(--s)*1.14);translate:calc(var(--hw)*var(--s)*-.07) -10px;box-shadow:0 0 0 1.5px #fff,0 0 22px #fff6,0 14px 30px #000}
-#hand .slot:hover~.slot .hc{translate:var(--push) -6px}#hand .slot:has(~.slot:hover) .hc{translate:calc(var(--push)*-1) -6px}
+body:not(.dragging) #hand:has(.slot:hover){z-index:25}body:not(.dragging) #hand:has(.slot:hover)::before{opacity:1}
+body:not(.dragging) #hand:has(.slot:hover) .slot{left:var(--l1);width:var(--w1);height:var(--tall)}
+body:not(.dragging) #hand:has(.slot:hover) .hc{bottom:0;rotate:0deg;translate:0 -6px;scale:var(--s)}
+body:not(.dragging) #hand .slot:hover{z-index:5}body:not(.dragging) #hand .slot:hover .hc{scale:calc(var(--s)*1.14);translate:calc(var(--hw)*var(--s)*-.07) -10px;box-shadow:0 0 0 1.5px #fff,0 0 22px #fff6,0 14px 30px #000}
+body:not(.dragging) #hand .slot:hover~.slot .hc{translate:var(--push) -6px}body:not(.dragging) #hand .slot:has(~.slot:hover) .hc{translate:calc(var(--push)*-1) -6px}
 
 /* a card held large: its name and numbers lie under its picture */
-.hc,#peek .full{background:linear-gradient(#3a3444,#1b1820);border:1px solid #000}
-.hc>b,#peek .full>b{display:block;padding:6px 9px 0;font-size:13px;line-height:1.25}.hc>i,#peek .full>i{display:block;padding:2px 9px;font-style:normal;font-weight:800}
-.hc>img,.hc>.b,#peek .full>img,#peek .full>.b{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit}.hc>.b,#peek .full>.b{background:var(--back)}
+.hc,.sc,#peek .full{background:linear-gradient(#3a3444,#1b1820);border:1px solid #000}
+.hc>b,.sc>b,#peek .full>b{display:block;padding:6px 9px 0;font-size:13px;line-height:1.25}.hc>i,.sc>i,#peek .full>i{display:block;padding:2px 9px;font-style:normal;font-weight:800}
+.hc>img,.hc>.b,.sc>img,.sc>.b,#peek .full>img,#peek .full>.b{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit}.hc>.b,.sc>.b,#peek .full>.b{background:var(--back)}
 
 /* pointing */
 #peek{position:fixed;z-index:60;width:252px;pointer-events:none;animation:in .12s ease-out}@keyframes in{from{opacity:0;scale:.95}}#peek .full{position:relative;width:252px;height:352px;overflow:hidden;border-radius:13px;box-shadow:0 12px 36px #000d}
 #peek ul{list-style:none;margin:6px 0 0;padding:8px 11px;background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d;border-radius:10px;font-size:13px;display:grid;gap:4px}#peek li.t{color:#cfc0ff}#peek li.t::after{content:" · until end of turn";color:var(--dim)}#peek li.b{color:#9cc8ff}#peek li.r{color:#ff9b8f}#peek li.h{font-weight:700}
 #tip2{position:fixed;z-index:75;max-width:230px;padding:6px 10px;border-radius:9px;font-size:12.5px;line-height:1.35;color:var(--dim);background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d;pointer-events:none;animation:in .09s ease-out}#tip2 b{display:block;color:var(--ink);font-size:13px}
+
+/* the spell everyone is looking at */
+#stack{position:absolute;right:148px;z-index:9;display:flex;translate:0 -50%}#stack .it{margin-left:-110px;animation:glow 2s infinite}#stack .it:first-child{margin-left:0}@keyframes glow{50%{filter:drop-shadow(0 0 16px #f0c565aa)}}
+.sc{position:relative;width:186px;height:260px;overflow:hidden;border-radius:10px;box-shadow:0 0 0 2px var(--gold),0 16px 40px #000d}
+
+/* controls: raised like the cards, gold for the main choice */
+button.go{background:linear-gradient(#ffdf94,#cf9a40);color:#1d1406;text-shadow:0 1px 0 #fff6}button:disabled{opacity:.4;cursor:default;filter:none}button:active{translate:0 2px}
+kbd{background:#0006;border:1px solid var(--line);border-radius:4px;padding:0 5px;font:12px ui-monospace,monospace}
+#turn{position:absolute;z-index:4;right:14px;top:14px;width:104px;height:64px;border-radius:14px;font-weight:700;line-height:1.2;background:linear-gradient(#ffdf94,#c9923a);color:#1d1406;border:1px solid #fff3;box-shadow:0 4px 0 #6b4714,0 8px 16px #000a}#turn small{display:block;font-weight:600;opacity:.75}#turn.wait{background:linear-gradient(#37323f,#1e1b24);color:var(--dim);box-shadow:0 4px 0 #0d0b10}
+.stand{position:absolute;z-index:4;right:14px;top:88px;width:104px;padding:3px 0;font-size:12.5px}
+#bar,#pop{background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px var(--sel),0 12px 30px #000d;animation:in .1s ease-out}
+#bar{position:absolute;z-index:45;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;width:max-content;max-width:372px;padding:9px 11px;border-radius:13px}#bar:empty{display:none}#bar button{white-space:nowrap;padding:5px 9px}#bar b{width:100%;text-align:center;color:#cfc0ff;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#bar kbd{margin-left:5px;opacity:.55}
+#pop{position:fixed;z-index:55;border-radius:12px;padding:11px;width:max-content;max-width:318px;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d}#pop h4{margin:0 0 7px;font-size:14px;color:var(--gold)}#pop .row{display:flex;gap:4px}#pop button{padding:2px 8px;font-size:13px}
+#box{position:fixed;border:1px solid var(--sel);background:#a78bff26;z-index:20;pointer-events:none}.ghost{position:fixed!important;z-index:70;pointer-events:none;margin:0;translate:none!important;scale:1!important;filter:drop-shadow(0 14px 14px #000a);transition:none!important}.hc.ghost{rotate:0deg}
+.dragging #hand{pointer-events:auto}.dragging .field::before,.dragging .pile::before{content:"";position:absolute;inset:5px;border:2px dashed #ffffff3d;border-radius:12px;pointer-events:none}.dragging .pile::before{inset:-4px}.dragging .field.over::before,.dragging .pile.over::before{border:2px solid var(--gold);background:#f0c5651f}body.dragging #bar{display:none}
+#toast{position:fixed;left:50%;bottom:190px;translate:-50% 0;background:var(--ink);color:#111;border-radius:9px;padding:8px 14px;opacity:0;transition:opacity .2s;z-index:80;pointer-events:none;font-weight:600}#toast.on{opacity:1}
+/* A spread pile: cards keep their order under the pointer, and picked ones stand up. */
+.tile.fanned:hover{z-index:var(--z)!important;translate:0 -5px}.tile.fanned.sel,.tile.fanned.sel:hover{translate:0 -12px}.tile.fanned .in{box-shadow:inset 0 1px 0 #ffffff80,-5px 3px 12px #000c}.tile.fanned.sel .in{box-shadow:0 0 0 3px var(--sel),0 0 20px var(--sel)}
