@@ -3009,47 +3009,43 @@ async fn a_waiting_table_is_left_by_one_and_then_by_all() {
         .await
         .expect("the connection of the seat that was left stays open");
 
-    // Another takes the free seat, and the game begins with the seats numbered from 0.
+    // Another takes the free seat. A later one leaves, so the seats have a gap as the game
+    // begins, which numbers them from 0.
     let (at, join) = (base.clone(), table.clone());
     tokio::task::spawn_blocking(move || {
         let (status, body) = join_via_http(&at, &join, "ck-cy", "Cy");
         assert_eq!(status, 200, "{body}");
-        assert_eq!(
-            serde_json::from_str::<JoinTableResp>(&body).unwrap().seat,
-            0
-        );
-        // Left again, so that the seats have a gap as the game begins.
-        assert_eq!(leave_via_http(&at, &join, "ck-cy"), 204);
+        let joined: JoinTableResp = serde_json::from_str(&body).unwrap();
+        assert_eq!(joined.seat, 0);
         assert_eq!(join_via_http(&at, &join, "ck-dee", "Dee").0, 200);
-        assert_eq!(leave_via_http(&at, &join, "ck-dee"), 204);
         assert_eq!(join_via_http(&at, &join, "ck-eve", "Eve").0, 200);
-        assert_eq!(join_via_http(&at, &join, "ck-fay", "Fay").0, 200);
-        assert_eq!(leave_via_http(&at, &join, "ck-eve"), 204);
+        assert_eq!(leave_via_http(&at, &join, "ck-dee"), 204);
     })
     .await
     .unwrap();
-    ready(&base, &table, &["ck-fay".into()]).await;
-    let mut fay = Client::connect(live.ws_url(&table, "ck-fay")).await;
-    assert!(matches!(fay.recv().await, ServerMsg::Lobby { you: 2, .. }));
+    ready(&base, &table, &["ck-cy".into(), "ck-eve".into()]).await;
+    let mut eve = Client::connect(live.ws_url(&table, "ck-eve")).await;
+    assert!(matches!(eve.recv().await, ServerMsg::Lobby { you: 3, .. }));
     bo.send_msg(&ClientMsg::Begin { id: 1 }).await;
     // Each connection is told its seat as the game has it.
-    for (client, seat, name) in [(&mut bo, 0, "Bo"), (&mut fay, 1, "Fay")] {
+    for (client, seat, name) in [(&mut bo, 1, "Bo"), (&mut eve, 2, "Eve")] {
         while !matches!(client.recv().await, ServerMsg::Snapshot { .. }) {}
         let view = client.view.as_ref().unwrap();
         assert_eq!(view.you, seat);
         assert_eq!(view.players[&seat].name, name);
+        assert_eq!(view.players[&0].name, "Cy");
     }
     // And acts as that seat.
-    let id = fay
-        .send_act(fay.last_seq, Action::Rename("Faye".into()))
+    let id = eve
+        .send_act(eve.last_seq, Action::Rename("Evie".into()))
         .await;
     assert!(matches!(
-        fay.wait_reply(id).await,
+        eve.wait_reply(id).await,
         ServerMsg::Reply { ok: true, .. }
     ));
     assert!(matches!(bo.recv().await, ServerMsg::Reply { .. }));
     while !matches!(bo.recv().await, ServerMsg::Update { .. }) {}
-    assert_eq!(bo.view.as_ref().unwrap().players[&1].name, "Faye");
+    assert_eq!(bo.view.as_ref().unwrap().players[&2].name, "Evie");
 
     // A begun game is not left this way. The last to leave a waiting one takes it along.
     let (at, join) = (base.clone(), table.clone());
