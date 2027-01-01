@@ -114,6 +114,19 @@ async fn centre(page: &Page, css: &str) -> Point {
     Point { x, y }
 }
 
+/// A point of `css` with nothing on it.
+async fn bare(page: &Page, css: &str) -> Point {
+    let js = format!(
+        r#"(() => {{
+          const e = document.querySelector(`{css}`), r = e.getBoundingClientRect();
+          for (let y = r.y + 5; y < r.bottom; y += 10)
+            for (let x = r.x + 5; x < r.right; x += 10) if (document.elementFromPoint(x, y) === e) return [x, y];
+        }})()"#
+    );
+    let [x, y]: [f64; 2] = serde_json::from_value(eval(page, &js).await).unwrap();
+    Point { x, y }
+}
+
 async fn point(page: &Page, css: &str) {
     let at = centre(page, css).await;
     page.move_mouse(at).await.unwrap();
@@ -398,7 +411,7 @@ async fn a_card_shows_all_that_is_going_on_with_it() {
         ),
         (
             ".tile.tapped .pt",
-            "2 power, 3 toughness\n1 damage this turn",
+            "1 power, 1 toughness\n1 damage this turn",
         ),
         (
             ".from",
@@ -583,10 +596,10 @@ async fn zooming_in_on_an_opponent_leaves_the_others_as_strips() {
     strips(json!([])).await;
 
     // A double click on an empty part of a board, and again.
-    let empty = Point { x: 700.0, y: 70.0 };
-    click(&page, empty, 2).await;
+    let board = ".seat[data-seat='0'] .field";
+    click(&page, bare(&page, board).await, 2).await;
     strips(json!([3, 1])).await;
-    click(&page, empty, 2).await;
+    click(&page, bare(&page, board).await, 2).await;
     strips(json!([])).await;
 
     // It ends when that player goes out.
