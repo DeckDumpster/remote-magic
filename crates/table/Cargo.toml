@@ -1,0 +1,9 @@
+[package]
+name = "table"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+record = { path = "../record" }
+serde_json = "1"
