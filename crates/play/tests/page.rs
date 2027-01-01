@@ -4510,7 +4510,7 @@ async fn a_name_changed_at_the_table_and_mid_game_reaches_everyone_and_lasts_res
     until(&mine, &holds("#toast.on", "a name can't be empty")).await;
     until(&mine, &named("Annabel")).await;
     press(&mine, "Escape").await;
-    assert_eq!(count(&theirs, line).await, begun.len() + 1);
+    assert_eq!(count(&theirs, line).await, begun.len() as i64 + 1);
 
     tap_on(&mine, "[data-log]").await;
     assert_eq!(
