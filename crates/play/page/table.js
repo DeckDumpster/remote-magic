@@ -86,7 +86,7 @@ export function draw(view, news = {}) {
     dress(section, `${seatClass(i)} ${slim ? "slim" : wide ? "wide" : ""}`, place);
     dress(f, "field", "top:64px");
     lay(f, laid[i]);
-    paint(h, hud(view, i, wide ? 66 : 50, portraits, canZoom(i) ? { on: ui.zoom === i, key: n + 1 } : null, ui.away.has(i)));
+    paint(h, hud(view, i, wide ? 66 : 50, portraits, canZoom(i) ? { on: ui.zoom === i, key: n + 1 } : null, { away: ui.away.has(i), over: ui.over }));
     paint(p, piles(view, i));
     return [i, place];
   });
@@ -98,7 +98,7 @@ export function draw(view, news = {}) {
   dress(section, seatClass(you), place);
   dress(mf, "field", `bottom:${PEEK}px`);
   lay(mf, laid[you]);
-  paint(mhud, hud(view, you, 92, portraits));
+  paint(mhud, hud(view, you, 92, portraits, null, { over: ui.over }));
   paint(mpiles, piles(view, you));
 
   places.push([you, place]);

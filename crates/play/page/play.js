@@ -1,6 +1,6 @@
 // What a player does to the table: each sends its action and shows it at once.
 import { pile, read, who } from "./card.js";
-import { act, ask, log, now } from "./connect.js";
+import { act, ask, log, now, outs } from "./connect.js";
 import { spots } from "./field.js";
 import * as guess from "./guess.js";
 import { hint } from "./hint.js";
@@ -72,11 +72,96 @@ export function untapAll() {
   tap(board(ui.view.you).filter((c) => c.tapped && !c.marks.some(([name]) => name === "Doesn't untap")).map((c) => c.id), false);
 }
 
-export function count(ids, by) {
-  const name = "+1/+1", has = (id) => card(id).counters[name] ?? 0;
+export function count(ids, by, name = "+1/+1") {
+  const has = (id) => card(id).counters[name] ?? 0;
   const on = by > 0 ? ids : ids.filter(has);
   if (on.length) act({ card: { cards: on, change: { counter: { name, delta: by } } } }, guess.counter(on, name, on.map((id) => has(id) + by)));
 }
+
+const change = (cards, what, guessed) => {
+  if (cards.length) act({ card: { cards, change: what } }, guessed);
+};
+
+// Until end of turn: power and toughness, and damage.
+export function boost(ids, power, toughness) {
+  const to = ids.map((id) => [card(id).boost[0] + power, card(id).boost[1] + toughness]);
+  change(ids, { boost: { power, toughness } }, guess.boost(ids, to));
+}
+
+export function damage(ids, by) {
+  const on = by > 0 ? ids : ids.filter((id) => card(id).damage);
+  change(on, { damage: by }, guess.damage(on, on.map((id) => card(id).damage + by)));
+}
+
+export function mark(ids, name, until_end_of_turn) {
+  change(ids, { mark: { name, until_end_of_turn } }, guess.mark(ids, name, until_end_of_turn ? "turn" : "lasting"));
+}
+
+export function unmark(ids, name) {
+  change(ids, { unmark: { name } }, guess.mark(ids, name, null));
+}
+
+export function note(ids, text) {
+  change(ids, { note: text || null }, guess.note(ids, text));
+}
+
+export function setPt(ids, pt) {
+  change(ids, { set_pt: pt });
+}
+
+export function turnOver(ids) {
+  change(ids, "turn_over");
+}
+
+export function faceDown(ids, down) {
+  change(ids.filter((id) => card(id).down !== down), { face_down: down });
+}
+
+export function control(ids, seat) {
+  change(ids.filter((id) => card(id).controller !== seat), { control: seat });
+}
+
+export function copy(ids) {
+  for (const of of ids) act({ make: { copy: { seat: ui.view.you, of, count: 1 } } });
+}
+
+// `token` is the id one of your deck's has in your list, or a plain one's name.
+export function deckToken(token, count) {
+  act({ make: { deck_token: { seat: ui.view.you, token, count } } });
+}
+
+export function token(name, count) {
+  const looks = { name, mana_cost: "", colors: [], types: [], power: null, toughness: null, abilities: [] };
+  act({ make: { token: { seat: ui.view.you, looks, count } } });
+}
+
+export function emblem(name, text) {
+  act({ make: { emblem: { seat: ui.view.you, name, text, count: 1 } } });
+}
+
+export function life(seat, delta) {
+  if (delta) act({ player: { life: { seat, delta } } }, guess.life(seat, ui.view.players[seat].life + delta));
+}
+
+export function playerCounter(seat, name, delta) {
+  const to = (ui.view.players[seat].counters?.[name] ?? 0) + delta;
+  if (to >= 0) act({ player: { counter: { seat, name, delta } } }, guess.playerCounter(seat, name, to));
+}
+
+// `commander` is the id the game names it by.
+export function commanderDamage(seat, commander, delta) {
+  if (delta < 0 && !ui.view.players[seat].facts?.commander_damage?.value?.[commander]) return;
+  act({ player: { commander_damage: { seat, commander, delta } } });
+}
+
+export const out = (seat) => act({ player: { out: { seat } } });
+
+// Puts back the line that took a player out.
+export function backIn(seat) {
+  if (outs.has(seat)) act({ undo: { line: outs.get(seat) } });
+}
+
+export const chance = (what) => act({ chance: what });
 
 // Takes cards off what they are attached to; on an arranged board each lands at `at`.
 export function takeOff(ids, at) {

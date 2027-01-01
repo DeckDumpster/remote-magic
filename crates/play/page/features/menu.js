@@ -16,7 +16,7 @@ export const at = { card: null, hand: null };
 
 // What Undo would put back on each picked card, asked again whenever the table has changed.
 let told = new Map(), asking = null;
-function undoInfo(ids) {
+export function undoInfo(ids) {
   const key = JSON.stringify([ids, ids.map((id) => ui.view.objects[id]), ui.view.moment]);
   if (key !== asking) {
     asking = key;
@@ -27,6 +27,7 @@ function undoInfo(ids) {
       if (infos.some((i) => i.reason === "lost")) return (asking = null);
       told = new Map(ids.map((id, n) => [id, infos[n]]));
       drawBar();
+      if (!pop.hidden) again?.();
     });
   }
   return [...told.values()].filter((i) => i.ok).sort((a, b) => b.line - a.line)[0];
@@ -53,18 +54,48 @@ export function showRow(title, attr) {
   return `<div class="row"><em>${esc(title)}</em>${buttons.join("")}</div>`;
 }
 
+// A menu that shows how things stand is drawn again with the table by `again`.
+let again = null, spot = [0, 0];
+const settle = () => {
+  const [x, y] = spot;
+  pop.style.left = `${play.within(x, 8, innerWidth - pop.offsetWidth - 8)}px`;
+  pop.style.top = `${play.within(y, 8, innerHeight - pop.offsetHeight - 8)}px`;
+};
+
 // Opens `#pop` at `[x, y]` with `html` and routes clicks inside it to `onClick`.
-export function openPop(html, [x, y], onClick) {
+export function openPop(html, at, onClick, redo = null) {
   // Every small menu is a choice of something to do.
   if (ui.over) return;
-  pop.innerHTML = html;
+  [again, spot] = [redo, at];
+  pop.innerHTML = pop.painted = html;
   pop.hidden = false;
   // The close-up would cover what is being chosen from.
   $("#peek").hidden = true;
-  pop.style.left = `${play.within(x, 8, innerWidth - pop.offsetWidth - 8)}px`;
-  pop.style.top = `${play.within(y, 8, innerHeight - pop.offsetHeight - 8)}px`;
+  settle();
   pop.onclick = (event) => onClick(event, () => (pop.hidden = true));
 }
+
+// Draws the open menu anew, keeping what has been typed in it and where the typing is.
+export function repaint(html) {
+  if (pop.painted === html) return;
+  const typed = [...pop.querySelectorAll("input:not([type=checkbox])")].filter((i) => i.value !== i.defaultValue).map((i) => [i.id, i.value]);
+  const focus = pop.contains(document.activeElement) ? document.activeElement.id : "";
+  pop.innerHTML = pop.painted = html;
+  for (const [id, value] of typed) {
+    const input = pop.querySelector(`#${id}`);
+    if (input) input.value = value;
+  }
+  if (focus) pop.querySelector(`#${focus}`)?.focus();
+  settle();
+}
+
+// Enter in a field presses the button that goes with it.
+pop.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.matches("input")) event.target.closest(".row").querySelector("[data-enter]")?.click();
+});
+
+// A counter's name, its number, and a step each way.
+export const stepper = (what, label, n, more = "") => `<span class="stepper">${esc(label)} <b>${n}</b><button data-do="${what}" data-v="-1" ${more} aria-label="${esc(label)} down">−</button><button data-do="${what}" data-v="1" ${more} aria-label="${esc(label)} up">+</button></span>`;
 
 // What a card's menu offers, in order: each says whether it shows and what it does.
 const button = (name, label, key = "", more = "") => `<button data-do="${name}" ${more}>${esc(label)}${key ? `<kbd>${key}</kbd>` : ""}</button>`;
@@ -214,4 +245,5 @@ addEventListener("click", (event) => {
 drawn.push(() => {
   drawTable(ui.view);
   drawBar();
+  if (!pop.hidden) again?.();
 });

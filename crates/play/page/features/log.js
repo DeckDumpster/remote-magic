@@ -12,7 +12,7 @@ const side = document.querySelector("#side");
 let pointed = null;
 
 const row = (l) => {
-  const back = undone.has(l.seq), cls = `line ${back ? "undone" : ""} ${l.turn ? "turn" : ""}`;
+  const back = undone.has(l.seq), cls = `line ${back ? "undone" : ""} ${l.turned ? "turn" : ""}`;
   const button = back || stays.has(l.seq) || ui.over ? "" : `<button data-back="${l.seq}">Undo</button>`;
   return `<div class="${cls}" data-line="${l.seq}" style="--p:${PLAYER[l.by] ?? "var(--line)"}"><span>${esc(l.text)}</span>${button}</div>`;
 };

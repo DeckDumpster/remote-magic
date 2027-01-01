@@ -4,10 +4,24 @@ use std::collections::BTreeMap;
 
 use record::{Facts, Known, Looks, Object, ObjectId, Seat, State, ZoneKind};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::cards::{FRESH, MAKES, PICTURES, back_face, is_open_zone};
 use crate::moves::{renumber, stack_of};
 use crate::{Refusal, board, fact, visible};
+
+/// The player's fact listing the tokens their deck makes, as [`DeckToken`]s.
+pub const TOKENS: &str = "tokens";
+
+/// One token a deck makes, with what the page draws of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeckToken {
+    pub id: String,
+    pub looks: Looks,
+    pub pictures: Value,
+    #[serde(default)]
+    pub makes: Vec<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,6 +29,12 @@ pub enum Make {
     Token {
         seat: Seat,
         looks: Looks,
+        count: u32,
+    },
+    /// A token of the acting player's deck, by its id in their list.
+    DeckToken {
+        seat: Seat,
+        token: String,
         count: u32,
     },
     Copy {
@@ -33,7 +53,7 @@ pub enum Make {
 impl Make {
     pub(crate) fn event_name(&self) -> &'static str {
         match self {
-            Make::Token { .. } => "token",
+            Make::Token { .. } | Make::DeckToken { .. } => "token",
             Make::Copy { .. } => "copy",
             Make::Emblem { .. } => "emblem",
         }
@@ -56,6 +76,28 @@ impl Make {
                     ZoneKind::Battlefield,
                     "token",
                     looks.clone(),
+                    None,
+                    *count,
+                )
+            }
+            Make::DeckToken { seat, token, count } => {
+                if !state.players.contains_key(seat) {
+                    return Err(Refusal::NoSuchSeat);
+                }
+                let listed = state.players.get(&by).and_then(|p| p.facts.get(TOKENS));
+                let found = listed
+                    .and_then(|f| Vec::<DeckToken>::deserialize(&f.value).ok())
+                    .and_then(|list| list.into_iter().find(|t| t.id == *token))
+                    .ok_or(Refusal::NoSuchToken)?;
+                kept.insert(PICTURES.into(), fact(found.pictures, Known::All));
+                if !found.makes.is_empty() {
+                    kept.insert(MAKES.into(), fact(found.makes, Known::All));
+                }
+                (
+                    *seat,
+                    ZoneKind::Battlefield,
+                    "token",
+                    found.looks,
                     None,
                     *count,
                 )

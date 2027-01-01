@@ -566,16 +566,6 @@ pub struct Marks<'a> {
     lines: &'a [Line],
 }
 
-/// What a log shows of one line beside its words, to one seat.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Mark {
-    /// It passed the turn.
-    pub turn: bool,
-    /// The cards it changed that the seat saw then and has not lost track of since, by the ids
-    /// it left them with.
-    pub cards: Vec<ObjectId>,
-}
-
 impl<'a> Marks<'a> {
     pub(crate) fn new(lines: &'a [Line]) -> Marks<'a> {
         Marks {
@@ -613,14 +603,14 @@ impl<'a> Marks<'a> {
             .collect()
     }
 
-    /// Line `seq` for `seat`.
-    pub fn of(&self, seat: Seat, seq: Seq) -> Mark {
+    /// The cards line `seq` changed that `seat` saw then and has not lost track of since, by the
+    /// ids it left them with.
+    pub fn cards(&self, seat: Seat, seq: Seq) -> Vec<ObjectId> {
         let index = usize::try_from(seq).unwrap_or(usize::MAX);
         let Some(What::Event(event)) = self.lines.get(index).map(|l| &l.what) else {
-            return Mark::default();
+            return Vec::new();
         };
-        let moved: Option<Vec<ObjectId>> = read(event, MOVED);
-        let mut cards = moved.unwrap_or_default();
+        let mut cards: Vec<ObjectId> = read(event, MOVED).unwrap_or_default();
         if let Some(mut after) = State::at(self.lines, seq) {
             event.sets.iter().for_each(|s| after.apply(s));
             cards.retain(|id| {
@@ -628,10 +618,7 @@ impl<'a> Marks<'a> {
                     && !self.history.lost(seq, seat, self.history.card(*id))
             });
         }
-        Mark {
-            turn: event.name == "next_turn",
-            cards,
-        }
+        cards
     }
 }
 

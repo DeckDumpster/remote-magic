@@ -51,6 +51,19 @@ function marked(message) {
 // Why nothing can be changed just now, if it can't.
 const stopped = () => (over ? "The game has ended." : up ? null : "Not while the connection is lost.");
 
+// The latest thing left to chance, until the next one or the next turn.
+export let result = null;
+const CHANCE = ["die_roll", "coin_flip", "random_card"];
+// The line that last took each player out.
+export const outs = new Map();
+
+const entry = (line) => {
+  log.push(line);
+  if (line.event === "out") outs.set(line.player, line.seq);
+  if (CHANCE.includes(line.event)) result = line;
+  else if (line.turned || (result && line.undoes === result.seq)) result = null;
+};
+
 function send(message, wait) {
   const why = stopped();
   if (why) {
@@ -154,14 +167,17 @@ function open(join) {
       on.lobby(message);
     } else if (message.type === "snapshot") {
       [base, seq] = [message.view, message.seq];
-      log.splice(0, log.length, ...message.log);
+      log.length = 0;
+      outs.clear();
+      result = null;
+      message.log.forEach(entry);
       marked(message);
       caughtUp();
       show({ reset: true });
     } else if (message.type === "update") {
       base = apply(base, message.delta);
       seq = message.seq;
-      log.push(message.log);
+      entry(message.log);
       marked(message);
       for (const { from_id, to_id } of message.moves ?? []) {
         if (from_id === undefined || to_id === undefined || from_id === to_id) continue;

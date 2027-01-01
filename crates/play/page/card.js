@@ -28,6 +28,7 @@ export function read(view, id) {
     commander: fact(o, "commander") !== undefined,
     planeswalker: !down && types.includes("Planeswalker"),
     down,
+    twoFaced: fact(o, "other_face") !== undefined,
     name: down ? "Face down" : o.looks.name || o.card?.name || "",
     types: down ? [] : types,
     land: !down && types.includes("Land"),

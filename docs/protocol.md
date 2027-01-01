@@ -45,7 +45,10 @@ only to those who may know which card it is:
 
 The game's `commanders` fact, known to all, names the commanders everyone knew as the game started:
 `{ "<id>": { "name": "<name>", "owner": 0 } }`. A player's `commander_damage` and `commander_tax`
-facts count by those ids.
+facts count by those ids, and `commander_damage` may be changed by one wherever its card has gone.
+
+Your own player's `tokens` fact, which no other seat is sent, lists what your deck makes:
+`[{ "id": "...", "looks": { ... }, "pictures": { ... }, "makes": [] }]`.
 
 ### Who the page is for
 
@@ -200,7 +203,7 @@ Begins the game from the lobby once at least two seats are filled and each has a
   - `{ "move": { "from": { "cards": [...] } | { "top": { "seat": 0, "count": 1 } }, "to": { "seat": 0, "zone": "battlefield", "place": "top" | "bottom" | { "nth": 0 } | { "spot": { "at": [0.5, 0.5], "others": [] } }, "tapped": false, "face_down": false } } }`
   - `{ "card": { "cards": [...], "change": { "tap": true } | { "counter": { "name": "+1/+1", "delta": 1 } } | { "mark": { "name": "Flying", "until_end_of_turn": false } } | { "unmark": { "name": "Flying" } } | { "note": "text" } | { "set_pt": ["3", "3"] } | { "boost": { "power": 2, "toughness": 2 } } | { "damage": 2 } | "turn_over" | { "face_down": true } | { "control": 1 } | { "attach": { "object": 5 } | { "player": 1 } | null } | { "take_off": [0.5, 0.5] } } }`
   - `{ "combat": { "attack": { "cards": [...], "target": { "player": 1 } | { "object": 5 } } } | { "block": { "cards": [...], "attacker": 5 } } | { "unblock": { "cards": [...] } } | "end" }`
-  - `{ "make": { "token": { "seat": 0, "looks": { ... }, "count": 1 } } | { "copy": { "seat": 0, "of": 5, "count": 1 } } | { "emblem": { "seat": 0, "name": "...", "text": "...", "count": 1 } } }`
+  - `{ "make": { "token": { "seat": 0, "looks": { ... }, "count": 1 } } | { "deck_token": { "seat": 0, "token": "<id from your tokens>", "count": 1 } } | { "copy": { "seat": 0, "of": 5, "count": 1 } } | { "emblem": { "seat": 0, "name": "...", "text": "...", "count": 1 } } }`
   - `{ "player": { "life": { "seat": 0, "delta": -3 } } | { "counter": { "seat": 0, "name": "poison", "delta": 1 } } | { "commander_damage": { "seat": 1, "commander": 5, "delta": 3 } } | { "commander_tax": { "commander": 5, "delta": 2 } } | { "out": { "seat": 1 } } }`
   - `"next_turn"`
   - `{ "chance": { "die": { "sides": 20 } } | "coin" | { "random_card": { "seat": 0, "zone": "hand" } } }`
@@ -312,10 +315,10 @@ begins. Holds the seat's entire `record::View` and complete per-seat log so far.
 }
 ```
 `by` is the seat that acted, which the text already names. `undoes` is included on undo log entries
-and omitted otherwise.
+and omitted otherwise. Each entry also names its kind in `event` (`"die_roll"`, `"next_turn"`, ...);
+an `out` entry names the `player` taken out, and `turned` is `true` where a new turn began with it.
 
 Each log entry may also carry, omitted when false or empty:
-- `turn: true`: the line passed the turn.
 - `cards`: ids of the cards the line changed, of those the seat saw then and has not lost track of.
   In a `snapshot` each is the id the card has now, as far as the seat may follow it; in an `update`
   it is the id the line left, and later `moves` say how it changes.

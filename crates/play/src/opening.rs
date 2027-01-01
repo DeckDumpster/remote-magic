@@ -4,14 +4,12 @@ use std::collections::BTreeMap;
 
 use deck::{Card, Deck, Side};
 use record::{Fact, Facts, Known, Looks, Object, ObjectId, Player, Seat, State, ZoneKind};
-use serde_json::json;
+use serde_json::{Value, json};
 use table::cards::{MAKES, OTHER_FACE, PICTURES};
+use table::{DeckToken, TOKENS};
 
 use crate::protocol::DeckSummary;
 use crate::store::SeatRecord;
-
-/// The player's fact holding the tokens their deck makes, which only they know.
-const TOKENS: &str = "tokens";
 
 /// Commanders in the command zone, every other card but the sideboard in the library.
 pub(crate) fn state(seats: &[SeatRecord], life: i32) -> State {
@@ -22,7 +20,13 @@ pub(crate) fn state(seats: &[SeatRecord], life: i32) -> State {
         let mut facts = Facts::new();
         if !deck.tokens.is_empty() {
             let known = Known::Only([s.seat].into());
-            let value = json!(deck.tokens);
+            let listed = deck.tokens.iter().map(|t| DeckToken {
+                id: t.id.clone(),
+                looks: looks(&t.card),
+                pictures: pictures(&t.card),
+                makes: t.card.makes.clone(),
+            });
+            let value = json!(listed.collect::<Vec<_>>());
             facts.insert(TOKENS.into(), Fact { value, known });
         }
         let player = Player {
@@ -74,12 +78,7 @@ fn object(owner: Seat, zone: ZoneKind, place: u32, card: &Card) -> Object {
         let known = known.clone();
         facts.insert(name.into(), Fact { value, known });
     };
-    let mut pictures = json!({ "art": card.art, "image": card.image });
-    if let (Some(art), Some(image)) = (&card.back_art, &card.back) {
-        pictures["back_art"] = json!(art);
-        pictures["back"] = json!(image);
-    }
-    fact(PICTURES, pictures);
+    fact(PICTURES, pictures(card));
     if !card.makes.is_empty() {
         fact(MAKES, json!(card.makes));
     }
@@ -89,15 +88,6 @@ fn object(owner: Seat, zone: ZoneKind, place: u32, card: &Card) -> Object {
     if zone == ZoneKind::Command {
         fact("commander", json!(true));
     }
-    let front = Side {
-        name: card.name.clone(),
-        type_line: card.type_line.clone(),
-        cost: card.cost.clone(),
-        pt: card.pt.clone(),
-        colors: card.colors.clone(),
-    };
-    let mut looks = back_looks(&front);
-    looks.abilities = card.keywords.clone();
     Object {
         kind: "card".into(),
         owner,
@@ -105,7 +95,7 @@ fn object(owner: Seat, zone: ZoneKind, place: u32, card: &Card) -> Object {
         zone,
         place,
         seen: known.clone(),
-        looks,
+        looks: looks(card),
         card: Some(record::Card {
             id: card.oracle.clone(),
             name: card.name.clone(),
@@ -117,6 +107,30 @@ fn object(owner: Seat, zone: ZoneKind, place: u32, card: &Card) -> Object {
         links: Vec::new(),
         facts,
     }
+}
+
+/// The art and the full card, then those of the back face.
+fn pictures(card: &Card) -> Value {
+    let mut pictures = json!({ "art": card.art, "image": card.image });
+    if let (Some(art), Some(image)) = (&card.back_art, &card.back) {
+        pictures["back_art"] = json!(art);
+        pictures["back"] = json!(image);
+    }
+    pictures
+}
+
+/// The front face's looks, with the card's keywords.
+fn looks(card: &Card) -> Looks {
+    let front = Side {
+        name: card.name.clone(),
+        type_line: card.type_line.clone(),
+        cost: card.cost.clone(),
+        pt: card.pt.clone(),
+        colors: card.colors.clone(),
+    };
+    let mut looks = back_looks(&front);
+    looks.abilities = card.keywords.clone();
+    looks
 }
 
 /// A face's looks, by the name and type line of that face alone.
