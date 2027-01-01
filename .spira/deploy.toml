@@ -1,0 +1,2 @@
+# What happens after a change lands on main.
+after_landing = "Nothing deploys when a change lands; the address, the host and sign-in come later, by the owner."
