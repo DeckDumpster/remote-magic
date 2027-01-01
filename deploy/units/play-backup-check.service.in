@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that play.dumpster.cards is still being backed up
+
+[Service]
+Type=oneshot
+ExecStart=@TOOL@ check
+CPUQuota=20%
+MemoryMax=128M
+TimeoutStartSec=90

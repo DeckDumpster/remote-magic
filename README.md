@@ -36,6 +36,169 @@ site's own followed by `/auth/callback`.
 With none of them set there is no sign-in. With only some, or a provider that can't be reached, the
 server does not start and says why, naming every setting still missing.
 
+## Hosting
+
+A commit that lands on `main` and passes CI is running at <https://play.dumpster.cards> a few minutes
+later: CI builds the release, starts it, and hands it to `play-deploy` (`crates/deploy`) on the
+runner on `ubuntu-mini-0`. It runs there as the rootless Quadlet unit `play` of user `ryangantt`,
+listening on `127.0.0.1` at the port in `deploy/port` only, with its games on the volume `play-data`
+and its tunnel in `cloudflared-play`. A deploy of the same program, units and settings changes
+nothing. A version whose `/healthz` does not answer is replaced by the one before, and the run
+fails. The games are backed up off the machine ([Backups](#backups-and-the-restore-drill)).
+
+The runner refuses every job that is not a push to `main` of this repository
+(`deploy/job-started.sh`), so nothing from a pull request runs on the host.
+
+### Address and sign-in
+
+`infra/` is Terraform for everything between a browser and the service: a Cloudflare tunnel that
+takes `play.dumpster.cards` to `127.0.0.1` at the port in `deploy/port` and answers 404 to anything
+else, the proxied DNS record, and the Pocket ID client, limited to the group `magic-users`. A change
+of port needs an apply as well as a deploy.
+
+To apply it, from a checkout:
+
+1. Have in the environment an AWS session that can assume the Terraform deploy role, a Cloudflare
+   API token with Cloudflare Tunnel edit and DNS edit on the dumpster.cards zone, and a Pocket ID
+   admin API key:
+
+       export CLOUDFLARE_API_TOKEN=...
+       export POCKETID_API_TOKEN=...
+
+2. Plan and apply:
+
+       cd infra
+       terraform init -backend-config="bucket=<StateBucketName>" \
+         -backend-config="assume_role={role_arn=\"<DeployRoleArn>\"}"
+       terraform plan -out=play.tfplan -var cloudflare_account_id=<account id> \
+         -var cloudflare_zone_id=<dumpster.cards zone id>
+       terraform apply play.tfplan
+
+   Run the same plan again: it must show no changes.
+
+3. From the same `infra` directory, put the tunnel token and the client's id and secret on the
+   product host, in 0600 files, without showing them. Other lines in `play.env` stay as they are.
+
+       host=ubuntu-mini-0
+       token=$(terraform output -raw tunnel_token) &&
+         printf 'TUNNEL_TOKEN=%s\n' "$token" |
+         ssh "$host" 'umask 077 && mkdir -p ~/.config/play && cd ~/.config/play &&
+           cat > cloudflared.env.new && mv cloudflared.env.new cloudflared.env'
+       id=$(terraform output -raw oidc_client_id) &&
+         secret=$(terraform output -raw oidc_client_secret) &&
+         printf 'PLAY_OIDC_CLIENT_ID=%s\nPLAY_OIDC_CLIENT_SECRET=%s\n' "$id" "$secret" |
+         ssh "$host" 'umask 077 && mkdir -p ~/.config/play && cd ~/.config/play && touch play.env &&
+           { awk "!/^PLAY_OIDC_CLIENT_(ID|SECRET)=/" play.env && cat; } > play.env.new &&
+           mv play.env.new play.env'
+       unset token id secret
+
+`bash gate.sh` formats, validates and tests `infra/` and `infra-backups/` with mocked providers.
+
+### The first deploy
+
+After the Terraform steps above, on `ubuntu-mini-0` as `ryangantt`:
+
+1. Add the rest of sign-in's settings to `~/.config/play/play.env`, which stays mode 0600:
+
+   ```
+   PLAY_OIDC_ISSUER=https://id.gantt.pub
+   PLAY_OIDC_REDIRECT_URL=https://play.dumpster.cards/auth/callback
+   PLAY_OIDC_REQUIRED_GROUP=magic-users
+   ```
+
+   The first deploy adds `PLAY_OIDC_COOKIE_KEY` and never replaces it. The file then also holds
+   `PLAY_OIDC_CLIENT_ID` and `PLAY_OIDC_CLIENT_SECRET`, and `~/.config/play/cloudflared.env` holds
+   `TUNNEL_TOKEN`, both from the Terraform steps.
+2. Register the runner from a checkout of `main`. The token lasts an hour; get it where `gh` has
+   repository admin:
+   `gh api -X POST repos/DeckDumpster/remote-magic/actions/runners/registration-token --jq .token`
+
+   ```sh
+   PLAY_RUNNER_TOKEN=<token> deploy/runner-setup.sh
+   ```
+3. In GitHub, run the `deploy` job of the latest CI run on `main` (a job that is still waiting for
+   the runner starts by itself).
+
+A deploy that finds a setting missing stops and names it. A changed setting takes effect at the next
+deploy: run that job again. `journalctl --user -u play` has the service's log.
+
+### Backups and the restore drill
+
+Every 5 minutes `play-backup.timer` uploads every game file on `play-data` (running games, who
+holds their seats, finished records, tables not yet started; not Scryfall's answers) as one
+`play-<UTC>-<random>.tar.gz` to `remote-magic-backups-<account id>`, a private, versioned,
+encrypted bucket in the CI account. Nothing is uploaded when no game has changed. The server keeps
+running. The host's credential can only `s3:PutObject`. Current copies never expire.
+
+`play-backup-check.timer` looks every minute, and sends one Pushover message (credentials in
+`~/.config/pkdump/alerts.env`) when the last good run is over an hour old or none has ever
+succeeded, and one when that is over. It runs on the same host, so it says nothing if the host is
+down. `journalctl --user -u play-backup -u play-backup-check` has both logs.
+
+**The host's settings files (`~/.config/play/`, `~/.config/pkdump/`) are not in the backup.**
+After losing the disk, make them again as above.
+
+#### Applying it
+
+1. Have `remote-magic` added to `TERRAFORM_NAME_PREFIXES` in `DeckDumpster/ephemeral-ci`
+   (`infra/lib/terraform-bootstrap-stack.ts`) and `TerraformBootstrap` redeployed, or the deploy
+   role refuses the bucket, user and secret.
+2. With an AWS session that can assume the Terraform deploy role:
+
+       cd infra-backups
+       terraform init -backend-config="bucket=<StateBucketName>" \
+         -backend-config="assume_role={role_arn=\"<DeployRoleArn>\"}"
+       terraform plan -out=backups.tfplan -var deploy_role_arn=<DeployRoleArn> \
+         -var permissions_boundary_arn=<the account's terraform-deploy-boundary policy ARN>
+       terraform apply backups.tfplan
+
+3. From the same directory, with an AWS identity that may read the secret, put the credential on
+   the host in a 0600 file without showing it (needs `jq` here, and the AWS CLI on the host):
+
+       host=ubuntu-mini-0
+       secret=$(aws secretsmanager get-secret-value --region us-west-2 \
+           --secret-id "$(terraform output -raw credential_secret)" \
+           --query SecretString --output text) &&
+         bucket=$(terraform output -raw bucket) &&
+         { printf '%s' "$secret" | jq -r 'to_entries[] | "\(.key)=\(.value)"' &&
+           printf 'AWS_DEFAULT_REGION=us-west-2\nPLAY_BACKUP_BUCKET=%s\n' "$bucket"; } |
+         ssh "$host" 'umask 077 && mkdir -p ~/.config/play && cd ~/.config/play &&
+           cat > backup.env.new && mv backup.env.new backup.env'
+       unset secret
+
+4. Run the latest `deploy` job again. Until `backup.env` is there a deploy succeeds, says that
+   backups are not running, and leaves both timers off.
+
+#### The drill
+
+With your own AWS identity (never the host's credential), from a checkout, fetch the newest copy,
+restore it into an empty folder, have the server open it, and compare it with the live games:
+
+```sh
+mkdir live
+ssh ubuntu-mini-0 'tar -C "$(podman volume inspect play-data --format "{{.Mountpoint}}")" \
+  --exclude=./cards --exclude="*.tmp" -cf - .' | tar -C live -xf -
+PLAY_BACKUP_BUCKET=<bucket> cargo run -p play-deploy -- drill --newest --into restored --reference live
+```
+
+It fails if a game is missing, differs, or is skipped by the server as damaged. A game played or
+started since the last copy reads as different or missing: run it again when the table is quiet.
+Without `--reference` it only checks that the server opens every game. `--archive <file>` restores
+a copy you already have. The fetched copy is left beside the folder as `restored.tar.gz`.
+
+#### Restoring for real
+
+Run the drill without `--reference` into a new folder (for an older copy, fetch it with
+`aws s3api get-object` and pass `--archive`). Then, with the host set up and deployed and no games
+worth keeping on its volume, stop the server and the backup, copy the folder in, and start them:
+
+```sh
+ssh ubuntu-mini-0 'systemctl --user stop play-backup.timer play'
+tar -C restored -cf - . |
+  ssh ubuntu-mini-0 'tar -C "$(podman volume inspect play-data --format "{{.Mountpoint}}")" -xf -'
+ssh ubuntu-mini-0 'systemctl --user start play play-backup.timer'
+```
+
 Everything is Rust, except the page: plain HTML, CSS and JavaScript modules with no build step.
 
 Magic: The Gathering is property of Wizards of the Coast. This is an unofficial fan project, and card pictures load from Scryfall.

@@ -268,7 +268,13 @@ impl Server {
             }
         };
         let own = Arc::new(own);
-        routes.layer(middleware::from_fn_with_state(own, identity::own_site))
+        // Added after the layers, so that a check needs no account.
+        let check = Router::new()
+            .route("/healthz", get(healthz))
+            .with_state(self.clone());
+        routes
+            .layer(middleware::from_fn_with_state(own, identity::own_site))
+            .merge(check)
     }
 
     /// Binds a TCP listener on `addr`. Without sign-in it must be on this machine.
@@ -329,6 +335,21 @@ impl Server {
     fn get_room(&self, join_id: &str) -> Option<Arc<AsyncMutex<Room>>> {
         self.inner.tables.lock().unwrap().get(join_id).cloned()
     }
+}
+
+/// Answers 200 only when the service can play: sign-in is set up and games can be saved. It does
+/// not ask Scryfall, and names no game and no player.
+async fn healthz(AxumState(server): AxumState<Server>) -> (StatusCode, &'static str) {
+    if server.inner.sign_in.is_none() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "no sign-in");
+    }
+    // A `.tmp` name, so that one left behind is cleared at the next start.
+    let probe = server.inner.dir.join("healthz.tmp");
+    if fs::write(&probe, "ok").is_err() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "games cannot be saved");
+    }
+    let _ = fs::remove_file(probe);
+    (StatusCode::OK, "ok")
 }
 
 async fn me(person: Person) -> Json<MeResp> {

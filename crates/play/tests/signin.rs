@@ -458,6 +458,9 @@ async fn without_sign_in_a_browser_is_a_person_and_other_sites_are_refused() {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(server.serve(listener));
 
+    // Without sign-in this is not the service the check asks after.
+    assert_eq!(get(addr, "/healthz", &[]).await.status, 503);
+
     // A browser without a cookie is given one that page scripts can't read, and keeps it.
     let page = get(addr, "/", &[]).await;
     let set = page.header("set-cookie");
@@ -490,7 +493,9 @@ async fn only_with_sign_in_may_it_listen_beyond_this_machine() {
 
 /// The binary with these `PLAY_OIDC_*` settings and no others, on every address.
 fn play(dir: &Path, settings: &[(&str, &str)]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_play"));
+    // CI names the release build it is about to deploy.
+    let binary = std::env::var_os("PLAY_BINARY");
+    let mut command = Command::new(binary.unwrap_or_else(|| env!("CARGO_BIN_EXE_play").into()));
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("PLAY_") {
             command.env_remove(name);
@@ -546,7 +551,30 @@ async fn the_binary_takes_the_kits_settings_or_says_why_it_will_not_start() {
         line
     });
     let line = line.await.unwrap();
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(line.contains("listening on http://0.0.0.0:"), "{line}");
+    let port = line.split("listening on http://0.0.0.0:").nth(1);
+    let port: u16 = port.unwrap().split(' ').next().unwrap().parse().unwrap();
+    let check = get(([127, 0, 0, 1], port).into(), "/healthz", &[]).await;
+
+    // Asked to stop, as a deploy asks, it does so itself.
+    let stop = format!("kill -TERM {}", child.id());
+    let sent = Command::new("sh").args(["-c", &stop]).status().unwrap();
+    assert!(sent.success());
+    let status = tokio::task::spawn_blocking(move || child.wait().unwrap());
+    let status = status.await.unwrap();
+    assert!(status.success(), "{status}");
+    assert_eq!((check.status, check.body.as_str()), (200, "ok"));
+}
+
+#[tokio::test]
+async fn the_check_needs_no_account_and_fails_when_games_cannot_be_saved() {
+    let dir = TempDir::new().unwrap();
+    let games = dir.path().join("games");
+    let site = Site::start(&games).await;
+    let check = get(site.addr, "/healthz", &[]).await;
+    assert_eq!((check.status, check.body.as_str()), (200, "ok"));
+
+    // A file where the folder was: nothing can be written under it, even by root.
+    std::fs::remove_dir_all(&games).unwrap();
+    std::fs::write(&games, "").unwrap();
+    assert_eq!(get(site.addr, "/healthz", &[]).await.status, 503);
 }

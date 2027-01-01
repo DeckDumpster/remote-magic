@@ -1,0 +1,22 @@
+[package]
+name = "play-deploy"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dumpster-kit-oidc = { git = "https://github.com/DeckDumpster/dumpster-kit", tag = "v0.2.0" }
+flate2 = "1"
+getrandom = "0.4"
+play = { path = "../play" }
+record = { path = "../record" }
+serde_json = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+time = "0.3"
+
+[dev-dependencies]
+table = { path = "../table" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tungstenite = "0.28"

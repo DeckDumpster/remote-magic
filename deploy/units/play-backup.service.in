@@ -1,0 +1,12 @@
+[Unit]
+Description=Back up the games played at play.dumpster.cards
+
+[Service]
+Type=oneshot
+# The write-only credential and PLAY_BACKUP_BUCKET, placed by hand.
+EnvironmentFile=@CONFIG@/backup.env
+ExecStart=@TOOL@ backup
+# A copy must not starve the game being played.
+CPUQuota=25%
+Nice=10
+TimeoutStartSec=300
