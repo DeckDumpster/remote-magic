@@ -4538,7 +4538,8 @@ async fn n_passes_the_turn_and_the_menu_lists_every_key() {
 
     settings(&mine).await;
     // Every key the page answers to, and what it does.
-    let every = "import('/page/lists.js').then(({ keys }) => [...new Set(keys.map((k) => k.key))].sort())";
+    let every =
+        "import('/page/lists.js').then(({ keys }) => [...new Set(keys.map((k) => k.key))].sort())";
     let listed =
         "[...document.querySelectorAll('#pop .keys kbd')].map((k) => k.dataset.key).sort()";
     let keys = eval(&mine, every).await;
