@@ -18,3 +18,4 @@ Decided by the owner on the mock-up, 2026-12-31. `mockup/` shows each of these w
 - **Zooming in on a player** gives them the whole top area; the others shrink to strips with portrait, hand count and piles.
 - **Every icon explains itself** on pointing.
 - **Every dialog and menu** looks like the rest of the table.
+- **A game starts as it does in person.** Everyone rolls a d20, and every player sees all the rolls in the middle of the table; ties for highest roll again. The highest chooses: **Play first** or **Draw first** with two players, and who goes first with more. Anyone may choose for a winner who has lost connection. No hand is dealt until then. The rolls then leave the table, and are read in the log. Nothing is skipped or drawn for anyone on turn 1.

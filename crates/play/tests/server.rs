@@ -711,9 +711,11 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
                 assert_eq!(view.players.len(), 4);
                 assert!(view.players.values().all(|p| p.life == 40));
                 assert!(view.objects.is_empty());
-                assert_eq!(view.moment.turn, 1);
-                assert!(view.moment.active.is_some_and(|seat| seat < 4));
-                assert!(log.is_empty());
+                // The dice are rolled, and nobody goes first yet.
+                assert_eq!(view.moment.turn, 0);
+                assert_eq!(view.moment.active, None);
+                assert!(log.len() >= 4);
+                assert!(log.iter().all(|l| l.event == "opening_roll"));
             }
             other => panic!("expected snapshot on begin, got {other:?}"),
         }
@@ -765,6 +767,25 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     .await
     .unwrap();
     assert_eq!(status, 409, "cannot join after game has begun");
+
+    // Who goes first on table 1.
+    let winner = chooser(c1.view.as_ref().unwrap());
+    let chosen = match winner {
+        0 => &mut tab0a,
+        1 => &mut c1,
+        2 => &mut c2,
+        _ => &mut c3,
+    };
+    chosen.act_ok(Action::First(winner)).await;
+    for (at, c) in [&mut tab0a, &mut tab0b, &mut c1, &mut c2, &mut c3]
+        .into_iter()
+        .enumerate()
+    {
+        // The chooser's own connection has had it already.
+        if at != [0, 2, 3, 4][usize::from(winner)] {
+            assert!(matches!(c.recv().await, ServerMsg::Update { .. }));
+        }
+    }
 
     // Action on table 1 reaches BOTH of seat 0's tabs and all 3 other seats.
     c1.act_ok(Action::Player(PlayerChange::Life { seat: 1, delta: -3 }))
@@ -2401,17 +2422,21 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
     assert!(!ann.raw_frames.concat().contains("Krenko"));
 
     ann.send_msg(&ClientMsg::Begin { id: 1 }).await;
-    let mut views = Vec::new();
     for client in [&mut ann, &mut bo] {
-        let ServerMsg::Snapshot { view, .. } = client.recv().await else {
-            panic!("no snapshot");
-        };
-        views.push(view);
+        assert!(matches!(client.recv().await, ServerMsg::Snapshot { .. }));
     }
     assert!(matches!(
         ann.recv().await,
         ServerMsg::Reply { ok: true, .. }
     ));
+    let winner = chooser(ann.view.as_ref().unwrap());
+    let (mine, theirs) = match winner {
+        0 => (&mut ann, &mut bo),
+        _ => (&mut bo, &mut ann),
+    };
+    mine.act_ok(Action::First(winner)).await;
+    assert!(matches!(theirs.recv().await, ServerMsg::Update { .. }));
+    let views = [ann.view.clone().unwrap(), bo.view.clone().unwrap()];
     for (seat, view) in views.iter().enumerate() {
         let (seat, other) = (seat as Seat, 1 - seat as Seat);
         assert!(view.players.values().all(|p| p.life == 20));
@@ -2445,6 +2470,259 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
         let basic = seen.any(|o| o.name() == name && o.looks.types.iter().any(|t| t == "Basic"));
         assert!(basic || !told.contains(&name), "{name}: {told}");
     }
+    live.stop();
+}
+
+/// Who the view says is to choose who goes first.
+fn chooser(view: &View) -> Seat {
+    let winner = &view.facts["opening"].value["winner"];
+    serde_json::from_value(winner.clone()).unwrap()
+}
+
+const TOKENS_OF: [&str; 4] = ["ck-ann", "ck-bo", "ck-cy", "ck-dee"];
+
+/// A table of `players` with pasted decks, begun and not yet chosen: every seat's connection, each
+/// having had its snapshot.
+async fn rolled(live: &LiveServer, players: usize) -> (String, Vec<Client>) {
+    let base = format!("http://{}", live.addr);
+    let join = tokio::task::spawn_blocking(move || {
+        let (status, body) = create_via_http(&base, TOKENS_OF[0], "Ann");
+        assert_eq!(status, 201, "{body}");
+        let created: CreateTableResp = serde_json::from_str(&body).unwrap();
+        for (seat, name) in ["Bo", "Cy", "Dee"].iter().enumerate().take(players - 1) {
+            let (status, body) = join_via_http(&base, &created.table, TOKENS_OF[seat + 1], name);
+            assert_eq!(status, 200, "{body}");
+        }
+        for token in &TOKENS_OF[..players] {
+            let (status, body) = deck_via_http(&base, &created.table, token, &[COMMANDER]);
+            assert_eq!(status, 200, "{body}");
+        }
+        created.table
+    })
+    .await
+    .unwrap();
+    let mut clients = Vec::new();
+    for token in &TOKENS_OF[..players] {
+        let mut client = Client::connect(live.ws_url(&join, token)).await;
+        assert!(matches!(client.recv().await, ServerMsg::Lobby { .. }));
+        clients.push(client);
+    }
+    clients[0].send_msg(&ClientMsg::Begin { id: 900 }).await;
+    for client in &mut clients {
+        assert!(matches!(client.recv().await, ServerMsg::Snapshot { .. }));
+    }
+    assert!(matches!(
+        clients[0].recv().await,
+        ServerMsg::Reply { ok: true, .. }
+    ));
+    (join, clients)
+}
+
+/// Sends `action` and says why it was refused.
+async fn refused(client: &mut Client, action: Action) -> String {
+    let id = client.send_act(client.last_seq, action).await;
+    match client.wait_reply(id).await {
+        ServerMsg::Reply {
+            ok: false,
+            reason: Some(reason),
+            ..
+        } => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+/// The names of the cards in any library of game 1, but for those everyone sees as commanders.
+fn in_libraries(dir: &Path) -> BTreeSet<String> {
+    let lines = store::read_running(&store::running_path(dir, 1))
+        .unwrap()
+        .lines;
+    let state = State::at(&lines, lines.len() as Seq).unwrap();
+    let named = |zone| {
+        let cards = state.objects.values().filter(move |o| o.zone == zone);
+        cards.map(|o| o.name().to_string()).collect::<BTreeSet<_>>()
+    };
+    &named(Library) - &named(ZoneKind::Command)
+}
+
+/// Every frame sent before the choice holds no card of any library, so none of any hand to be.
+fn no_card_is_told(frames: &[String], hidden: &BTreeSet<String>) {
+    assert!(hidden.len() > 40);
+    for frame in frames {
+        assert!(!frame.contains(r#""zone":"hand""#), "{frame}");
+        for name in hidden {
+            assert!(!frame.contains(name.as_str()), "{name}: {frame}");
+        }
+    }
+}
+
+fn opening_as_told(client: &Client) -> serde_json::Value {
+    client.view.as_ref().unwrap().facts["opening"].value.clone()
+}
+
+#[tokio::test]
+async fn the_rolls_wait_through_a_reload_and_a_restart_for_the_winner_to_choose() {
+    // Two seats, playing first and drawing first; four, naming another player.
+    for (players, step) in [(2, 0), (2, 1), (4, 2)] {
+        let dir = TempDir::new().unwrap();
+        let cards = TempDir::new().unwrap();
+        let config = || Config {
+            dir: dir.path().to_path_buf(),
+            seed: Some(5),
+            scryfall: scryfall::saved(cards.path()),
+            ..Config::default()
+        };
+        let (live, _) = LiveServer::start(config()).await;
+        let (join, mut clients) = rolled(&live, players).await;
+        let hidden = in_libraries(dir.path());
+        let winner = chooser(clients[0].view.as_ref().unwrap());
+        let asked = opening_as_told(&clients[0]);
+        let mine = usize::from(winner);
+        let other = (mine + 1) % players;
+
+        let top = Action::Move(Move {
+            from: Source::Top {
+                seat: winner,
+                count: 1,
+            },
+            to: To {
+                seat: winner,
+                zone: Hand,
+                place: Place::Top,
+                tapped: false,
+                face_down: false,
+            },
+        });
+        for action in [
+            top,
+            Action::Mulligan,
+            Action::Look(Look { count: None }),
+            Action::Shuffle(winner),
+            Action::NextTurn,
+            Action::Player(PlayerChange::Out { seat: winner }),
+            Action::Undo(Undo {
+                line: 2,
+                only: None,
+            }),
+        ] {
+            let why = refused(&mut clients[mine], action).await;
+            assert!(
+                ["choose_first", "nothing_moved"].contains(&why.as_str()),
+                "{why}"
+            );
+        }
+        let why = refused(&mut clients[other], Action::First(winner)).await;
+        assert_eq!(why, "not_yours_to_choose");
+
+        // A reload comes back to the same rolls and the same question, and so does a restart.
+        let mut frames = Vec::new();
+        let again = Client::connect(live.ws_url(&join, TOKENS_OF[mine])).await;
+        let old = std::mem::replace(&mut clients[mine], again);
+        frames.extend(old.raw_frames.clone());
+        old.close().await;
+        assert!(matches!(
+            clients[mine].recv().await,
+            ServerMsg::Snapshot { .. }
+        ));
+        assert_eq!(opening_as_told(&clients[mine]), asked);
+        frames.extend(clients.iter().flat_map(|c| c.raw_frames.clone()));
+        live.stop();
+        let (live, _) = LiveServer::start(config()).await;
+        let mut clients = Vec::new();
+        for token in &TOKENS_OF[..players] {
+            let mut client = Client::connect(live.ws_url(&join, token)).await;
+            let ServerMsg::Snapshot { log, stays, .. } = client.recv().await else {
+                panic!("no snapshot");
+            };
+            assert_eq!(opening_as_told(&client), asked);
+            assert!(log.len() >= players);
+            assert!(log.iter().all(|l| stays.contains(&l.seq)));
+            clients.push(client);
+        }
+        frames.extend(clients.iter().flat_map(|c| c.raw_frames.clone()));
+        no_card_is_told(&frames, &hidden);
+
+        let first = ((mine + step) % players) as Seat;
+        clients[mine].act_ok(Action::First(first)).await;
+        for (seat, client) in clients.iter_mut().enumerate() {
+            if seat != mine {
+                assert!(matches!(client.recv().await, ServerMsg::Update { .. }));
+            }
+            let view = client.view.as_ref().unwrap();
+            assert_eq!(view.moment.turn, 1);
+            assert_eq!(view.moment.active, Some(first));
+            assert!(!view.facts.contains_key("opening"));
+            assert_eq!(held(view, seat as Seat).len(), 7);
+        }
+        let why = refused(&mut clients[mine], Action::First(first)).await;
+        assert_eq!(why, "already_chosen");
+
+        // Everyone else leaves, and the game is saved whole.
+        for seat in (0..players).filter(|&s| s != mine) {
+            let out = Action::Player(PlayerChange::Out { seat: seat as Seat });
+            clients[mine].act_ok(out).await;
+        }
+        let end = ClientMsg::End { id: 901, how: None };
+        clients[mine].send_msg(&end).await;
+        assert!(matches!(
+            clients[mine].wait_reply(901).await,
+            ServerMsg::Reply { ok: true, .. }
+        ));
+        verify_ended_files(dir.path(), 1, "finished");
+        let lines = record::load(&record::file(dir.path(), 1)).unwrap();
+        let told = lines.iter().filter_map(|l| match &l.what {
+            What::Event(e) => Some(e.name.as_str()),
+            _ => None,
+        });
+        let told: Vec<_> = told.collect();
+        assert!(told.contains(&"opening_roll") && told.contains(&"first_player"));
+        live.stop();
+    }
+}
+
+#[tokio::test]
+async fn anyone_chooses_for_a_winner_who_is_away_and_only_once() {
+    let dir = TempDir::new().unwrap();
+    let cards = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(5),
+        scryfall: scryfall::saved(cards.path()),
+        ..Config::default()
+    })
+    .await;
+    let (_, mut clients) = rolled(&live, 3).await;
+    let hidden = in_libraries(dir.path());
+    let winner = chooser(clients[0].view.as_ref().unwrap());
+    let gone = clients.remove(usize::from(winner));
+    let mut frames = gone.raw_frames.clone();
+    gone.close().await;
+    for client in &mut clients {
+        client.told_away(&[winner]).await;
+        frames.extend(client.raw_frames.clone());
+    }
+    no_card_is_told(&frames, &hidden);
+
+    // Both choose at once: one counts.
+    let mut ids = Vec::new();
+    for client in &mut clients {
+        ids.push(
+            client
+                .send_act(client.last_seq, Action::First(winner))
+                .await,
+        );
+    }
+    let mut answers = Vec::new();
+    for (client, id) in clients.iter_mut().zip(ids) {
+        match client.wait_reply(id).await {
+            ServerMsg::Reply { ok, reason, .. } => answers.push((ok, reason)),
+            other => panic!("{other:?}"),
+        }
+    }
+    answers.sort();
+    assert_eq!(
+        answers,
+        [(false, Some("already_chosen".into())), (true, None)]
+    );
     live.stop();
 }
 

@@ -512,5 +512,7 @@ pub fn refusal_code(r: Refusal) -> &'static str {
         Refusal::EmptyZone => "empty_zone",
         Refusal::LaterTurn => "later_turn",
         Refusal::NoSuchToken => "no_such_token",
+        Refusal::ChooseFirst => "choose_first",
+        Refusal::AlreadyChosen => "already_chosen",
     }
 }

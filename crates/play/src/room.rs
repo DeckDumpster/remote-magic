@@ -335,8 +335,8 @@ impl Room {
         }
     }
 
-    /// Begins the game from the lobby: libraries shuffled, seven cards each and a player picked by
-    /// chance to go first. Writes the initial record unit to disk before changing memory.
+    /// Begins the game from the lobby: every seat rolls for who chooses who goes first, and no card
+    /// is dealt until that is chosen. Writes the initial record unit to disk before changing memory.
     pub fn begin(&mut self, seed: u64) -> Result<Seq, (&'static str, &'static str)> {
         if self.is_ended() {
             return Err(("game_ended", "the game has ended"));
@@ -357,7 +357,7 @@ impl Room {
             ));
         }
         let start = opening::state(&self.seats, self.life);
-        let Some(table) = Table::deal(record_header(), start, seed) else {
+        let Some(table) = Table::open(record_header(), start, seed) else {
             return Err((
                 "not_enough_players",
                 "at least two players are needed to begin",
@@ -428,6 +428,22 @@ impl Room {
                 Some(req_id),
                 "bad_message",
                 "could not read that message",
+            );
+            return;
+        }
+
+        // Only the winner of the roll chooses, unless they have lost connection.
+        if let Action::First(_) = action
+            && let Some(winner) = table.chooser()
+            && winner != seat
+            && self.clients.values().any(|c| c.seat == winner)
+        {
+            self.send_refusal(
+                client_id,
+                seat,
+                Some(req_id),
+                "not_yours_to_choose",
+                "the winner of the roll chooses who goes first",
             );
             return;
         }
@@ -1008,6 +1024,7 @@ fn prepare_action(
         | Action::Look(_)
         | Action::Reveal
         | Action::Mulligan
+        | Action::First(_)
         | Action::Stop(_)
         | Action::Shuffle(_) => {}
     }
