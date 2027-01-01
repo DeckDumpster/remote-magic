@@ -55,7 +55,8 @@ button{font:inherit;color:inherit;background:linear-gradient(#433c4f,#2a2533);bo
 .icon{width:28px;height:28px;padding:0;display:inline-grid;place-items:center}.icon svg{width:16px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 
 /* piles */
-.piles{position:absolute;z-index:4;right:12px;bottom:10px;display:flex;gap:9px}.pile{position:relative;width:54px;text-align:center;font-size:11px;color:var(--dim);cursor:pointer;transition:translate .13s}.pile:hover{translate:0 -6px;color:#fff}
+.piles{position:absolute;z-index:4;right:12px;bottom:10px;display:flex;gap:9px}.pile{position:relative;width:54px;text-align:center;font-size:11px;color:var(--dim);transition:translate .13s}.pile:hover{translate:0 -6px;color:#fff}
+#me .pile[data-pile^="library"]{cursor:pointer}
 .pile .img{height:75px;border-radius:5px;background:#0007 center/cover;border:1px solid #ffffff38;box-shadow:0 2px 0 #0009,0 4px 0 #ffffff1a,0 6px 8px #000a}.pile.none .img{border-style:dashed;box-shadow:none}.pile b{position:absolute;right:-5px;top:-7px;min-width:20px;border-radius:99px;background:#16130e;border:1px solid var(--gold);color:var(--gold);font-size:12px;padding:0 5px}
 .pile em{position:absolute;left:0;right:0;top:54px;font-style:normal;font-weight:700;background:#000c;color:#fff;font-size:11px}
 
