@@ -135,11 +135,7 @@ function lost(join) {
 async function retry(join) {
   const answer = await fetch(`/api/tables/${join}`, { signal: AbortSignal.timeout(SILENT) }).catch(() => null);
   if (answer?.status === 410) return finish(await answer.json().catch(() => null));
-  if (answer?.ok) {
-    const { you, held } = await answer.json();
-    // A seat no longer tied to this browser is taken again as on arriving.
-    return you === null && held.length ? location.reload() : open(join);
-  }
+  if (answer?.ok) return open(join);
   if (answer?.status === 404) on.say("The server doesn't have this table. Trying again…");
   setTimeout(() => retry(join), RETRY);
 }

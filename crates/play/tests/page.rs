@@ -4923,6 +4923,18 @@ async fn one_account_takes_two_seats_and_plays_against_itself() {
         &format!("JSON.stringify({HELD}) === '{}'", hands[1]),
     )
     .await;
+
+    // Where the account holds one seat of a begun table there is nothing to ask.
+    let (host, guest) = sit_down(proxy.addr, &other, &one, 40).await;
+    send_lists(&host, &[include_str!("../../deck/tests/lists/goblins.txt")]).await;
+    send_lists(&guest, &[soldiers]).await;
+    host.bring_to_front().await.unwrap();
+    begin_and_compare(&host, &guest, 40, 0).await;
+    let link = eval(&guest, "location.href").await;
+    third.bring_to_front().await.unwrap();
+    visit(&third, link.as_str().unwrap()).await;
+    let hand = eval(&guest, HELD).await;
+    until(&third, &format!("JSON.stringify({HELD}) === '{hand}'")).await;
 }
 
 #[tokio::test]
