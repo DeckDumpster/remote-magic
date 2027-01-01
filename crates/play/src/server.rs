@@ -28,9 +28,9 @@ use crate::identity::{self, Own, Person, SignIn};
 use crate::opening;
 use crate::protocol::{
     BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq, JoinTableReq,
-    JoinTableResp, MeResp, TableInfoResp, WrongLine, WrongLines,
+    JoinTableResp, MeResp, NameReq, TableInfoResp, WrongLine, WrongLines,
 };
-use crate::room::{Connected, Room, record_header, recover_game};
+use crate::room::{Connected, Room, place_name, record_header, recover_game};
 use crate::seed::SeedSource;
 use crate::store::{
     DiskHooks, Journal, NoopHooks, SeatRecord, SeatsFile, clean_tmp_files, commander_life,
@@ -73,6 +73,9 @@ pub struct Config {
     pub clock: Arc<dyn Clock>,
     /// Who may play. `None` is no sign-in: this machine only, and each browser is one person.
     pub sign_in: Option<SignIn>,
+    /// The address of the deckdumpster the page reads a player's decks from, without a `/` at its
+    /// end.
+    pub deckdumpster: Option<String>,
 }
 
 impl Default for Config {
@@ -84,6 +87,7 @@ impl Default for Config {
             scryfall: None,
             clock: Arc::new(SystemClock::default()),
             sign_in: None,
+            deckdumpster: None,
         }
     }
 }
@@ -144,6 +148,9 @@ struct ServerInner {
     scryfall: Arc<Scryfall>,
     clock: Arc<dyn Clock>,
     sign_in: Option<SignIn>,
+    deckdumpster: Option<String>,
+    /// The number the next taking of a seat gets.
+    next_join: AtomicU64,
 }
 
 impl Server {
@@ -157,10 +164,13 @@ impl Server {
         let mut rng = SeedSource::from_option(config.seed);
         let mut tables = HashMap::new();
         let mut report = StartupReport::default();
+        let mut next_join = 1;
 
         for id in ids {
             match recover_game(&config.dir, id, || rng.next_u64(), config.hooks.clone()) {
                 Ok(Some(room)) => {
+                    let last = room.seats.iter().map(|s| s.joined + 1).max();
+                    next_join = next_join.max(last.unwrap_or(0));
                     tables.insert(room.join_id.clone(), Arc::new(AsyncMutex::new(room)));
                     report.loaded_tables += 1;
                 }
@@ -186,6 +196,8 @@ impl Server {
                 scryfall,
                 clock: config.clock,
                 sign_in: config.sign_in,
+                deckdumpster: config.deckdumpster,
+                next_join: AtomicU64::new(next_join),
             }),
         };
         Ok((server, report))
@@ -207,6 +219,8 @@ impl Server {
                 name: player.name.clone(),
                 person: Person::browser(&token).key,
                 browsers: Vec::new(),
+                chosen_name: false,
+                joined: self.next_join(),
                 deck: None,
             });
             tokens.push((seat, token));
@@ -250,6 +264,7 @@ impl Server {
             .route("/api/tables", post(create_table))
             .route("/api/tables/{join_id}", get(get_table))
             .route("/api/tables/{join_id}/join", post(join_table))
+            .route("/api/tables/{join_id}/name", post(offer_name))
             .route("/api/tables/{join_id}/deck", post(set_deck))
             .route("/api/tables/{join_id}/begin", post(begin_table))
             .route("/api/tables/{join_id}/ws", get(ws_table))
@@ -331,6 +346,31 @@ impl Server {
         self.inner.rng.lock().unwrap().next_u64()
     }
 
+    fn next_join(&self) -> u64 {
+        self.inner.next_join.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// The link of the waiting table `person` took a seat at last.
+    async fn waiting_table(&self, person: &str) -> Option<String> {
+        let rooms: Vec<_> = self
+            .inner
+            .tables
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        let mut last = None;
+        for room in rooms {
+            let room = room.lock().await;
+            if let Some(joined) = room.waiting_since(person) {
+                // Seats saved before they were numbered go by their table's number.
+                last = last.max(Some((joined, room.id, room.join_id.clone())));
+            }
+        }
+        last.map(|(.., join_id)| format!("/table/{join_id}"))
+    }
+
     fn next_token(&self, bytes: usize) -> String {
         self.inner.rng.lock().unwrap().hex_token(bytes)
     }
@@ -355,8 +395,23 @@ async fn healthz(AxumState(server): AxumState<Server>) -> (StatusCode, &'static 
     (StatusCode::OK, "ok")
 }
 
-async fn me(person: Person) -> Json<MeResp> {
-    Json(MeResp { name: person.name })
+async fn me(AxumState(server): AxumState<Server>, person: Person) -> Json<MeResp> {
+    Json(MeResp {
+        deckdumpster: server.inner.deckdumpster.clone(),
+        table: server.waiting_table(&person.key).await,
+    })
+}
+
+/// What a seat is to be called: the name asked for, or else the account's, or else none. A blank
+/// one asked for is refused.
+fn seat_name(
+    asked: Option<String>,
+    account: Option<String>,
+) -> Result<Option<String>, &'static str> {
+    match asked.map(|name| name.trim().to_string()) {
+        Some(name) if name.is_empty() => Err("name must not be empty"),
+        asked => Ok(asked.or(account)),
+    }
 }
 
 async fn serve_page() -> Response {
@@ -394,10 +449,10 @@ async fn create_table(
     person: Person,
     Json(req): Json<CreateTableReq>,
 ) -> Response {
-    let name = req.name.trim();
-    if name.is_empty() {
-        return (StatusCode::BAD_REQUEST, "name must not be empty").into_response();
-    }
+    let name = match seat_name(req.name, person.name) {
+        Ok(name) => name.unwrap_or_else(|| place_name(0)),
+        Err(said) => return (StatusCode::BAD_REQUEST, said).into_response(),
+    };
     if ![20, 40].contains(&req.life) {
         return (StatusCode::BAD_REQUEST, "life must be 20 or 40").into_response();
     }
@@ -405,9 +460,11 @@ async fn create_table(
     let join_id = server.next_token(16);
     let seat_rec = SeatRecord {
         seat: 0,
-        name: name.to_string(),
+        name,
         person: person.key,
         browsers: person.browser.into_iter().collect(),
+        chosen_name: false,
+        joined: server.next_join(),
         deck: None,
     };
     let sf = SeatsFile {
@@ -477,10 +534,10 @@ async fn join_table(
     person: Person,
     Json(req): Json<JoinTableReq>,
 ) -> Response {
-    let name = req.name.trim();
-    if req.seat.is_none() && name.is_empty() {
-        return (StatusCode::BAD_REQUEST, "name must not be empty").into_response();
-    }
+    let name = match seat_name(req.name, person.name) {
+        Ok(name) => name,
+        Err(said) => return (StatusCode::BAD_REQUEST, said).into_response(),
+    };
     let Some(room) = server.get_room(&join_id) else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
@@ -488,7 +545,7 @@ async fn join_table(
     if room.is_ended() {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     }
-    match room.join(name, req.seat, &person) {
+    match room.join(name, req.seat, &person, server.next_join()) {
         Ok(seat) => {
             let resp = JoinTableResp {
                 join_link: format!("/table/{}", room.join_id),
@@ -499,6 +556,29 @@ async fn join_table(
             };
             (StatusCode::OK, Json(resp)).into_response()
         }
+        Err(refused) => refusal(refused),
+    }
+}
+
+async fn offer_name(
+    AxumState(server): AxumState<Server>,
+    AxumPath(join_id): AxumPath<String>,
+    person: Person,
+    Json(req): Json<NameReq>,
+) -> Response {
+    let name = req.name.trim();
+    if name.is_empty() {
+        return (StatusCode::BAD_REQUEST, "name must not be empty").into_response();
+    }
+    let Some(room) = server.get_room(&join_id) else {
+        return (StatusCode::NOT_FOUND, "no such table").into_response();
+    };
+    let mut room = room.lock().await;
+    let Some(seat) = room.seat_of(&person.key) else {
+        return no_seat();
+    };
+    match room.offer_name(seat, name) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(refused) => refusal(refused),
     }
 }
@@ -731,5 +811,19 @@ async fn handle_text_frame(
             let mut guard = room.lock().await;
             guard.handle_bad_message(client_id, seat, id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seat_goes_by_the_name_asked_for_or_else_the_accounts() {
+        let some = |name: &str| Some(name.to_string());
+        assert_eq!(seat_name(None, some("Ann")), Ok(some("Ann")));
+        assert_eq!(seat_name(some(" Bo "), some("Ann")), Ok(some("Bo")));
+        assert_eq!(seat_name(None, None), Ok(None));
+        assert!(seat_name(some(" "), some("Ann")).is_err());
     }
 }

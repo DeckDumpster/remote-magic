@@ -370,7 +370,7 @@ fn http_agent() -> ureq::Agent {
 }
 
 fn create_via_http(base: &str, token: &str, name: &str) -> (u16, String) {
-    let body = serde_json::json!({ "name": name }).to_string();
+    let body = serde_json::json!({ "name": name, "life": 40 }).to_string();
     let mut resp = http_agent()
         .post(&format!("{base}/api/tables"))
         .header("cookie", &cookie(token))
@@ -2366,6 +2366,7 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
                 (resp.status().as_u16(), text)
             };
             assert_eq!(post(r#"{"name":"Ann","life":30}"#).0, 400);
+            assert_eq!(post(r#"{"name":"Ann"}"#).0, 400);
             let (status, body) = post(r#"{"name":"Ann","life":20}"#);
             assert_eq!(status, 201, "{body}");
             let created: CreateTableResp = serde_json::from_str(&body).unwrap();
@@ -2779,7 +2780,7 @@ async fn only_the_last_list_a_seat_sent_makes_it_ready() {
             .post(&format!("{base}/api/tables"))
             .header("cookie", &cookie("ck-ann"))
             .header("content-type", "application/json")
-            .send(r#"{"name":"Ann"}"#)
+            .send(r#"{"name":"Ann","life":40}"#)
             .unwrap();
         let text = resp.body_mut().read_to_string().unwrap();
         let ann: CreateTableResp = serde_json::from_str(&text).unwrap();
@@ -2808,6 +2809,106 @@ async fn only_the_last_list_a_seat_sent_makes_it_ready() {
         assert_eq!(send(&["not a card line"]).0, 422);
         assert!(!ready());
         assert_eq!(begin_via_http(&base, &ann.table, "ck-ann").0, 409);
+    })
+    .await
+    .unwrap();
+    live.stop();
+}
+
+#[tokio::test]
+async fn a_seat_is_named_without_asking_and_the_last_waiting_one_is_told() {
+    let dir = TempDir::new().unwrap();
+    let cards = TempDir::new().unwrap();
+    let config = || Config {
+        dir: dir.path().to_path_buf(),
+        scryfall: scryfall::saved(cards.path()),
+        ..Config::default()
+    };
+    let (live, _) = LiveServer::start(config()).await;
+    let post = |base: &str, path: &str, token: &str, body: &str| {
+        let mut resp = http_agent()
+            .post(&format!("{base}{path}"))
+            .header("cookie", &cookie(token))
+            .header("content-type", "application/json")
+            .send(body)
+            .unwrap();
+        let text = resp.body_mut().read_to_string().unwrap();
+        (resp.status().as_u16(), text)
+    };
+    let names = |base: &str, table: &str| {
+        let (_, info) = get_via_http(base, &format!("/api/tables/{table}"));
+        let info: TableInfoResp = serde_json::from_str(&info).unwrap();
+        let names = info.seats.into_iter().map(|s| s.name);
+        names.collect::<Vec<_>>()
+    };
+    let waiting = |base: &str, token: &str| {
+        let mut resp = http_agent()
+            .get(&format!("{base}/api/me"))
+            .header("cookie", &cookie(token))
+            .call()
+            .unwrap();
+        let text = resp.body_mut().read_to_string().unwrap();
+        let me: serde_json::Value = serde_json::from_str(&text).unwrap();
+        me["table"].as_str().map(str::to_string)
+    };
+
+    let base = format!("http://{}", live.addr);
+    let (first, second) = tokio::task::spawn_blocking(move || {
+        let create = |token: &str| {
+            let (status, body) = post(&base, "/api/tables", token, r#"{"life":20}"#);
+            assert_eq!(status, 201, "{body}");
+            serde_json::from_str::<CreateTableResp>(&body)
+                .unwrap()
+                .table
+        };
+        let join = |table: &str, token: &str| {
+            let path = format!("/api/tables/{table}/join");
+            assert_eq!(post(&base, &path, token, "{}").0, 200);
+        };
+        assert_eq!(waiting(&base, "ck-bo"), None);
+        let (first, second) = (create("ck-ann"), create("ck-cy"));
+        join(&second, "ck-bo");
+        join(&first, "ck-bo");
+        // The one joined last, not the one made last.
+        assert_eq!(waiting(&base, "ck-bo"), Some(format!("/table/{first}")));
+        assert_eq!(names(&base, &first), ["Player 1", "Player 2"]);
+
+        let name = format!("/api/tables/{first}/name");
+        assert_eq!(post(&base, &name, "ck-bo", r#"{"name":" Bobby "}"#).0, 204);
+        assert_eq!(names(&base, &first), ["Player 1", "Bobby"]);
+        assert_eq!(post(&base, &name, "ck-bo", r#"{"name":" "}"#).0, 400);
+        assert_eq!(post(&base, &name, "ck-dee", r#"{"name":"Dee"}"#).0, 403);
+        (first, second)
+    })
+    .await
+    .unwrap();
+
+    // A name the player changes is theirs from then on.
+    let mut bo = Client::connect(live.ws_url(&first, "ck-bo")).await;
+    assert!(matches!(bo.recv().await, ServerMsg::Lobby { .. }));
+    let id = bo.send_act(0, Action::Rename("Robert".into())).await;
+    assert!(matches!(
+        bo.wait_reply(id).await,
+        ServerMsg::Reply { ok: true, .. }
+    ));
+    live.stop();
+
+    // Both it and the order of the seats last a restart.
+    let (live, _) = LiveServer::start(config()).await;
+    let base = format!("http://{}", live.addr);
+    tokio::task::spawn_blocking(move || {
+        let name = format!("/api/tables/{first}/name");
+        assert_eq!(post(&base, &name, "ck-bo", r#"{"name":"Bobby"}"#).0, 204);
+        assert_eq!(names(&base, &first), ["Player 1", "Robert"]);
+        assert_eq!(waiting(&base, "ck-bo"), Some(format!("/table/{first}")));
+
+        // A game that has begun is not waiting.
+        for token in ["ck-ann", "ck-bo"] {
+            assert_eq!(deck_via_http(&base, &first, token, &[""]).0, 200);
+        }
+        assert_eq!(begin_via_http(&base, &first, "ck-ann").0, 200);
+        assert_eq!(waiting(&base, "ck-bo"), Some(format!("/table/{second}")));
+        assert_eq!(post(&base, &name, "ck-bo", r#"{"name":"Bobby"}"#).0, 409);
     })
     .await
     .unwrap();

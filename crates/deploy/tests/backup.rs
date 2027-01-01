@@ -203,6 +203,8 @@ fn not_started(dir: &Path, id: u64) {
         life: 40,
         seats: vec![SeatRecord {
             browsers: Vec::new(),
+            chosen_name: false,
+            joined: 0,
             seat: 0,
             name: "Ann".into(),
             person: "someone".into(),

@@ -47,9 +47,11 @@ pub struct WrongLines {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateTableReq {
-    pub name: String,
-    /// 40 or 20, for every player.
-    #[serde(default = "crate::store::commander_life")]
+    /// Left out, the seat goes by the account's name, or else by its place.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// 40 or 20, for every player. Left out it is 0, which is refused.
+    #[serde(default)]
     pub life: i32,
 }
 
@@ -64,12 +66,18 @@ pub struct CreateTableResp {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JoinTableReq {
-    /// For a new seat.
+    /// As in [`CreateTableReq`].
     #[serde(default)]
-    pub name: String,
+    pub name: Option<String>,
     /// A seat the caller's account already holds, to go back to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat: Option<Seat>,
+}
+
+/// A name another site knows the player by.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NameReq {
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,8 +105,10 @@ pub struct TableInfoResp {
 /// What the page is told of the caller.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MeResp {
-    /// The account's name, where sign-in is on and the account has one.
-    pub name: Option<String>,
+    /// The address of the deckdumpster that decks are read from, if one is set.
+    pub deckdumpster: Option<String>,
+    /// The link of the waiting table the caller joined last, if they have a seat at any.
+    pub table: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

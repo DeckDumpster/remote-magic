@@ -6,6 +6,9 @@
 //! - `--port` / `PLAY_PORT`: listen TCP port (default `8080`; `0` lets the OS pick a port)
 //! - `--dir`  / `PLAY_DIR`:  folder for saved games (default `.runtime`)
 //!
+//! `PLAY_DECKDUMPSTER_URL` is the address of the deckdumpster the page reads a player's decks from.
+//! Unset or empty: that part of the page is not shown.
+//!
 //! `PLAY_OIDC_*` are `dumpster-kit-oidc`'s sign-in settings. None of them set: no sign-in.
 
 use std::env;
@@ -52,6 +55,7 @@ async fn run() -> Result<(), String> {
     let (server, report) = Server::open(Config {
         dir,
         sign_in: SignIn::from_env().await?,
+        deckdumpster: deckdumpster(env::var("PLAY_DECKDUMPSTER_URL").unwrap_or_default())?,
         ..Config::default()
     })?;
     let listener = server.bind(addr).await?;
@@ -70,4 +74,15 @@ async fn run() -> Result<(), String> {
         _ = terminate.recv() => process::exit(0),
         _ = interrupt.recv() => process::exit(0),
     }
+}
+
+fn deckdumpster(set: String) -> Result<Option<String>, String> {
+    let address = set.trim().trim_end_matches('/');
+    if address.is_empty() {
+        return Ok(None);
+    }
+    if !address.starts_with("http://") && !address.starts_with("https://") {
+        return Err(format!("PLAY_DECKDUMPSTER_URL is not a web address: {set}"));
+    }
+    Ok(Some(address.to_string()))
 }

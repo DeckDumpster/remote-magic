@@ -75,6 +75,11 @@ pub struct Room {
     hooks: Arc<dyn DiskHooks>,
 }
 
+/// What a seat is called where nothing gives its player a name.
+pub fn place_name(seat: Seat) -> String {
+    format!("Player {}", u32::from(seat) + 1)
+}
+
 /// The standard record header written at line 0 of every game this server saves.
 pub fn record_header() -> Header {
     Header {
@@ -180,6 +185,7 @@ impl Room {
                 return Ok(());
             }
             s.name = name.to_string();
+            s.chosen_name = true;
         }
         self.save_seats(candidate)
             .map_err(|_| ("save_failed", "could not save the action".to_string()))
@@ -204,14 +210,52 @@ impl Room {
         held.map(|s| s.seat).collect()
     }
 
+    /// Gives `seat` the name another site knows its player by, unless they have changed it
+    /// themselves. A further seat of an account keeps its number after the name.
+    pub fn offer_name(&mut self, seat: Seat, name: &str) -> Result<(), (u16, &'static str)> {
+        if self.is_started() {
+            return Err((409, "the game has already begun"));
+        }
+        let mut candidate = self.seats.clone();
+        let Some(s) = candidate.iter_mut().find(|s| s.seat == seat) else {
+            return Ok(());
+        };
+        if s.chosen_name {
+            return Ok(());
+        }
+        let further = self
+            .seats
+            .iter()
+            .any(|o| o.person == s.person && o.seat < seat);
+        let name = if further {
+            let number = s.name.rsplit_once(' ').and_then(|(_, n)| n.parse().ok());
+            self.numbered(name, number.unwrap_or(2), seat)
+        } else {
+            name.to_string()
+        };
+        if s.name == name {
+            return Ok(());
+        }
+        s.name = name;
+        self.save_seats(candidate)
+    }
+
+    /// When the account `person` last took a seat here, while the table still waits.
+    pub fn waiting_since(&self, person: &str) -> Option<u64> {
+        let held = self.seats.iter().filter(|s| s.person == person);
+        let newest = held.map(|s| s.joined).max();
+        newest.filter(|_| !self.is_started())
+    }
+
     /// Answers with the seat `person` is in, whatever was asked, as one browser shows one seat.
     /// Else takes them back to their seat `back`, or seats them next in order (up to 4) while
-    /// still in the lobby.
+    /// still in the lobby. Without a name the seat is called by its place.
     pub(crate) fn join(
         &mut self,
-        name: &str,
+        name: Option<String>,
         back: Option<Seat>,
         person: &Person,
+        joined: u64,
     ) -> Result<Seat, (u16, &'static str)> {
         if let Some(seat) = self.seat_of(person) {
             return Ok(seat);
@@ -237,16 +281,19 @@ impl Room {
                     return Err((409, "the table is full"));
                 }
                 let seat = self.seats.len() as Seat;
-                let name = if held.is_empty() {
-                    name.to_string()
-                } else {
-                    self.numbered(name)
-                };
+                let given = name.is_some();
+                let mut name = name.unwrap_or_else(|| place_name(seat));
+                // One account's seats are told apart by a number.
+                if !held.is_empty() && (given || self.goes_by(&name, seat)) {
+                    name = self.numbered(&name, 2, seat);
+                }
                 candidate.push(SeatRecord {
                     seat,
                     name,
                     person: person.key.clone(),
                     browsers: person.browser.clone().into_iter().collect(),
+                    chosen_name: false,
+                    joined,
                     deck: None,
                 });
                 seat
@@ -256,14 +303,18 @@ impl Room {
         Ok(seat)
     }
 
-    /// `name` with the first number from 2 that no seat goes by, which tells one account's seats
-    /// apart.
-    fn numbered(&self, name: &str) -> String {
-        let taken = self.public_seats();
-        let mut number = 2;
+    /// Whether a seat other than `seat` goes by `name`.
+    fn goes_by(&self, name: &str, seat: Seat) -> bool {
+        let seats = self.public_seats();
+        seats.iter().any(|s| s.seat != seat && s.name == name)
+    }
+
+    /// `name` with the first number from `from` that no seat but `seat` goes by.
+    fn numbered(&self, name: &str, from: u32, seat: Seat) -> String {
+        let mut number = from;
         loop {
             let numbered = format!("{name} {number}");
-            if taken.iter().all(|s| s.name != numbered) {
+            if !self.goes_by(&numbered, seat) {
                 return numbered;
             }
             number += 1;
