@@ -871,43 +871,50 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
         }
         6..=7 => {
             let cards = pick_visible(dice, state, seat, true);
-            let action = match dice.under(4) {
-                3 => {
-                    // A card that is blocking, or there would rarely be one to take out.
-                    let mut all = state.objects.iter();
-                    let blocker = all.find(|(_, o)| o.links.iter().any(|l| l.name == "blocks"));
-                    let cards = blocker.map_or(cards, |(id, _)| vec![*id]);
-                    Combat::Unblock { cards }
+            let blocker = state
+                .objects
+                .iter()
+                .find(|(_, o)| o.links.iter().any(|l| l.name == "blocks"))
+                .map(|(id, _)| *id);
+            let action = if let Some(id) = blocker
+                && dice.chance(2)
+            {
+                Combat::Unblock { cards: vec![id] }
+            } else {
+                match dice.under(4) {
+                    3 => Combat::Unblock {
+                        cards: blocker.map_or(cards, |id| vec![id]),
+                    },
+                    0 => {
+                        let bf: Vec<_> = state
+                            .objects
+                            .iter()
+                            .filter(|(_, o)| o.zone == Battlefield)
+                            .map(|(id, _)| *id)
+                            .collect();
+                        let target = if dice.chance(2) || bf.is_empty() {
+                            Target::Player(dice.under(seats as usize) as Seat)
+                        } else {
+                            Target::Object(bf[dice.under(bf.len())])
+                        };
+                        Combat::Attack { cards, target }
+                    }
+                    1 => {
+                        let attackers: Vec<_> = state
+                            .objects
+                            .iter()
+                            .filter(|(_, o)| o.links.iter().any(|l| l.name == "attacks"))
+                            .map(|(id, _)| *id)
+                            .collect();
+                        let attacker = if !attackers.is_empty() && !dice.chance(5) {
+                            attackers[dice.under(attackers.len())]
+                        } else {
+                            state.objects.keys().next().copied().unwrap_or(1)
+                        };
+                        Combat::Block { cards, attacker }
+                    }
+                    _ => Combat::End,
                 }
-                0 => {
-                    let bf: Vec<_> = state
-                        .objects
-                        .iter()
-                        .filter(|(_, o)| o.zone == Battlefield)
-                        .map(|(id, _)| *id)
-                        .collect();
-                    let target = if dice.chance(2) || bf.is_empty() {
-                        Target::Player(dice.under(seats as usize) as Seat)
-                    } else {
-                        Target::Object(bf[dice.under(bf.len())])
-                    };
-                    Combat::Attack { cards, target }
-                }
-                1 => {
-                    let attackers: Vec<_> = state
-                        .objects
-                        .iter()
-                        .filter(|(_, o)| o.links.iter().any(|l| l.name == "attacks"))
-                        .map(|(id, _)| *id)
-                        .collect();
-                    let attacker = if !attackers.is_empty() && !dice.chance(5) {
-                        attackers[dice.under(attackers.len())]
-                    } else {
-                        state.objects.keys().next().copied().unwrap_or(1)
-                    };
-                    Combat::Block { cards, attacker }
-                }
-                _ => Combat::End,
             };
             Action::Combat(action)
         }
@@ -1944,6 +1951,13 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
                         assert!(view.objects.contains_key(&pointed.from));
                         if let Target::Object(at) = pointed.to {
                             assert!(view.objects.contains_key(&at));
+                        }
+                    }
+                    if let Some(shown) = table.shown_for(s, line.seq) {
+                        assert_ne!(shown.by, s);
+                        let view = table.state().seen_by(s);
+                        for id in shown.cards {
+                            assert!(view.objects.contains_key(&id));
                         }
                     }
                     let other = 1 + dice.under(line.seq as usize) as u64;
