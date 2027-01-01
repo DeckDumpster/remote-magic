@@ -3781,6 +3781,7 @@ async fn a_line_of_the_log_is_put_back_after_a_later_one_in_every_browser() {
     }
 
     // A card the line put in a pile lights the pile.
+    mine.bring_to_front().await.unwrap();
     let from = json!({ "cards": [buried] });
     let to = json!({ "seat": 0, "zone": "graveyard", "place": "top" });
     send(
