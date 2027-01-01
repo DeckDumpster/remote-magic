@@ -886,6 +886,9 @@ async fn a_slid_card_stays_where_it_is_put_and_nothing_else_moves() {
     press(&page, "Escape").await;
 
     let before = after;
+    // A double click may come before the card has lifted: held down here, so that it always does.
+    let unlifted = "document.head.insertAdjacentHTML('beforeend', '<style>.hc{transition-duration:60s!important}</style>')";
+    eval(&page, unlifted).await;
     click(&page, reach(&page, "Mirror Entity").await, 2).await;
     assert_eq!(count(&page, &card("Mirror Entity")).await, 1);
     let shown = places(&page).await;

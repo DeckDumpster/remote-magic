@@ -157,7 +157,7 @@ function click(h) {
     ui.sel = new Set(open ? [] : [one]);
     if (o.zone === "hand") {
       const r = h.el.getBoundingClientRect();
-      menuAt.hand = [r.x, r.y, r.width, r.height];
+      menuAt.hand = r.x + r.width / 2;
     }
   }
   menuAt.card = one;

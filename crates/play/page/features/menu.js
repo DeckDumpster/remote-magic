@@ -11,7 +11,7 @@ import { esc, tip } from "../text.js";
 const $ = (q) => document.querySelector(q);
 const bar = $("#bar"), pop = $("#pop");
 
-// Which card the menu stands beside, and for one in hand where it lay when it was clicked.
+// Which card the menu stands beside, and for one in hand how far across it was clicked.
 export const at = { card: null, hand: null };
 
 // What Undo would put back on each picked card, asked again whenever the table has changed.
@@ -76,7 +76,9 @@ function drawBar() {
     // From the layout, not from where the card is drawn this instant, so the menu holds still while
     // the card turns.
     let bx = 0, by = 0, bw = el.offsetWidth, bh = el.offsetHeight;
-    if (el.matches(".hc")) [bx, by, bw, bh] = at.hand ?? [innerWidth / 2, innerHeight - 60, 0, 0];
+    // Above a card in hand as it will stand, not where it is mid-lift: there the menu can come up under
+    // the pointer and take the second click of a double click.
+    if (el.matches(".hc")) [bx, by, bw, bh] = [at.hand ?? innerWidth / 2, $("#hand").opened, 0, 0];
     else for (let n = el; n && n.id !== "table"; n = n.offsetParent) [bx, by] = [bx + n.offsetLeft, by + n.offsetTop];
     x = bx + bw / 2 - w / 2;
     y = by - h - 14 > 4 ? by - h - 14 : by + bh + 16;
