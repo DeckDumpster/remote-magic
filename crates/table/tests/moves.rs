@@ -1870,8 +1870,9 @@ fn searched_game(seats: Seat) -> State {
 /// number that is not a count of cards, as an id or a place in a library would be. A line about a
 /// number, such as a life total, may say it; there only a number as big as an id is looked for.
 fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String> {
-    let before = State::at(table.lines(), line).unwrap();
     let after = State::at(table.lines(), line + 1).unwrap();
+    // Nothing is before the first state of a game with a header.
+    let before = State::at(table.lines(), line).unwrap_or_else(|| after.clone());
     let known: BTreeSet<&str> = [&before, &after]
         .into_iter()
         .flat_map(|state| state.objects.values())
