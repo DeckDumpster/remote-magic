@@ -1,7 +1,7 @@
-//! Durable on-disk storage for running games, seat secrets and ended `.game.gz` records.
+//! Durable on-disk storage for running games, who holds each seat and ended `.game.gz` records.
 //!
 //! Each game takes the next unused integer `id` in the data directory:
-//! - `{id:05}.seats.json`: join link id and each seat's name and secret (never in the record).
+//! - `{id:05}.seats.json`: join link id and each seat's name and holder (never in the record).
 //! - `{id:05}.running`: plain text JSON lines, with one blank line (`\n\n`) terminating each
 //!   action unit so any incomplete multi-line action at EOF is cleanly truncated on recovery.
 //! - `{id:05}.game.gz`: the final compressed record (named by [`record::file`]), written via a
@@ -38,7 +38,9 @@ pub fn commander_life() -> i32 {
 pub struct SeatRecord {
     pub seat: Seat,
     pub name: String,
-    pub secret: String,
+    /// Who holds the seat: a signed-in account's `sub`, or without sign-in a hash of the browser's
+    /// cookie.
+    pub person: String,
     /// The player's decks as one, once their lists have been read without a mistake.
     #[serde(default)]
     pub deck: Option<Deck>,

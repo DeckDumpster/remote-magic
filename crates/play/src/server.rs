@@ -1,4 +1,4 @@
-//! Axum HTTP router, WebSocket lifecycle, loopback-only binding, and multi-table registry.
+//! Axum HTTP router, WebSocket lifecycle, where it may listen, and multi-table registry.
 
 use std::collections::HashMap;
 use std::fs;
@@ -9,23 +9,25 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, State as AxumState};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{Path as AxumPath, Request, State as AxumState};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use deck::{Deck, Scryfall};
+use dumpster_kit_oidc::Oidc;
 use futures_util::{SinkExt, StreamExt};
 use record::{Seat, State};
-use serde::Deserialize;
 use table::Table;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::identity::{self, Own, Person, SignIn};
 use crate::opening;
 use crate::protocol::{
-    BeginTableReq, BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq,
-    JoinTableReq, JoinTableResp, TableInfoResp, WrongLine, WrongLines,
+    BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq, JoinTableReq,
+    JoinTableResp, MeResp, TableInfoResp, WrongLine, WrongLines,
 };
 use crate::room::{Room, record_header, recover_game};
 use crate::seed::SeedSource;
@@ -39,7 +41,7 @@ include!(concat!(env!("OUT_DIR"), "/page.rs"));
 
 /// Server configuration.
 pub struct Config {
-    /// Folder holding running games, seat secrets and finished `.game.gz` records.
+    /// Folder holding running games, who holds their seats and finished `.game.gz` records.
     pub dir: PathBuf,
     /// Optional fixed seed for reproducible tests; `None` uses OS randomness.
     pub seed: Option<u64>,
@@ -47,6 +49,8 @@ pub struct Config {
     pub hooks: Arc<dyn DiskHooks>,
     /// Looks cards up; `None` asks Scryfall and keeps its answers in `dir`.
     pub scryfall: Option<Arc<Scryfall>>,
+    /// Who may play. `None` is no sign-in: this machine only, and each browser is one person.
+    pub sign_in: Option<SignIn>,
 }
 
 impl Default for Config {
@@ -56,6 +60,7 @@ impl Default for Config {
             seed: None,
             hooks: Arc::new(NoopHooks),
             scryfall: None,
+            sign_in: None,
         }
     }
 }
@@ -73,6 +78,8 @@ pub struct StartedTable {
     pub id: u64,
     pub join_id: String,
     pub join_link: String,
+    /// Each seat's [`BROWSER_COOKIE`](crate::BROWSER_COOKIE), which holds it where there is no
+    /// sign-in.
     pub seats: Vec<(Seat, String)>,
 }
 
@@ -87,12 +94,12 @@ pub fn validate_loopback(addr: SocketAddr) -> Result<SocketAddr, String> {
     Ok(addr)
 }
 
-/// Parses a host string (defaulting to `127.0.0.1`) and port into a validated loopback address.
+/// Parses a host string and port into an address to listen on.
 pub fn parse_listen_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
     let ip: IpAddr = host
         .parse()
         .map_err(|_| format!("invalid listen address: {host}"))?;
-    validate_loopback(SocketAddr::new(ip, port))
+    Ok(SocketAddr::new(ip, port))
 }
 
 pub fn default_addr(port: u16) -> SocketAddr {
@@ -112,6 +119,7 @@ struct ServerInner {
     rng: Mutex<SeedSource>,
     hooks: Arc<dyn DiskHooks>,
     scryfall: Arc<Scryfall>,
+    sign_in: Option<SignIn>,
 }
 
 impl Server {
@@ -152,6 +160,7 @@ impl Server {
                 rng: Mutex::new(rng),
                 hooks: config.hooks,
                 scryfall,
+                sign_in: config.sign_in,
             }),
         };
         Ok((server, report))
@@ -165,16 +174,16 @@ impl Server {
         let id = self.inner.next_game_id.fetch_add(1, Ordering::SeqCst);
         let join_id = self.next_token(16);
         let mut seats = Vec::with_capacity(table.state().players.len());
-        let mut secrets = Vec::with_capacity(table.state().players.len());
+        let mut tokens = Vec::with_capacity(table.state().players.len());
         for (&seat, player) in &table.state().players {
-            let secret = self.next_token(32);
+            let token = self.next_token(32);
             seats.push(SeatRecord {
                 seat,
                 name: player.name.clone(),
-                secret: secret.clone(),
+                person: Person::browser(&token).key,
                 deck: None,
             });
-            secrets.push((seat, secret));
+            tokens.push((seat, token));
         }
         let sf = SeatsFile {
             id,
@@ -201,27 +210,47 @@ impl Server {
             id,
             join_link: format!("/table/{join_id}"),
             join_id,
-            seats: secrets,
+            seats: tokens,
         })
     }
 
-    pub fn router(&self) -> Router {
-        Router::new()
+    /// The routes, refusing any site but `own`.
+    fn router(&self, own: Own) -> Router {
+        let routes = Router::new()
             .route("/", get(serve_page))
             .route("/table/{join_id}", get(serve_page))
             .route("/page/{*file}", get(serve_file))
+            .route("/api/me", get(me))
             .route("/api/tables", post(create_table))
             .route("/api/tables/{join_id}", get(get_table))
             .route("/api/tables/{join_id}/join", post(join_table))
             .route("/api/tables/{join_id}/deck", post(set_deck))
             .route("/api/tables/{join_id}/begin", post(begin_table))
             .route("/api/tables/{join_id}/ws", get(ws_table))
-            .with_state(self.clone())
+            .with_state(self.clone());
+        let routes = match &self.inner.sign_in {
+            // The last layer added is the first a request meets.
+            Some(SignIn { oidc, .. }) => routes
+                .layer(middleware::from_fn(identity::signed_in))
+                .layer(middleware::from_fn_with_state(oidc.clone(), Oidc::layer))
+                .merge(oidc.router()),
+            None => {
+                let server = self.clone();
+                routes.layer(middleware::from_fn(move |req: Request, next: Next| {
+                    let server = server.clone();
+                    async move { identity::browser(|| server.next_token(32), req, next).await }
+                }))
+            }
+        };
+        let own = Arc::new(own);
+        routes.layer(middleware::from_fn_with_state(own, identity::own_site))
     }
 
-    /// Binds a TCP listener on `addr` after verifying it is loopback-only.
-    pub async fn bind(addr: SocketAddr) -> Result<TcpListener, String> {
-        let addr = validate_loopback(addr)?;
+    /// Binds a TCP listener on `addr`. Without sign-in it must be on this machine.
+    pub async fn bind(&self, addr: SocketAddr) -> Result<TcpListener, String> {
+        if self.inner.sign_in.is_none() {
+            validate_loopback(addr)?;
+        }
         TcpListener::bind(addr)
             .await
             .map_err(|e| format!("bind {addr}: {e}"))
@@ -229,7 +258,13 @@ impl Server {
 
     /// Serves HTTP and WebSocket connections on `listener` until shutdown.
     pub async fn serve(self, listener: TcpListener) -> Result<(), String> {
-        axum::serve(listener, self.router())
+        let own = match &self.inner.sign_in {
+            Some(sign_in) => Own::Site(sign_in.origin.clone()),
+            None => Own::Machine {
+                port: listener.local_addr().map_err(|e| e.to_string())?.port(),
+            },
+        };
+        axum::serve(listener, self.router(own))
             .await
             .map_err(|e| e.to_string())
     }
@@ -245,6 +280,10 @@ impl Server {
     fn get_room(&self, join_id: &str) -> Option<Arc<AsyncMutex<Room>>> {
         self.inner.tables.lock().unwrap().get(join_id).cloned()
     }
+}
+
+async fn me(person: Person) -> Json<MeResp> {
+    Json(MeResp { name: person.name })
 }
 
 async fn serve_page() -> Response {
@@ -270,6 +309,7 @@ fn page_file(name: &str) -> Response {
 
 async fn create_table(
     AxumState(server): AxumState<Server>,
+    person: Person,
     Json(req): Json<CreateTableReq>,
 ) -> Response {
     let name = req.name.trim();
@@ -281,11 +321,10 @@ async fn create_table(
     }
     let id = server.inner.next_game_id.fetch_add(1, Ordering::SeqCst);
     let join_id = server.next_token(16);
-    let secret = server.next_token(32);
     let seat_rec = SeatRecord {
         seat: 0,
         name: name.to_string(),
-        secret: secret.clone(),
+        person: person.key,
         deck: None,
     };
     let sf = SeatsFile {
@@ -314,7 +353,6 @@ async fn create_table(
         join_link: format!("/table/{join_id}"),
         table: join_id,
         seat: 0,
-        secret,
         seats,
         started: false,
     };
@@ -324,6 +362,7 @@ async fn create_table(
 async fn get_table(
     AxumState(server): AxumState<Server>,
     AxumPath(join_id): AxumPath<String>,
+    person: Person,
 ) -> Response {
     let Some(room) = server.get_room(&join_id) else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
@@ -337,6 +376,7 @@ async fn get_table(
         life: room.life,
         seats: room.public_seats(),
         started: room.is_started(),
+        you: room.seat_of(&person.key),
     })
     .into_response()
 }
@@ -344,6 +384,7 @@ async fn get_table(
 async fn join_table(
     AxumState(server): AxumState<Server>,
     AxumPath(join_id): AxumPath<String>,
+    person: Person,
     Json(req): Json<JoinTableReq>,
 ) -> Response {
     let name = req.name.trim();
@@ -353,18 +394,16 @@ async fn join_table(
     let Some(room) = server.get_room(&join_id) else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
-    let secret = server.next_token(32);
     let mut room = room.lock().await;
     if room.is_ended() {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     }
-    match room.join(name.to_string(), secret.clone()) {
+    match room.join(name.to_string(), person.key) {
         Ok(seat) => {
             let resp = JoinTableResp {
                 join_link: format!("/table/{}", room.join_id),
                 table: room.join_id.clone(),
                 seat,
-                secret,
                 seats: room.public_seats(),
                 started: room.is_started(),
             };
@@ -379,7 +418,7 @@ async fn join_table(
 async fn set_deck(
     AxumState(server): AxumState<Server>,
     AxumPath(join_id): AxumPath<String>,
-    headers: HeaderMap,
+    person: Person,
     Json(req): Json<DeckReq>,
 ) -> Response {
     let Some(room) = server.get_room(&join_id) else {
@@ -388,11 +427,10 @@ async fn set_deck(
     if !(1..=2).contains(&req.lists.len()) {
         return (StatusCode::BAD_REQUEST, "paste one or two decks").into_response();
     }
-    let secret = bearer_secret(&headers).unwrap_or_default();
     let (seat, number) = {
         let mut room = room.lock().await;
-        let Some(seat) = room.seat_for_secret(&secret) else {
-            return (StatusCode::UNAUTHORIZED, "unknown secret").into_response();
+        let Some(seat) = room.seat_of(&person.key) else {
+            return no_seat();
         };
         match room.new_list(seat) {
             Ok(number) => (seat, number),
@@ -455,6 +493,10 @@ fn read_lists(scryfall: &Scryfall, lists: &[String]) -> Result<Deck, Box<Respons
     ))
 }
 
+fn no_seat() -> Response {
+    (StatusCode::FORBIDDEN, "you have no seat at this table").into_response()
+}
+
 fn refusal((code, message): (u16, &'static str)) -> Response {
     let status = StatusCode::from_u16(code).unwrap_or(StatusCode::CONFLICT);
     (status, message).into_response()
@@ -463,22 +505,18 @@ fn refusal((code, message): (u16, &'static str)) -> Response {
 async fn begin_table(
     AxumState(server): AxumState<Server>,
     AxumPath(join_id): AxumPath<String>,
-    headers: HeaderMap,
-    req: Option<Json<BeginTableReq>>,
+    person: Person,
 ) -> Response {
     let Some(room) = server.get_room(&join_id) else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
-    let secret = bearer_secret(&headers)
-        .or_else(|| req.and_then(|Json(body)| body.secret))
-        .unwrap_or_default();
     let seed = server.next_seed();
     let mut room = room.lock().await;
     if room.is_ended() {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     }
-    if room.seat_for_secret(&secret).is_none() {
-        return (StatusCode::UNAUTHORIZED, "unknown secret").into_response();
+    if room.seat_of(&person.key).is_none() {
+        return no_seat();
     }
     match room.begin(seed) {
         Ok(_) => (StatusCode::OK, Json(BeginTableResp { started: true })).into_response(),
@@ -487,37 +525,26 @@ async fn begin_table(
     }
 }
 
-#[derive(Deserialize)]
-struct WsQuery {
-    #[serde(default)]
-    secret: Option<String>,
-}
-
 async fn ws_table(
     AxumState(server): AxumState<Server>,
     AxumPath(join_id): AxumPath<String>,
-    Query(query): Query<WsQuery>,
-    headers: HeaderMap,
+    person: Person,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let Some(room) = server.get_room(&join_id) else {
         return (StatusCode::NOT_FOUND, "no such table").into_response();
     };
-    let secret = query
-        .secret
-        .or_else(|| bearer_secret(&headers))
-        .unwrap_or_default();
     let seat = {
         let room = room.lock().await;
         if room.is_ended() {
             return (StatusCode::NOT_FOUND, "no such table").into_response();
         }
-        room.seat_for_secret(&secret)
+        room.seat_of(&person.key)
     };
     let Some(seat) = seat else {
-        return (StatusCode::UNAUTHORIZED, "unknown secret").into_response();
+        return no_seat();
     };
-    // Judged last, so that a plain GET still gets the 404 or 401 above.
+    // Judged last, so that a plain GET still gets the 404 or 403 above.
     match ws {
         Ok(ws) => ws.on_upgrade(move |socket| run_socket(server, room, seat, socket)),
         Err(rejection) => rejection.into_response(),
@@ -599,10 +626,4 @@ async fn handle_text_frame(
             guard.handle_bad_message(client_id, seat, id);
         }
     }
-}
-
-fn bearer_secret(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let token = raw.strip_prefix("Bearer ")?.trim();
-    (!token.is_empty()).then(|| token.to_string())
 }

@@ -1,5 +1,4 @@
 // Before the game: starting a table, joining one, and getting ready at it.
-import { keep } from "./connect.js";
 import { esc, PLAYER } from "./text.js";
 
 const root = document.querySelector("#lobby");
@@ -11,19 +10,28 @@ const open = (html) => {
 };
 export const close = () => (root.hidden = true);
 
-// Posts `body`, and gives back the answer, or one that says the server could not be reached.
-const post = (url, body, secret) =>
-  fetch(url, {
+// Posts `body`, and gives back the answer, or one that says the server could not be reached. A
+// sign-in that has run out is renewed by loading the page again.
+const post = async (url, body) => {
+  const answer = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", ...(secret && { authorization: `Bearer ${secret}` }) },
+    headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   }).catch(() => new Response("The server can't be reached.", { status: 503 }));
+  if (answer.status === 401) location.reload();
+  return answer;
+};
 
 const NAME = `<label>Your name <input name="who" autocomplete="nickname" required></label>`;
 
-// A form that sends what `ask` makes of it, and says why if that is refused.
+// A form that sends what `ask` makes of it, and says why if that is refused. The name starts as the
+// account's, where there is one.
 function form(ask, seated) {
   const f = $("form");
+  fetch("/api/me")
+    .then((answer) => answer.json())
+    .then(({ name }) => (f.elements.who.value ||= name ?? ""))
+    .catch(() => {});
   f.onsubmit = async (event) => {
     event.preventDefault();
     const answer = await ask(new FormData(f));
@@ -41,28 +49,26 @@ export function start() {
     <button class="go">Start a table</button><p class="refused" role="alert"></p></form>`);
   form(
     (data) => post("/api/tables", { name: data.get("who"), life: Number(data.get("life")) }),
-    ({ table, secret, join_link }) => {
-      keep(table, secret);
-      location.assign(join_link);
-    },
+    ({ join_link }) => location.assign(join_link),
   );
 }
 
-// A browser with no seat here: asks for a name, or says in one line why there is no taking a seat.
+// At a table's address: takes the seat already held here, or asks for a name, or says in one line why
+// there is no taking a seat.
 export async function arrive(join, enter, say) {
   const answer = await fetch(`/api/tables/${join}`).catch(() => null);
   if (!answer?.ok) return say(answer ? "There is no such table." : "The server can't be reached.");
-  const { started, seats, life } = await answer.json();
+  const { started, seats, life, you } = await answer.json();
+  if (you !== null) return enter();
   if (started) return say("The game has already begun.");
   if (seats.length >= 4) return say("The table is full.");
   open(`<h1>Join the table</h1><p>${seats.map((s) => esc(s.name)).join(", ")} at a table of ${life} life.</p>
     <form>${NAME}<button class="go">Join</button><p class="refused" role="alert"></p></form>`);
   form(
     (data) => post(`/api/tables/${join}/join`, { name: data.get("who") }),
-    ({ secret }) => {
-      keep(join, secret);
+    () => {
       close();
-      enter(secret);
+      enter();
     },
   );
 }
@@ -72,7 +78,7 @@ let told = null, looking = false;
 
 const deckBox = (n) => `<div class="list"><textarea aria-label="${n ? "Second deck" : "Your deck"}" placeholder="1 Sol Ring" spellcheck="false"></textarea><ul class="wrong" role="alert"></ul></div>`;
 
-function build(join, secret, begin) {
+function build(join, begin) {
   const link = location.origin + location.pathname;
   open(`<h1>Waiting to begin</h1><p class="life"></p>
     <div class="invite"><input readonly aria-label="Link to this table" value="${esc(link)}"><button type="button" data-copy>Copy link</button></div>
@@ -98,7 +104,7 @@ function build(join, secret, begin) {
     for (const box of boxes) box.querySelector("ul").innerHTML = "";
     looking = true;
     mine("Looking up the cards…");
-    const answer = await post(`/api/tables/${join}/deck`, { lists: boxes.map((b) => b.querySelector("textarea").value) }, secret);
+    const answer = await post(`/api/tables/${join}/deck`, { lists: boxes.map((b) => b.querySelector("textarea").value) });
     looking = false;
     if (answer.ok) return mine(summary(await answer.json()));
     if (answer.status !== 422) return mine(await answer.text());
@@ -116,8 +122,8 @@ function mine(text) {
   $("[data-use]").disabled = looking;
 }
 
-export function waiting(message, join, secret, begin) {
-  if (!told) build(join, secret, begin);
+export function waiting(message, join, begin) {
+  if (!told) build(join, begin);
   const before = told?.yours;
   told = message;
   const { seats, life, you, yours } = message;

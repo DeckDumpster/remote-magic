@@ -1,7 +1,7 @@
-//! Randomness for table seeds, join links and seat secrets. Production uses OS randomness; tests
-//! may pass a seed so runs repeat. Seeds and secrets are never written to any record or log.
+//! Randomness for table seeds, join links and browser cookies. Production uses OS randomness; tests
+//! may pass a seed so runs repeat. Seeds and tokens are never written to any record or log.
 
-/// Source of seeds and secret tokens.
+/// Source of seeds and unguessable tokens.
 pub enum SeedSource {
     System,
     Fixed(u64),

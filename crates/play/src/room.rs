@@ -127,22 +127,18 @@ impl Room {
             .collect()
     }
 
-    /// Constant-time-like lookup of a seat by its secret.
-    pub fn seat_for_secret(&self, secret: &str) -> Option<Seat> {
-        if secret.is_empty() {
-            return None;
-        }
-        let mut matched = None;
-        for s in &self.seats {
-            if eq_bytes(s.secret.as_bytes(), secret.as_bytes()) {
-                matched = Some(s.seat);
-            }
-        }
-        matched
+    /// The seat `person` holds here.
+    pub fn seat_of(&self, person: &str) -> Option<Seat> {
+        let held = self.seats.iter().find(|s| s.person == person);
+        held.map(|s| s.seat)
     }
 
-    /// Adds a new player in seat order (up to 4) while still in the lobby.
-    pub fn join(&mut self, name: String, secret: String) -> Result<Seat, (u16, &'static str)> {
+    /// Seats `person`: the seat they already hold, or else the next in order (up to 4) while still
+    /// in the lobby.
+    pub fn join(&mut self, name: String, person: String) -> Result<Seat, (u16, &'static str)> {
+        if let Some(seat) = self.seat_of(&person) {
+            return Ok(seat);
+        }
         if self.is_started() {
             return Err((409, "the game has already begun"));
         }
@@ -154,7 +150,7 @@ impl Room {
         candidate.push(SeatRecord {
             seat,
             name,
-            secret,
+            person,
             deck: None,
         });
         self.save_seats(candidate)?;
@@ -731,17 +727,6 @@ fn send_msg(tx: &mpsc::UnboundedSender<String>, msg: &ServerMsg) {
     if let Ok(json) = serde_json::to_string(msg) {
         let _ = tx.send(json);
     }
-}
-
-fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 enum PrepError {

@@ -17,12 +17,13 @@ use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverridePar
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchMouseEventParams, DispatchMouseEventType,
 };
+use chromiumoxide::cdp::browser_protocol::network::SetCookieParams;
 use chromiumoxide::cdp::browser_protocol::performance::{
     EnableParams, EnableTimeDomain, GetMetricsParams,
 };
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
-use play::{Config, Server, parse_listen_addr};
+use play::{BROWSER_COOKIE, Config, Server, parse_listen_addr};
 use serde_json::{Value, json};
 
 const TAPS: u32 = 10;
@@ -68,7 +69,8 @@ async fn main() {
         ..Config::default()
     })
     .unwrap();
-    let listener = Server::bind(parse_listen_addr("127.0.0.1", 0).unwrap())
+    let listener = server
+        .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
         .await
         .unwrap();
     let addr = listener.local_addr().unwrap();
@@ -92,7 +94,10 @@ async fn main() {
     let screen = SetDeviceMetricsOverrideParams::new(1440, 800, 1.0, false);
     page.execute(screen).await.unwrap();
     page.evaluate_on_new_document(COUNT).await.unwrap();
-    let url = format!("http://{addr}{}#{}", table.join_link, table.seats[0].1);
+    let url = format!("http://{addr}{}", table.join_link);
+    let mut seat = SetCookieParams::new(BROWSER_COOKIE, table.seats[0].1.clone());
+    seat.url = Some(url.clone());
+    page.execute(seat).await.unwrap();
     page.goto(url).await.unwrap();
 
     let land = "document.querySelector('#me .tile[aria-label=\"Command Tower\"]')";
