@@ -2770,7 +2770,23 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
     tap_on(page, &format!(".face[data-face=\"{first}\"]")).await;
     tap_on(page, "#pop [data-do=out]").await;
     until(page, &holds("#firsthand h2", "You play first")).await;
-    // Another's keep neither moves nor replaces a button, so that a press on one is not lost.
+    // Another's keep neither moves nor replaces a button, so that a press on one is not lost,
+    // however long the names.
+    for seat in [third, last] {
+        let page = &pages[seat];
+        page.bring_to_front().await.unwrap();
+        settings(page).await;
+        let name = format!("{seat} who has a very long name indeed, and then some more of it");
+        call_yourself(page, &name).await;
+        press(page, "Escape").await;
+    }
+    for seat in [next, third] {
+        let renamed = if seat == third { last } else { third };
+        let said = format!("{renamed} who has");
+        until(&pages[seat], &holds("#firsthand .row ul", &said)).await;
+        let one_line = "new Set([...document.querySelectorAll('#firsthand li')].map((e) => e.offsetTop)).size === 1";
+        until(&pages[seat], one_line).await;
+    }
     for (seat, watching, button) in [
         (next, third, KEEP),
         (third, next, "#firsthand [data-mulligan]"),
