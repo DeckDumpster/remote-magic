@@ -896,7 +896,13 @@ async fn a_slid_card_stays_where_it_is_put_and_nothing_else_moves() {
     // A double click may come before the card has lifted: held down here, so that it always does.
     let unlifted = "document.head.insertAdjacentHTML('beforeend', '<style>.hc{transition-duration:60s!important}</style>')";
     eval(&page, unlifted).await;
-    click(&page, reach(&page, "Mirror Entity").await, 2).await;
+    // A machine that draws no frame for a while: the hand does not move, and then is there at once.
+    let stalled = "document.head.insertAdjacentHTML('beforeend', '<style>#hand .slot{transition:left 1s steps(1,end)!important}</style>')";
+    eval(&page, stalled).await;
+    let at = reach(&page, "Mirror Entity").await;
+    let next_frame = "document.getAnimations().filter((a) => a.effect.target.matches('.slot')).forEach((a) => a.finish())";
+    eval(&page, next_frame).await;
+    click(&page, at, 2).await;
     assert_eq!(count(&page, &card("Mirror Entity")).await, 1);
     let shown = places(&page).await;
     stayed(&before, &shown, &[]);
