@@ -71,7 +71,6 @@ export async function arrive(join, enter, say) {
   for (const b of root.querySelectorAll("[data-seat]")) b.onclick = () => take({ seat: Number(b.dataset.seat) });
   if (!closed) $("[data-another]").onclick = () => take({});
 }
-}
 
 // The table as it waits, as the server last told it.
 let told = null, looking = false;
