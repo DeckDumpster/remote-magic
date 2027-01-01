@@ -16,7 +16,14 @@ export const within = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export function move(ids, zone, { seat = ui.view.you, place = "top", at } = {}) {
   if (!ids.length) return;
   const spot = zone === "battlefield" && at, to = { seat, zone, place: spot ? { spot: { at, others: [] } } : place };
-  const each = spot ? ids.map((_, n) => at.map((v) => Math.min(1, v + n * 0.02))) : [];
+  // Each further card lands a step on, unless it joins the pile of the one before, as the table has it.
+  let next = spot, last = null;
+  const each = spot ? ids.map((id) => {
+    const c = card(id);
+    if (last && !((c.land || c.token) && last.name === c.name)) next = next.map((v) => Math.min(1, v + 0.02));
+    last = c;
+    return next;
+  }) : [];
   for (const id of ids) ui.sel.delete(id);
   act({ move: { from: { cards: ids }, to } }, guess.move(ids, to, each));
 }
@@ -58,8 +65,13 @@ export function count(ids, by) {
   if (on.length) act({ card: { cards: on, change: { counter: { name, delta: by } } } }, guess.counter(on, name, on.map((id) => has(id) + by)));
 }
 
+// Takes cards off what they are attached to; on an arranged board each lands at `at`.
+export function takeOff(ids, at) {
+  act({ card: { cards: ids, change: { take_off: at } } }, guess.takeOff(ids, at));
+}
+
 export function attach(ids, host) {
-  act({ card: { cards: ids, change: { attach: host === null ? null : { object: host } } } }, guess.attach(ids, host));
+  act({ card: { cards: ids, change: { attach: { object: host } } } }, guess.attach(ids, host));
 }
 
 // `cards` are [id, spot] on the board of `seat`.

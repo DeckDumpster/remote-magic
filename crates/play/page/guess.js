@@ -72,13 +72,19 @@ export const counter = (ids, name, to) =>
     if (!to[n]) delete o.counters[name];
   });
 
+const loose = (o) => (o.links = (o.links ?? []).filter((l) => l.name !== "attached_to"));
+
 export const attach = (ids, host) => (view, now) =>
   each(ids, (o) => {
-    o.links = (o.links ?? []).filter((l) => l.name !== "attached_to");
-    if (host === null) return;
-    o.links.push({ name: "attached_to", to: { object: now(host) } });
+    loose(o).push({ name: "attached_to", to: { object: now(host) } });
     delete o.facts?.position;
   })(view, now);
+
+export const takeOff = (ids, at) =>
+  each(ids, (o, _, view) => {
+    loose(o);
+    if (pileOf(view, "battlefield", o.controller).some((c) => c.facts?.position)) put(o, "position", at);
+  });
 
 export const slide = (seat, cards, others) => (view, now) => {
   const board = pileOf(view, "battlefield", seat);

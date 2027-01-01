@@ -111,6 +111,13 @@ function slide(h, seat, field) {
   play.slide(seat, [...goal]);
 }
 
+// Where on a board what was dragged was let go, the way that board's own player sees it.
+function spotOn(h, e, { el, seat }) {
+  const r = el.getBoundingClientRect(), x = (e.clientX - h.grab[0] - r.x) / r.width, y = (e.clientY - h.grab[1] - r.y) / r.height;
+  const [u, v] = seat === ui.view.you ? [x, y] : [1 - x, 1 - y];
+  return [play.within(u, 0.02, 0.98), play.within(v, 0.03, 0.97)];
+}
+
 function drop(h, e, spot, target) {
   const you = ui.view.you;
   if (!h.ids.every((id) => ui.view.objects[id])) return redraw();
@@ -119,19 +126,14 @@ function drop(h, e, spot, target) {
   if (!spot) return redraw();
   if (spot.zone === from && spot.seat === first.controller) {
     if (from !== "battlefield") return redraw();
-    if (first.host !== null) return play.attach(h.ids, null);
+    if (first.host !== null) return play.takeOff(h.ids, spotOn(h, e, spot));
     return slide({ ...h, dx: e.clientX - h.x, dy: e.clientY - h.y }, spot.seat, spot.el);
   }
   const ids = h.one && !h.alone ? h.all : h.ids;
   shut();
   redraw();
   if (spot.zone === "library") return choose("Into the library", ["top", "bottom"].map((place) => [place === "top" ? "Top" : "Bottom", () => play.move(ids, "library", { place })]), [e.clientX, e.clientY]);
-  let at;
-  if (spot.zone === "battlefield" && play.arranged(spot.seat)) {
-    const r = spot.el.getBoundingClientRect(), x = (e.clientX - h.grab[0] - r.x) / r.width, y = (e.clientY - h.grab[1] - r.y) / r.height;
-    const turned = spot.seat === you ? [x, y] : [1 - x, 1 - y];
-    at = [play.within(turned[0], 0.02, 0.98), play.within(turned[1], 0.03, 0.97)];
-  }
+  const at = spot.zone === "battlefield" && play.arranged(spot.seat) ? spotOn(h, e, spot) : undefined;
   if (spot.zone === "battlefield" && spot.seat === you && ids.length === 1 && from === "hand") return play.play(ids[0], at);
   play.move(ids, spot.zone, { seat: spot.seat, at });
 }

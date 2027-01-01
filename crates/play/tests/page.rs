@@ -1130,6 +1130,21 @@ async fn a_second_seat_sees_the_same_arrangement() {
     );
     until(&theirs, &worn).await;
 
+    // Dragged to an open place on an arranged board, it comes off and lands there.
+    let from = centre(&page, "#me .tile.worn h6").await;
+    let open = bare(&page, "#me .field").await;
+    let lands = by(open, 60.0, 60.0);
+    drag(&page, from, lands, 0).await;
+    assert_eq!(count(&page, "#me .tile.worn").await, 0);
+    let came = places(&page).await;
+    settled(&page).await;
+    stayed(&came, &places(&page).await, &[]);
+    turned("Lightning Greaves").await;
+    let from = centre(&page, &card("Lightning Greaves")).await;
+    let host = centre(&page, &card("Lotho, Corrupt Shirriff")).await;
+    drag(&page, from, host, 0).await;
+    settled(&page).await;
+
     tap_on(&page, "[data-tidy]").await;
     settled(&page).await;
     let one = format!(
@@ -1139,7 +1154,7 @@ async fn a_second_seat_sees_the_same_arrangement() {
     until(&theirs, &one).await;
     assert_eq!(count(&page, &card("Plains")).await, 1);
 
-    // Dragged to an open place on its board, it comes off.
+    // Off a loose board too.
     let from = centre(&page, "#me .tile.worn h6").await;
     let open = bare(&page, "#me .field").await;
     drag(&page, from, open, 0).await;

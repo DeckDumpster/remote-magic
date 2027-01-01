@@ -532,6 +532,33 @@ fn several_cards_put_on_one_spot_fan_out_but_twins_pile() {
 }
 
 #[test]
+fn an_attachment_taken_off_an_arranged_board_lands_where_it_was_let_go() {
+    let mut start = game(2);
+    let host = add(&mut start, 0, Battlefield, "Ape", "Creature");
+    let sword = add(&mut start, 0, Battlefield, "Sword", "Artifact");
+    tie(&mut start, sword, "attached_to", host);
+    let mut table = Table::new(start, 1).unwrap();
+    let take_off = || {
+        Action::Card(CardChange {
+            cards: vec![sword],
+            change: Change::TakeOff([0.7, 0.2]),
+        })
+    };
+    let mut loose = table.clone();
+    act(&mut loose, 0, take_off());
+    assert_eq!(at(&loose, sword), None);
+
+    let slide = Slide {
+        seat: 0,
+        cards: vec![(host, [0.2, 0.3])],
+        others: Vec::new(),
+    };
+    act(&mut table, 0, Action::Slide(slide));
+    act(&mut table, 0, take_off());
+    assert_eq!(at(&table, sword), Some([0.7, 0.2]));
+}
+
+#[test]
 fn cards_slid_together_are_one_line_and_so_is_tidying_them() {
     let mut start = game(2);
     let ids: Vec<_> = ["Ape", "Bat", "Cat"]
@@ -801,7 +828,10 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                         1 => Some(Target::Player(dice.under(seats as usize) as Seat)),
                         _ => None,
                     };
-                    Change::Attach(target)
+                    match target {
+                        None if dice.chance(2) => Change::TakeOff(dice.spot()),
+                        target => Change::Attach(target),
+                    }
                 }
             };
             Action::Card(CardChange { cards, change })
