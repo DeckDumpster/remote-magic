@@ -38,6 +38,19 @@ server does not start and says why, naming every setting still missing.
 
 ## Hosting
 
+A commit that lands on `main` and passes CI is running at <https://play.dumpster.cards> a few minutes
+later: CI builds the release, starts it, and hands it to `play-deploy` (`crates/deploy`) on the
+runner on `ubuntu-mini-0`. It runs there as the rootless Quadlet unit `play` of user `ryangantt`,
+listening on `127.0.0.1` at the port in `deploy/port` only, with its games on the volume `play-data`
+and its tunnel in `cloudflared-play`. A deploy of the same program, units and settings changes
+nothing. A version whose `/healthz` does not answer is replaced by the one before, and the run
+fails. No backups yet.
+
+The runner refuses every job that is not a push to `main` of this repository
+(`deploy/job-started.sh`), so nothing from a pull request runs on the host.
+
+### Address and sign-in
+
 `infra/` is Terraform for everything between a browser and the service: a Cloudflare tunnel that
 takes `play.dumpster.cards` to `127.0.0.1` at the port in `deploy/port` and answers 404 to anything
 else, the proxied DNS record, and the Pocket ID client, limited to the group `magic-users`. A change
@@ -80,6 +93,34 @@ To apply it, from a checkout:
        unset token id secret
 
 `bash gate.sh` formats, validates and tests `infra/` with mocked providers.
+
+### The first deploy
+
+After the Terraform steps above, on `ubuntu-mini-0` as `ryangantt`:
+
+1. Add the rest of sign-in's settings to `~/.config/play/play.env`, which stays mode 0600:
+
+   ```
+   PLAY_OIDC_ISSUER=https://id.gantt.pub
+   PLAY_OIDC_REDIRECT_URL=https://play.dumpster.cards/auth/callback
+   PLAY_OIDC_REQUIRED_GROUP=magic-users
+   ```
+
+   The first deploy adds `PLAY_OIDC_COOKIE_KEY` and never replaces it. The file then also holds
+   `PLAY_OIDC_CLIENT_ID` and `PLAY_OIDC_CLIENT_SECRET`, and `~/.config/play/cloudflared.env` holds
+   `TUNNEL_TOKEN`, both from the Terraform steps.
+2. Register the runner from a checkout of `main`. The token lasts an hour; get it where `gh` has
+   repository admin:
+   `gh api -X POST repos/DeckDumpster/remote-magic/actions/runners/registration-token --jq .token`
+
+   ```sh
+   PLAY_RUNNER_TOKEN=<token> deploy/runner-setup.sh
+   ```
+3. In GitHub, run the `deploy` job of the latest CI run on `main` (a job that is still waiting for
+   the runner starts by itself).
+
+A deploy that finds a setting missing stops and names it. A changed setting takes effect at the next
+deploy: run that job again. `journalctl --user -u play` has the service's log.
 
 Everything is Rust, except the page: plain HTML, CSS and JavaScript modules with no build step.
 

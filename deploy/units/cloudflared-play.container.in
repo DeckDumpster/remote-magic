@@ -1,0 +1,23 @@
+[Unit]
+Description=cloudflared tunnel for play.dumpster.cards
+After=play.service
+Wants=play.service
+StartLimitIntervalSec=0
+
+[Container]
+ContainerName=cloudflared-play
+# Pinned by tag and digest, the same build identity and hometwin run.
+Image=docker.io/cloudflare/cloudflared:2026.10.1@sha256:a15a3b50b8dabd57ac2090e9484c0247dba9dfa1f0df4d298d4317f9d69eb2d5
+AutoUpdate=none
+# Host network so the tunnel reaches play on 127.0.0.1:@PORT@.
+Network=host
+# TUNNEL_TOKEN, a copy of ~/.config/play/cloudflared.env as it was deployed (0600).
+EnvironmentFile=@TUNNEL_SETTINGS@
+Exec=tunnel --no-autoupdate run
+
+[Service]
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
