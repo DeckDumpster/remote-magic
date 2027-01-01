@@ -668,6 +668,10 @@ fn face_down_privacy_copy_and_random_card_never_leak() {
     assert!(!ev_text_for_1.contains(&hand_card.to_string()));
     // Card did not move.
     assert_eq!(table.state().objects[&hand_card].zone, Hand);
+    // The log names it to seat 0 alone.
+    let told = |seat| table.text_for(seat, rand_line).unwrap();
+    assert!(told(0).ends_with("hand: Hidden Ace"), "{}", told(0));
+    assert!(told(1).ends_with("hand: a card"), "{}", told(1));
 
     // Seat 0 CAN turn the face-down card face up; undoing does not make seat 1 forget it.
     let up = act(&mut table, 0, change(&[morphed], Change::FaceDown(false)));
@@ -687,6 +691,12 @@ fn face_down_privacy_copy_and_random_card_never_leak() {
     // Now seat 1 knows it and CAN turn it up.
     act(&mut table, 1, change(&[morphed], Change::FaceDown(false)));
     assert_eq!(table.state().objects[&morphed].looks.name, "Secret Morph");
+
+    // The card says which seat put it down, also after another change to it.
+    act(&mut table, 1, change(&[morphed], Change::FaceDown(true)));
+    let pt = Some(["5".into(), "4".into()]);
+    act(&mut table, 0, change(&[morphed], Change::SetPt(pt)));
+    assert_eq!(table.state().objects[&morphed].facts[FACE_DOWN].value, 1);
 }
 
 #[test]
@@ -1229,6 +1239,8 @@ fn chance_is_seeded_holds_no_seed_in_record_and_can_be_undone() {
             Err(Refusal::EmptyZone)
         );
         let d = act(&mut t, 0, Action::Chance(Chance::Die { sides: 20 }));
+        let told = t.text_for(1, d).unwrap();
+        assert!(told.ends_with("on a 20-sided die"), "{told}");
         let c = act(&mut t, 1, Action::Chance(Chance::Coin));
         let r = act(
             &mut t,
