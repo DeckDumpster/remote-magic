@@ -77,6 +77,8 @@ impl Live {
         let config = BrowserConfig::builder()
             .chrome_executable(chromium)
             .no_sandbox()
+            // Every test starts its own at once, which takes longer than the usual wait.
+            .launch_timeout(Duration::from_secs(120))
             .user_data_dir(self.dir.path().join(folder))
             .args([
                 "--disable-gpu",
