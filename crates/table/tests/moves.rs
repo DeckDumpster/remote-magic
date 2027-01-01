@@ -856,19 +856,23 @@ fn random_setup(dice: &mut Dice, table: &mut Table, seats: Seat) {
     }
 }
 
-/// The seats a line left unable to tell some card, which an undo does not give it back to.
-fn forgot(table: &Table, line: u64, cards: &mut BTreeMap<ObjectId, Object>) {
-    let What::Event(event) = &table.lines()[line as usize].what else {
-        panic!("line {line}");
-    };
-    let Some(lost) = event.facts.get("lost") else {
-        return;
+/// The cards a line left each seat unable to tell apart.
+fn lost(table: &Table, line: u64) -> Vec<(Seat, BTreeSet<ObjectId>)> {
+    let Some(lost) = event(table, line).facts.get("lost") else {
+        return Vec::new();
     };
     let lost: Vec<(Seat, Vec<ObjectId>)> = serde_json::from_value(lost.value.clone()).unwrap();
-    let ids = cards_of(table);
-    for (seat, lost) in lost {
-        for id in lost {
-            let Some(o) = cards.get_mut(&ids[&id]) else {
+    let cards = cards_of(table);
+    let lost = lost.into_iter();
+    lost.map(|(seat, ids)| (seat, ids.iter().map(|id| cards[id]).collect()))
+        .collect()
+}
+
+/// Takes from these cards the sight a line lost some seats, which an undo does not give back.
+fn forgot(table: &Table, line: u64, cards: &mut BTreeMap<ObjectId, Object>) {
+    for (seat, lost) in lost(table, line) {
+        for card in lost {
+            let Some(o) = cards.get_mut(&card) else {
                 continue;
             };
             if matches!(o.zone, Hand | Library) {
@@ -1000,7 +1004,11 @@ fn a_line_is_put_back_at_once_and_after_unrelated_ones() {
             while made < 3 {
                 let mut tried = later.clone();
                 let (next, _) = random_line(&mut dice, &mut tried, seats);
-                if moved(&tried, next).iter().all(|c| !related.contains(c)) {
+                // Nor may one leave the undoer unable to tell which card is which.
+                let lost = lost(&tried, next);
+                let mut blinded = lost.iter().filter(|(who, _)| *who == seat);
+                let followed = blinded.all(|(_, cards)| cards.is_disjoint(&related));
+                if followed && moved(&tried, next).iter().all(|c| !related.contains(c)) {
                     later = tried;
                     made += 1;
                 }
