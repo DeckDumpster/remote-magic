@@ -1,0 +1,29 @@
+[Unit]
+Description=play, the table at play.dumpster.cards
+After=network-online.target
+Wants=network-online.target
+# Never give up restarting.
+StartLimitIntervalSec=0
+
+[Container]
+ContainerName=play
+# The release binary CI built on Debian bookworm is mounted in; nothing is compiled or built here.
+Image=docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+# Loopback only: the cloudflared tunnel is the sole way in.
+PublishPort=127.0.0.1:@PORT@:8080
+# The games, and Scryfall's answers.
+Volume=play-data.volume:/data
+Volume=@PROGRAM@:/usr/local/bin/play:ro
+# A copy of ~/.config/play/play.env as it was deployed (0600).
+EnvironmentFile=@SETTINGS@
+Environment=PLAY_ADDR=0.0.0.0
+Environment=PLAY_PORT=8080
+Environment=PLAY_DIR=/data
+Exec=/usr/local/bin/play
+
+[Service]
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

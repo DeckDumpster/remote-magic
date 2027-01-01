@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -14,3 +17,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash gate.sh
+
+  # What a push to main deploys. Nothing below runs for a pull request, and the runner on the host
+  # refuses such a job itself (deploy/job-started.sh).
+  build:
+    needs: gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    container: docker.io/library/rust:1.101.0-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked -p play -p play-deploy
+      - name: Start the build that will be deployed, and ask it whether it can play
+        run: PLAY_BINARY="$PWD/target/release/play" cargo test --locked -p play --test signin the_binary_takes_the_kits_settings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: play
+          path: |
+            target/release/play
+            target/release/play-deploy
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, play-prod]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: play
+          path: ${{ runner.temp }}/play
+      - name: Deploy
+        run: |
+          cd "$RUNNER_TEMP/play"
+          chmod +x play-deploy
+          ./play-deploy play
