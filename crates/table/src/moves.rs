@@ -1,0 +1,257 @@
+//! Moves any cards from any zone to any place in another.
+
+use std::collections::BTreeSet;
+
+use record::{Known, Link, Object, ObjectId, Seat, State, Target, ZoneKind};
+
+use crate::{Refusal, board, fact, visible};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Move {
+    pub from: Source,
+    pub to: To,
+}
+
+/// Which cards. They are placed one after another in this order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Cards(Vec<ObjectId>),
+    /// The top cards of a seat's library, from the top down, which no page can name.
+    Top {
+        seat: Seat,
+        count: u32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct To {
+    /// Whose battlefield, or who controls it on the stack. Every other zone is the owner's.
+    pub seat: Seat,
+    pub zone: ZoneKind,
+    pub place: Place,
+    /// Turns it tapped; false leaves it as it is. Nothing in a hand or library is tapped.
+    pub tapped: bool,
+    /// Turns it face down; false leaves it as it is. Nothing in a hand or library is face down.
+    pub face_down: bool,
+}
+
+/// Where in the zone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    Top,
+    Bottom,
+    /// From 0 at the bottom; past the top is the top.
+    Nth(u32),
+    /// On the battlefield only, as fractions of the board of `to.seat`, which sees it that way up.
+    Spot {
+        at: [f64; 2],
+        /// Where that board's other cards are drawn now, kept if the board is not yet arranged.
+        others: Vec<(ObjectId, [f64; 2])>,
+    },
+}
+
+/// How far each further card lands from the spot, unless it joins the pile of the one before.
+const STEP: f64 = 0.02;
+
+impl Move {
+    pub(crate) fn apply(
+        &self,
+        by: Seat,
+        state: &mut State,
+        next: &mut ObjectId,
+    ) -> Result<(), Refusal> {
+        let to = &self.to;
+        if !state.players.contains_key(&to.seat) {
+            return Err(Refusal::NoSuchSeat);
+        }
+        if to.zone == ZoneKind::Outside {
+            return Err(Refusal::NoSuchZone);
+        }
+        let ids = self.cards(by, state)?;
+        let on_board = |at: &[f64; 2]| at.iter().all(|v| (0.0..=1.0).contains(v));
+        if let Place::Spot { at, others } = &to.place {
+            if to.zone != ZoneKind::Battlefield || !on_board(at) {
+                return Err(Refusal::NoSuchSpot);
+            }
+            for (id, at) in others {
+                visible(state, by, *id)?;
+                if !on_board(at) {
+                    return Err(Refusal::NoSuchSpot);
+                }
+            }
+        }
+        let arranged = board::arranged(state, to.seat);
+        let moved: Vec<_> = ids
+            .iter()
+            .filter_map(|id| place(state, next, by, *id, to))
+            .collect();
+        if let Place::Spot { at, others } = &to.place {
+            for (id, at) in others.iter().filter(|_| !arranged) {
+                let there = state.objects.get(id).is_some_and(|o| {
+                    o.zone == ZoneKind::Battlefield
+                        && o.controller == to.seat
+                        && !board::attached(o)
+                });
+                if there && !moved.contains(id) {
+                    board::put(state, *id, *at);
+                }
+            }
+            let (mut spot, mut last) = (*at, None);
+            for id in moved {
+                if last.is_some_and(|last| !board::pile(state, last, id)) {
+                    spot = spot.map(|v| (v + STEP).min(1.0));
+                }
+                board::put(state, id, spot);
+                last = Some(id);
+            }
+        }
+        board::settle(state);
+        Ok(())
+    }
+
+    fn cards(&self, by: Seat, state: &State) -> Result<Vec<ObjectId>, Refusal> {
+        match &self.from {
+            Source::Cards(ids) => {
+                let mut named = BTreeSet::new();
+                for id in ids {
+                    visible(state, by, *id)?;
+                    if !named.insert(id) {
+                        return Err(Refusal::NamedTwice);
+                    }
+                }
+                Ok(ids.clone())
+            }
+            Source::Top { seat, count } => {
+                if !state.players.contains_key(seat) {
+                    return Err(Refusal::NoSuchSeat);
+                }
+                let library = stack_of(state, ZoneKind::Library, *seat);
+                let count = *count as usize;
+                if count > library.len() {
+                    return Err(Refusal::NotThatMany);
+                }
+                Ok(library.into_iter().rev().take(count).collect())
+            }
+        }
+    }
+}
+
+/// The cards of one pile from the bottom up: a seat's zone, or the one stack all seats share.
+fn stack_of(state: &State, zone: ZoneKind, seat: Seat) -> Vec<ObjectId> {
+    let mut found: Vec<_> = state
+        .objects
+        .iter()
+        .filter(|(_, o)| o.zone == zone && (zone == ZoneKind::Stack || o.controller == seat))
+        .map(|(id, o)| (o.place, *id))
+        .collect();
+    found.sort_unstable();
+    found.into_iter().map(|(_, id)| id).collect()
+}
+
+fn renumber(state: &mut State, pile: &[ObjectId]) {
+    for (place, id) in pile.iter().enumerate() {
+        if let Some(o) = state.objects.get_mut(id) {
+            o.place = place as u32;
+        }
+    }
+}
+
+/// Moves one card, and says what object it then is; none for a token that is gone.
+fn place(
+    state: &mut State,
+    next: &mut ObjectId,
+    by: Seat,
+    id: ObjectId,
+    to: &To,
+) -> Option<ObjectId> {
+    let mut card = state.objects.remove(&id)?;
+    let mut left = stack_of(state, card.zone, card.controller);
+    left.retain(|other| *other != id);
+    renumber(state, &left);
+    let shared = matches!(to.zone, ZoneKind::Battlefield | ZoneKind::Stack);
+    let seat = if shared { to.seat } else { card.owner };
+    let mut new = id;
+    if card.zone != to.zone {
+        // Whatever was tied to it stays where it is, untied.
+        for other in state.objects.values_mut() {
+            other.links.retain(|l| l.to != Target::Object(id));
+        }
+        if card.zone == ZoneKind::Battlefield && card.kind == "token" {
+            return None;
+        }
+        new = *next;
+        *next += 1;
+        card = fresh(card, id, to.zone);
+    } else if card.controller != seat {
+        card.facts.remove(board::POSITION);
+    }
+    card.controller = seat;
+    if !matches!(to.zone, ZoneKind::Hand | ZoneKind::Library) {
+        card.tapped |= to.tapped;
+        if to.face_down && !board::face_down(&card) {
+            turn_down(&mut card, by);
+        }
+    }
+    let mut pile = stack_of(state, to.zone, seat);
+    let index = match to.place {
+        Place::Top | Place::Spot { .. } => pile.len(),
+        Place::Bottom => 0,
+        Place::Nth(n) => pile.len().min(n as usize),
+    };
+    pile.insert(index, new);
+    state.objects.insert(new, card);
+    renumber(state, &pile);
+    Some(new)
+}
+
+/// The new object a card is in the zone it has changed to: face up, with only what stays with a card.
+fn fresh(old: Object, was: ObjectId, zone: ZoneKind) -> Object {
+    let known = match zone {
+        ZoneKind::Library => Known::Only(BTreeSet::new()),
+        ZoneKind::Hand => Known::Only([old.owner].into()),
+        _ => Known::All,
+    };
+    let printed = old.facts.get(PRINTED);
+    let printed = printed.and_then(|f| serde_json::from_value(f.value.clone()).ok());
+    let commander = old.facts.get("commander").map(|f| {
+        let fact = fact(f.value.clone(), Known::All);
+        ("commander".to_string(), fact)
+    });
+    Object {
+        kind: old.kind,
+        owner: old.owner,
+        controller: old.owner,
+        zone,
+        place: 0,
+        seen: known.clone(),
+        looks: printed.unwrap_or(old.looks),
+        card: old.card,
+        card_known: known,
+        tapped: false,
+        damage: 0,
+        counters: Default::default(),
+        links: vec![Link {
+            name: "was".into(),
+            to: Target::Object(was),
+        }],
+        facts: commander.into_iter().collect(),
+    }
+}
+
+const PRINTED: &str = "printed";
+
+/// Hides which card it is from everyone but `by`.
+fn turn_down(card: &mut Object, by: Seat) {
+    let mine = Known::Only([by].into());
+    let looks = std::mem::take(&mut card.looks);
+    if let Ok(looks) = serde_json::to_value(looks) {
+        card.facts.insert(PRINTED.into(), fact(looks, mine.clone()));
+    }
+    // That it is a commander would say which card it is.
+    if let Some(commander) = card.facts.get_mut("commander") {
+        commander.known = mine.clone();
+    }
+    card.card_known = mine;
+    card.facts
+        .insert(board::FACE_DOWN.into(), fact(true, Known::All));
+}
