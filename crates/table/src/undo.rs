@@ -108,6 +108,7 @@ struct Changed {
     markers: BTreeSet<String>,
     /// Markers involved that were until-end-of-turn on either side of the change.
     eot_markers: BTreeSet<String>,
+    creature_types: BTreeSet<String>,
     /// Difference in each counter (`after - before`).
     counters: BTreeMap<String, i32>,
     /// Difference in marked damage (`after - before`).
@@ -169,6 +170,15 @@ impl Changed {
             }
         }
 
+        let bt = cards::creature_types(b);
+        let at = cards::creature_types(a);
+        let creature_types = bt
+            .keys()
+            .chain(at.keys())
+            .filter(|k| bt.contains_key(*k) != at.contains_key(*k))
+            .cloned()
+            .collect();
+
         let mut counters = BTreeMap::new();
         for k in b.counters.keys().chain(a.counters.keys()) {
             let d =
@@ -205,6 +215,7 @@ impl Changed {
             blocks: link_of(b, "blocks") != link_of(a, "blocks"),
             markers,
             eot_markers,
+            creature_types,
             counters,
             damage: a.damage - b.damage,
             boost: [ab[0] - bb[0], ab[1] - bb[1]],
@@ -231,6 +242,7 @@ impl Changed {
             || self.attacks
             || self.blocks
             || !self.markers.is_empty()
+            || !self.creature_types.is_empty()
             || !self.counters.is_empty()
             || self.damage != 0
             || self.boost != [0, 0]
@@ -254,6 +266,7 @@ struct Since {
     attacks: bool,
     blocks: bool,
     markers: BTreeSet<String>,
+    creature_types: BTreeSet<String>,
     damage: bool,
     boost: bool,
     turn_passed: bool,
@@ -545,6 +558,7 @@ impl History {
                 all.attacks |= c.attacks;
                 all.blocks |= c.blocks;
                 all.markers.extend(c.markers.iter().cloned());
+                all.creature_types.extend(c.creature_types.iter().cloned());
                 all.damage |= c.damage != 0;
                 all.boost |= c.boost != [0, 0];
             }
@@ -756,6 +770,7 @@ impl Undo {
             let battlefield = is.get(card).map(|(_, o)| o.zone) == Some(ZoneKind::Battlefield);
             let marker_conflict = changed.markers.iter().any(|k| since.markers.contains(k))
                 || (!changed.eot_markers.is_empty() && since.turn_passed);
+            let type_conflict = !changed.creature_types.is_disjoint(&since.creature_types);
             let eot_num_conflict =
                 (changed.damage != 0 || changed.boost != [0, 0]) && since.turn_passed;
             let again = changed.tapped && since.tapped
@@ -770,6 +785,7 @@ impl Undo {
                 || changed.blocks && since.blocks
                 || changed.order && since.order && !battlefield
                 || marker_conflict
+                || type_conflict
                 || eot_num_conflict;
             if !changed.location() && again {
                 return Err(Refusal::ChangedAgain);
@@ -1026,6 +1042,25 @@ impl Plan<'_> {
                     }
                 }
                 cards::write_markers(o, om);
+            }
+
+            if !changed.creature_types.is_empty() {
+                let bt = cards::creature_types(b);
+                let mut ot = cards::creature_types(o);
+                for k in &changed.creature_types {
+                    if best_effort && since.creature_types.contains(k) {
+                        continue;
+                    }
+                    match bt.get(k) {
+                        Some(v) => {
+                            ot.insert(k.clone(), v.clone());
+                        }
+                        None => {
+                            ot.remove(k);
+                        }
+                    }
+                }
+                cards::write_creature_types(o, ot);
             }
 
             for (k, d) in &changed.counters {

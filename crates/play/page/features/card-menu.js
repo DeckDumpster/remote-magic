@@ -1,7 +1,7 @@
 // The longer card menu: right-click on a card or a pile's top card, or More in the short menu. It
 // works on anyone's cards and on all those picked at once, showing the first one's numbers, and
 // stays open for what often takes several goes.
-import { pile, who } from "../card.js";
+import { gives, pile, who } from "../card.js";
 import { now } from "../connect.js";
 import { hint } from "../hint.js";
 import { topOf } from "../hud.js";
@@ -38,6 +38,7 @@ function onBattlefield(c) {
     <div class="row"><em>Counters</em>${names.map((name) => stepper("counter", name, Object.hasOwn(c.counters, name) ? c.counters[name] : 0, `data-name="${esc(name)}"`)).join("")}<input id="counter" placeholder="other counter" aria-label="Counter name">${button("named", "Add", "", "data-enter")}</div>
     <div class="row"><em>Until end of turn</em>${stepper("power", "power", c.boost[0])}${stepper("toughness", "toughness", c.boost[1])}${stepper("damage", "damage", c.damage)}</div>
     <div class="row"><em>Abilities and effects <label class="check"><input type="checkbox" id="last" ${lasting ? "checked" : ""}> keep after this turn</label></em>${MARKS.map((m) => `<button class="mk ${c.marks.some(([name]) => name === m) ? "on" : ""}" data-do="mark" data-v="${esc(m)}">${ICON[m]}${esc(m)}</button>`).join("")}</div>
+    <div class="row"><em>Creature types</em>${c.creatureTypes.map((type) => `<button class="mk type on" data-do="untype" data-v="${esc(type)}" ${tip(type, "Click to take it off")}>${esc(type)}</button>`).join("")}<input id="type" placeholder="creature type" aria-label="Creature type">${button("typed", "Add", "", "data-enter")}</div>
     <div class="row"><input id="note" placeholder="note" aria-label="Note" value="${esc(c.note)}"><input id="pt" placeholder="5/5" aria-label="Power and toughness" value="${esc(pt)}">${button("write", "Set", "", "data-enter")}</div>`;
 }
 
@@ -83,10 +84,18 @@ function run(ids, chosen, spot) {
     },
     counter: () => play.count(on, by, chosen.dataset.name),
     named: () => {
-      const input = $("#counter"), name = input.value.trim();
+      const input = $("#counter"), typed = input.value.trim();
       input.value = "";
+      // A hyphen and the minus sign are the same counter.
+      const name = gives(typed) ? typed.replace(/\s/g, "").replaceAll("-", "−") : typed;
       if (name) play.count(on, 1, name);
     },
+    typed: () => {
+      const input = $("#type"), name = input.value.trim();
+      input.value = "";
+      if (name) play.addType(on, name);
+    },
+    untype: () => play.removeType(on, chosen.dataset.v),
     power: () => play.boost(on, by, 0),
     toughness: () => play.boost(on, 0, by),
     damage: () => play.damage(on, by),
@@ -97,7 +106,7 @@ function run(ids, chosen, spot) {
 }
 
 // What is done in the menu and leaves it open.
-const STAYS = ["counter", "named", "power", "toughness", "damage", "mark", "write"];
+const STAYS = ["counter", "named", "power", "toughness", "damage", "mark", "typed", "untype", "write"];
 
 export function cardMenu(picked, spot) {
   let ids = picked.filter((id) => ui.view.objects[id]);

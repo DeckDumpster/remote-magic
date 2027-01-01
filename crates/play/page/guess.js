@@ -128,6 +128,15 @@ export const mark = (ids, name, lasts) =>
     put(o, "markers", Object.keys(markers).length ? markers : undefined);
   });
 
+// One name in any capitals is one type, as the table has it.
+export const creatureType = (ids, name, on) =>
+  each(ids, (o) => {
+    const types = { ...o.facts?.creature_types?.value };
+    if (on) types[name.toLowerCase()] ??= name;
+    else delete types[name.toLowerCase()];
+    put(o, "creature_types", Object.keys(types).length ? types : undefined);
+  });
+
 export const note = (ids, text) => each(ids, (o) => put(o, "note", text || undefined));
 
 export const life = (seat, to) => (view) => (view.players[seat].life = to);

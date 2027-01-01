@@ -16,5 +16,7 @@ Decided by the owner on the mock-up, 2026-12-31. `mockup/` shows each of these w
 - **The hand stays tucked away** at the bottom. Reaching for it opens the whole hand, large enough to read.
 - **Every player's piles are drawn like your own**: command, graveyard, exile, library, each with its count.
 - **Zooming in on a player** gives them the whole top area; the others shrink to strips with portrait, hand count and piles.
+- **A counter named as a signed power and toughness** (`+1/+0`, `+0/+1`, `+2/+2`, `−1/−0`) changes the numbers shown by that much for each counter. A typed hyphen is the minus sign. `+1/+1`, `−1/−1`, `+1/+0` and `+0/+1` stand ready in the card's menu.
+- **Players can give a card creature types** by any name, in its menu, where a click takes one off. They show as words on the card to every player, not as icons, and stay until taken off. A type too long for the card is cut short there, and pointing lists them all. Cards that differ in them do not share a pile.
 - **Every icon explains itself** on pointing.
 - **Every dialog and menu** looks like the rest of the table.

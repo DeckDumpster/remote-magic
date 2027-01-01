@@ -1687,15 +1687,25 @@ fn verify_ended_files(dir: &Path, id: u64, expected_how: &str) {
 async fn real_process_sigkill_and_restart_loses_nothing() {
     let dir = TempDir::new().unwrap();
 
-    fn spawn_bin(dir: &Path) -> (std::process::Child, String) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_play"))
+    /// Killed however the test ends: one left running holds the test's output open.
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.kill().ok();
+            self.0.wait().ok();
+        }
+    }
+
+    fn spawn_bin(dir: &Path) -> (Running, String) {
+        let child = Command::new(env!("CARGO_BIN_EXE_play"))
             .args(["--addr", "127.0.0.1", "--port", "0", "--dir"])
             .arg(dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
             .expect("spawn play");
-        let stdout = child.stdout.take().unwrap();
+        let mut child = Running(child);
+        let stdout = child.0.stdout.take().unwrap();
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
         reader.read_line(&mut line).expect("read listen line");
@@ -1707,7 +1717,7 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
         (child, url)
     }
 
-    let (mut child1, base1) = spawn_bin(dir.path());
+    let (child1, base1) = spawn_bin(dir.path());
     let (status, b0) = tokio::task::spawn_blocking({
         let base = base1.clone();
         move || create_via_http(&base, "ck-alice", "Alice")
@@ -1746,11 +1756,10 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
     c0.act_ok(Action::NextTurn).await;
 
     // Hard SIGKILL!
-    child1.kill().expect("kill child1");
-    let _ = child1.wait();
+    drop(child1);
 
     // Restart binary on the exact same directory!
-    let (mut child2, base2) = spawn_bin(dir.path());
+    let (_child2, base2) = spawn_bin(dir.path());
     let mut c0_re = Client::connect(ws_request(&base2, &created.table, "ck-alice")).await;
     let mut c1_re = Client::connect(ws_request(&base2, &created.table, "ck-bob")).await;
     match c0_re.recv().await {
@@ -1784,9 +1793,6 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
         }
     ));
     verify_ended_files(dir.path(), 1, "win");
-
-    child2.kill().ok();
-    let _ = child2.wait();
 }
 
 #[tokio::test]
