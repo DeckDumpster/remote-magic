@@ -1,6 +1,7 @@
 //! The table page in a real browser. The browser tests are ignored by a plain `cargo test`;
 //! `gate.sh` runs them with `PLAY_CHROMIUM` naming its pinned Chrome.
 
+mod scryfall;
 mod support;
 
 use std::collections::BTreeMap;
@@ -37,6 +38,7 @@ async fn serve() -> Live {
     let (server, _) = Server::open(Config {
         dir: dir.path().join("games"),
         seed: Some(1),
+        scryfall: scryfall::saved(&dir.path().join("cards")),
         ..Config::default()
     })
     .unwrap();
@@ -59,12 +61,17 @@ impl Live {
     }
 
     async fn browser(&self) -> Browser {
+        self.browser_keeping("chrome").await
+    }
+
+    /// A browser with a folder of its own, so it remembers nothing of another's.
+    async fn browser_keeping(&self, folder: &str) -> Browser {
         let chromium = std::env::var("PLAY_CHROMIUM")
             .expect("PLAY_CHROMIUM must name a Chrome binary; gate.sh fetches one");
         let config = BrowserConfig::builder()
             .chrome_executable(chromium)
             .no_sandbox()
-            .user_data_dir(self.dir.path().join("chrome"))
+            .user_data_dir(self.dir.path().join(folder))
             .args([
                 "--disable-gpu",
                 "--disable-dev-shm-usage",
@@ -93,10 +100,11 @@ async fn eval(page: &Page, js: &str) -> Value {
     result.value().cloned().unwrap_or_default()
 }
 
-/// Waits until `js` is true.
+/// Waits until `js` is true, also while the page is on its way to another.
 async fn until(page: &Page, js: &str) {
     let wait = async {
-        while eval(page, js).await != json!(true) {
+        let truth = async || page.evaluate(js).await.ok()?.value().cloned();
+        while truth().await != Some(json!(true)) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -648,7 +656,7 @@ async fn your_seat_is_at_the_bottom_and_without_one_a_line_says_so() {
 
     let nobody = format!("http://{}{}", live.addr, table.join_link);
     let page = open(&browser, &nobody, size).await;
-    until(&page, &says("This browser has no seat at this table.")).await;
+    until(&page, &says("The game has already begun.")).await;
 
     let page = open(&browser, &live.url(&table, 2), size).await;
     until(&page, DRAWN).await;
@@ -658,22 +666,12 @@ async fn your_seat_is_at_the_bottom_and_without_one_a_line_says_so() {
     let page = open(&browser, &nobody, size).await;
     until(&page, DRAWN).await;
     assert_eq!(eval(&page, seats).await, json!([3, 0, 1, 2]));
-
-    let body = json!({ "name": "Ann" }).to_string();
-    let url = format!("http://{}/api/tables", live.addr);
-    let lobby = tokio::task::spawn_blocking(move || {
-        let request = ureq::post(url).header("content-type", "application/json");
-        request.send(&body).unwrap().body_mut().read_to_string()
-    });
-    let lobby: Value = serde_json::from_str(&lobby.await.unwrap().unwrap()).unwrap();
-    let [link, secret] = ["join_link", "secret"].map(|k| lobby[k].as_str().unwrap());
-    let page = open(
-        &browser,
-        &format!("http://{}{link}#{secret}", live.addr),
-        size,
-    )
-    .await;
-    until(&page, &says("The game has not begun yet.")).await;
+    // The secret has left the address, which is now the link that invites.
+    assert_eq!(eval(&page, "location.href").await, json!(nobody));
+    let gone = format!("http://{}/table/nowhere", live.addr);
+    let stranger = live.browser_keeping("other").await;
+    let page = open(&stranger, &gone, size).await;
+    until(&page, &says("There is no such table.")).await;
 }
 
 /// Delays every message 150 ms, both ways, and holds back what the server says while told to.
@@ -2269,4 +2267,164 @@ async fn the_page_and_every_module_it_imports_are_served() {
         modules.len()
     });
     assert!(checked.await.unwrap() > 5);
+}
+
+/// Puts `text` in a field, as pasting does.
+async fn paste(page: &Page, css: &str, text: &str) {
+    let js = format!("document.querySelector(`{css}`).value = {}", json!(text));
+    eval(page, &js).await;
+}
+
+async fn text(page: &Page, css: &str) -> String {
+    let js = shown(css);
+    eval(page, &js).await.as_str().unwrap().to_string()
+}
+
+const HELD: &str = "[...document.querySelectorAll('#hand .hc')].map((c) => c.dataset.ids)";
+const FIRST: &str = "#lobby .list:nth-child(1)";
+
+/// Starts a table at `life` in `ann` and seats `bo` at its link, both waiting.
+async fn sit_down(live: &Live, ann: &Browser, bo: &Browser, life: u32) -> (Page, Page) {
+    let size = [1440, 800];
+    let mine = open(ann, &format!("http://{}/", live.addr), size).await;
+    until(&mine, "!!document.querySelector('#lobby [name=who]')").await;
+    paste(&mine, "#lobby [name=who]", "Ann").await;
+    tap_on(&mine, &format!("#lobby [value=\"{life}\"]")).await;
+    tap_on(&mine, "#lobby button.go").await;
+    until(&mine, "!!document.querySelector('#lobby .invite input')").await;
+
+    // The address is the link the button copies, and holds no secret.
+    let keeping =
+        "(() => { navigator.clipboard.writeText = async (text) => (window.__copied = text); })()";
+    eval(&mine, keeping).await;
+    tap_on(&mine, "#lobby [data-copy]").await;
+    until(&mine, "window.__copied === location.href").await;
+    assert_eq!(eval(&mine, "location.hash").await, json!(""));
+    let link = eval(&mine, "location.href").await;
+
+    let theirs = open(bo, link.as_str().unwrap(), size).await;
+    until(&theirs, "!!document.querySelector('#lobby [name=who]')").await;
+    paste(&theirs, "#lobby [name=who]", "Bo").await;
+    tap_on(&theirs, "#lobby button.go").await;
+    until(
+        &mine,
+        "document.querySelectorAll('#lobby .seats li').length === 2",
+    )
+    .await;
+    until(&theirs, "!!document.querySelector('#lobby textarea')").await;
+    (mine, theirs)
+}
+
+/// Sends the lists in `page`, and waits to be ready.
+async fn send_lists(page: &Page, lists: &[&str]) {
+    if lists.len() == 2 {
+        tap_on(page, "#lobby [data-second]").await;
+    }
+    for (n, list) in lists.iter().enumerate() {
+        let css = format!("#lobby .list:nth-child({}) textarea", n + 1);
+        paste(page, &css, list).await;
+    }
+    tap_on(page, "#lobby [data-use]").await;
+    let ready = "document.querySelector('#lobby .mine').textContent.startsWith('Ready')";
+    until(page, ready).await;
+}
+
+/// Begins, and checks that both see the same table: `life`, seven cards of their own and a count of
+/// the other's.
+async fn begin_and_compare(mine: &Page, theirs: &Page, life: u32, commanders: u32) {
+    until(
+        mine,
+        "!document.querySelector('#lobby [data-begin]').disabled",
+    )
+    .await;
+    tap_on(mine, "#lobby [data-begin]").await;
+    for page in [mine, theirs] {
+        until(page, "document.querySelectorAll('#hand .hc').length === 7").await;
+        assert_eq!(
+            eval(page, "document.querySelector('#lobby').hidden").await,
+            json!(true)
+        );
+        for seat in 0..2 {
+            let seat = format!(".seat[data-seat=\"{seat}\"]");
+            assert_eq!(
+                text(page, &format!("{seat} .lifeN")).await,
+                life.to_string()
+            );
+        }
+        assert_eq!(text(page, "#opps .backs b").await, "7");
+        let command = "[data-pile=\"command:0\"] b";
+        assert_eq!(text(page, command).await, commanders.to_string());
+    }
+    for pile in ["library:0", "library:1", "command:1"] {
+        let css = format!("[data-pile=\"{pile}\"] b");
+        assert_eq!(text(mine, &css).await, text(theirs, &css).await, "{pile}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn two_browsers_start_a_game_from_pasted_lists() {
+    let commander = include_str!("../../deck/tests/lists/commander.txt");
+    let packs = [
+        include_str!("../../deck/tests/lists/goblins.txt"),
+        include_str!("../../deck/tests/lists/soldiers.txt"),
+    ];
+    let live = serve().await;
+    let ann = live.browser().await;
+    let bo = live.browser_keeping("other").await;
+
+    let (mine, theirs) = sit_down(&live, &ann, &bo, 40).await;
+    // Both wrong lines are named beside their box, and the player is not ready.
+    let wrong = "1 Shock\nshock\n1 No Such Card";
+    paste(&mine, &format!("{FIRST} textarea"), wrong).await;
+    tap_on(&mine, "#lobby [data-use]").await;
+    let two = "document.querySelectorAll('#lobby .wrong li').length === 2";
+    until(&mine, two).await;
+    let said = text(&mine, &format!("{FIRST} .wrong")).await;
+    assert!(said.contains("Line 2") && said.contains("Line 3"), "{said}");
+    let kept = format!("document.querySelector(`{FIRST} textarea`).value");
+    assert_eq!(eval(&mine, &kept).await, json!(wrong));
+    let ready = "document.querySelectorAll('#lobby .seats .ready').length";
+    assert_eq!(eval(&theirs, ready).await, json!(0));
+
+    // With Scryfall out of reach the page says so and keeps what was pasted.
+    let unread = "1 Unreachable Card";
+    paste(&mine, &format!("{FIRST} textarea"), unread).await;
+    tap_on(&mine, "#lobby [data-use]").await;
+    let away =
+        "document.querySelector('#lobby').textContent.includes(\"Scryfall can't be reached\")";
+    until(&mine, away).await;
+    assert_eq!(eval(&mine, &kept).await, json!(unread));
+
+    send_lists(&mine, &[commander]).await;
+    assert_eq!(
+        text(&mine, "#lobby .mine").await,
+        "Ready: 100 cards. Commander: Vihaan, Goldwaker."
+    );
+    send_lists(&theirs, &[commander]).await;
+    begin_and_compare(&mine, &theirs, 40, 1).await;
+
+    // A mulligan deals seven new cards, and the library holds as many as before.
+    let held = eval(&mine, HELD).await;
+    let library = "[data-pile=\"library:0\"] b";
+    assert_eq!(text(&mine, library).await, "92");
+    tap_on(&mine, "#me [data-mulligan]").await;
+    until(&mine, &format!("JSON.stringify({HELD}) !== '{held}'")).await;
+    assert_eq!(count(&mine, "#hand .hc").await, 7);
+    assert_eq!(text(&mine, library).await, "92");
+    assert_eq!(text(&theirs, "#opps .backs b").await, "7");
+
+    // Reloading returns to the seat.
+    let held = eval(&mine, HELD).await;
+    mine.reload().await.unwrap();
+    until(&mine, &format!("JSON.stringify({HELD}) === '{held}'")).await;
+
+    let (mine, theirs) = sit_down(&live, &ann, &bo, 20).await;
+    send_lists(&mine, &packs).await;
+    send_lists(&theirs, &packs).await;
+    let both = text(&mine, "#lobby .mine").await;
+    let cards: u32 = both.split_whitespace().nth(1).unwrap().parse().unwrap();
+    begin_and_compare(&mine, &theirs, 20, 0).await;
+    let library = text(&mine, "[data-pile=\"library:0\"] b").await;
+    assert_eq!(library, (cards - 7).to_string());
 }

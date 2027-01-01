@@ -4,6 +4,8 @@
 //! inside a two-line `next_turn`, at every step of ending, and real `SIGKILL`),
 //! and exhaustive byte-level leak checks on every frame sent to every seat.
 
+mod scryfall;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader};
 use std::net::SocketAddr;
@@ -15,7 +17,9 @@ use std::time::Duration;
 
 use async_tungstenite::tokio::{ConnectStream, connect_async};
 use futures_util::StreamExt;
-use play::protocol::{ClientMsg, CreateTableResp, JoinTableResp, ServerMsg, TableInfoResp};
+use play::protocol::{
+    ClientMsg, CreateTableResp, DeckSummary, JoinTableResp, ServerMsg, TableInfoResp, WrongLines,
+};
 use play::store::{self, DiskHooks, EndStep, WritePlan};
 use play::{Config, Server, StartedTable, parse_listen_addr};
 use record::{
@@ -342,6 +346,32 @@ fn get_via_http(base: &str, path: &str) -> (u16, String) {
     (status, body)
 }
 
+fn deck_via_http(base: &str, join_id: &str, secret: &str, lists: &[&str]) -> (u16, String) {
+    let mut resp = http_agent()
+        .post(&format!("{base}/api/tables/{join_id}/deck"))
+        .header("Authorization", &format!("Bearer {secret}"))
+        .header("content-type", "application/json")
+        .send(&serde_json::json!({ "lists": lists }).to_string())
+        .unwrap();
+    let status = resp.status().as_u16();
+    let body = resp.body_mut().read_to_string().unwrap();
+    (status, body)
+}
+
+/// Gives each seat a deck of no cards, which nothing is looked up for.
+async fn ready(base: &str, join_id: &str, secrets: &[String]) {
+    let (base, join_id) = (base.to_string(), join_id.to_string());
+    let secrets = secrets.to_vec();
+    tokio::task::spawn_blocking(move || {
+        for secret in secrets {
+            let (status, body) = deck_via_http(&base, &join_id, &secret, &[""]);
+            assert_eq!(status, 200, "{body}");
+        }
+    })
+    .await
+    .unwrap();
+}
+
 fn begin_via_http(base: &str, join_id: &str, secret: &str) -> (u16, String) {
     let mut resp = http_agent()
         .post(&format!("{base}/api/tables/{join_id}/begin"))
@@ -585,6 +615,19 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
         assert!(matches!(c.recv().await, ServerMsg::Lobby { you, .. } if you == seat));
     }
 
+    // Nobody can begin until every seated player has a deck.
+    c2.send_msg(&ClientMsg::Begin { id: 98 }).await;
+    assert!(matches!(
+        c2.recv().await,
+        ServerMsg::Reply { ok: false, reason: Some(reason), .. } if reason == "not_ready"
+    ));
+    ready(&base, &created.table, &secrets).await;
+    for c in [&mut tab0a, &mut tab0b, &mut c1, &mut c2, &mut c3] {
+        for _ in &secrets {
+            assert!(matches!(c.recv().await, ServerMsg::Lobby { .. }));
+        }
+    }
+
     // Seat 2 (not creator!) begins the game over WebSocket.
     c2.send_msg(&ClientMsg::Begin { id: 99 }).await;
     for c in [&mut tab0a, &mut tab0b, &mut c1, &mut c2, &mut c3] {
@@ -595,7 +638,7 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
                 assert!(view.players.values().all(|p| p.life == 40));
                 assert!(view.objects.is_empty());
                 assert_eq!(view.moment.turn, 1);
-                assert_eq!(view.moment.active, Some(0));
+                assert!(view.moment.active.is_some_and(|seat| seat < 4));
                 assert!(log.is_empty());
             }
             other => panic!("expected snapshot on begin, got {other:?}"),
@@ -620,7 +663,7 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     assert_eq!(status, 201);
     let t2: CreateTableResp = serde_json::from_str(&t2_body).unwrap();
     assert_ne!(t2.table, created.table);
-    let (status, _) = tokio::task::spawn_blocking({
+    let (status, body) = tokio::task::spawn_blocking({
         let base = base.clone();
         let tid = t2.table.clone();
         move || join_via_http(&base, &tid, "Duo")
@@ -628,6 +671,8 @@ async fn lobby_four_seats_multi_table_multi_tab_secrets_and_restart() {
     .await
     .unwrap();
     assert_eq!(status, 200);
+    let duo: JoinTableResp = serde_json::from_str(&body).unwrap();
+    ready(&base, &t2.table, &[t2.secret.clone(), duo.secret]).await;
     let (status, _) = tokio::task::spawn_blocking({
         let base = base.clone();
         let tid = t2.table.clone();
@@ -1009,6 +1054,7 @@ async fn failed_write_leaves_table_unchanged_and_next_action_saves() {
         dir: dir.path().to_path_buf(),
         seed: Some(11),
         hooks: hooks.clone(),
+        ..Config::default()
     })
     .await;
 
@@ -1181,6 +1227,7 @@ async fn kill_inside_two_line_next_turn_recovers_no_id_reuse_and_new_seed() {
             dir: dir.path().to_path_buf(),
             seed: Some(100),
             hooks: hooks.clone(),
+            ..Config::default()
         })
         .await;
 
@@ -1444,6 +1491,7 @@ async fn ending_rules_record_check_and_kill_at_every_step_of_ending() {
             dir: dir.path().to_path_buf(),
             seed: Some(88),
             hooks: Arc::new(KillAtEndStep { target: step }),
+            ..Config::default()
         })
         .await;
 
@@ -1568,6 +1616,8 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
     .unwrap();
     assert_eq!(status, 200);
     let joined: JoinTableResp = serde_json::from_str(&b1).unwrap();
+    let secrets = [created.secret.clone(), joined.secret.clone()];
+    ready(&base1, &created.table, &secrets).await;
 
     let (status, _) = tokio::task::spawn_blocking({
         let base = base1.clone();
@@ -2024,5 +2074,239 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
         "search must fail on a secret leaked on purpose"
     );
 
+    live.stop();
+}
+
+const COMMANDER: &str = include_str!("../../deck/tests/lists/commander.txt");
+const GOBLINS: &str = include_str!("../../deck/tests/lists/goblins.txt");
+const SOLDIERS: &str = include_str!("../../deck/tests/lists/soldiers.txt");
+
+/// The names of the cards `seat` holds, as a view of theirs has them.
+fn held(view: &View, seat: Seat) -> Vec<String> {
+    let cards = view.objects.values();
+    let cards = cards.filter(|o| o.zone == Hand && o.owner == seat);
+    cards.map(|o| o.name().to_string()).collect()
+}
+
+fn unseen(view: &View, seat: Seat, zone: ZoneKind) -> u32 {
+    let piles = view.unseen.iter();
+    let mine = piles.filter(|u| u.owner == seat && u.zone == zone);
+    mine.map(|u| u.count).sum()
+}
+
+#[tokio::test]
+async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
+    let dir = TempDir::new().unwrap();
+    let cards = TempDir::new().unwrap();
+    let config = || Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(5),
+        scryfall: scryfall::saved(cards.path()),
+        ..Config::default()
+    };
+    let (live, _) = LiveServer::start(config()).await;
+    let base = format!("http://{}", live.addr);
+
+    let (created, joined) = tokio::task::spawn_blocking({
+        let base = base.clone();
+        move || {
+            let post = |body: &str| {
+                let mut resp = http_agent()
+                    .post(&format!("{base}/api/tables"))
+                    .header("content-type", "application/json")
+                    .send(body)
+                    .unwrap();
+                let text = resp.body_mut().read_to_string().unwrap();
+                (resp.status().as_u16(), text)
+            };
+            assert_eq!(post(r#"{"name":"Ann","life":30}"#).0, 400);
+            let (status, body) = post(r#"{"name":"Ann","life":20}"#);
+            assert_eq!(status, 201, "{body}");
+            let created: CreateTableResp = serde_json::from_str(&body).unwrap();
+            let (status, body) = join_via_http(&base, &created.table, "Bo");
+            assert_eq!(status, 200);
+            let joined: JoinTableResp = serde_json::from_str(&body).unwrap();
+
+            // Every wrong line of either list, by list and number; nothing is kept.
+            let bad = ["1 Shock\nnot a card line\n1 No Such Card", "1 Nothing Here"];
+            let (status, body) = deck_via_http(&base, &created.table, &created.secret, &bad);
+            assert_eq!(status, 422, "{body}");
+            let wrong: WrongLines = serde_json::from_str(&body).unwrap();
+            let lines: Vec<_> = wrong.wrong.iter().map(|w| (w.list, w.line)).collect();
+            assert_eq!(lines, [(0, 2), (0, 3), (1, 1)]);
+            let (_, info) = get_via_http(&base, &format!("/api/tables/{}", created.table));
+            let info: TableInfoResp = serde_json::from_str(&info).unwrap();
+            assert_eq!(info.life, 20);
+            assert!(info.seats.iter().all(|s| !s.ready));
+
+            let unread = ["1 Unreachable Card"];
+            let (status, body) = deck_via_http(&base, &created.table, &created.secret, &unread);
+            assert_eq!(status, 502, "{body}");
+            assert_eq!(body, "Scryfall can't be reached. Try again.");
+
+            let (status, body) =
+                deck_via_http(&base, &created.table, &created.secret, &[COMMANDER]);
+            assert_eq!(status, 200, "{body}");
+            let mine: DeckSummary = serde_json::from_str(&body).unwrap();
+            assert_eq!(mine.commanders, ["Vihaan, Goldwaker"]);
+            assert_eq!(mine.cards, 100);
+            let packs = [GOBLINS, SOLDIERS];
+            let (status, body) = deck_via_http(&base, &created.table, &joined.secret, &packs);
+            assert_eq!(status, 200, "{body}");
+            (created, joined)
+        }
+    })
+    .await
+    .unwrap();
+
+    // A restart before the game begins keeps the seats, the life and the decks.
+    live.stop();
+    let (live, _) = LiveServer::start(config()).await;
+    let mut ann = Client::connect(&live.ws_url(&created.table, &created.secret)).await;
+    let mut bo = Client::connect(&live.ws_url(&created.table, &joined.secret)).await;
+    let ServerMsg::Lobby {
+        life, seats, yours, ..
+    } = bo.recv().await
+    else {
+        panic!("no lobby");
+    };
+    assert_eq!(life, 20);
+    assert!(seats.iter().all(|s| s.ready));
+    let packs = yours.unwrap().cards;
+    assert!(matches!(ann.recv().await, ServerMsg::Lobby { .. }));
+    // Nobody is told another's list.
+    assert!(!ann.raw_frames.concat().contains("Krenko"));
+
+    ann.send_msg(&ClientMsg::Begin { id: 1 }).await;
+    let mut views = Vec::new();
+    for client in [&mut ann, &mut bo] {
+        let ServerMsg::Snapshot { view, .. } = client.recv().await else {
+            panic!("no snapshot");
+        };
+        views.push(view);
+    }
+    assert!(matches!(
+        ann.recv().await,
+        ServerMsg::Reply { ok: true, .. }
+    ));
+    for (seat, view) in views.iter().enumerate() {
+        let (seat, other) = (seat as Seat, 1 - seat as Seat);
+        assert!(view.players.values().all(|p| p.life == 20));
+        assert_eq!(view.moment.turn, 1);
+        assert_eq!(held(view, seat).len(), 7);
+        assert!(held(view, other).is_empty());
+        assert_eq!(unseen(view, other, Hand), 7);
+        assert_eq!(unseen(view, 0, Library), 92);
+        assert_eq!(unseen(view, 1, Library), packs - 7);
+        let commanders = view.objects.values();
+        let commanders: Vec<_> = commanders
+            .filter(|o| o.zone == ZoneKind::Command)
+            .map(|o| (o.owner, o.name()))
+            .collect();
+        assert_eq!(commanders, [(0, "Vihaan, Goldwaker")]);
+        // Each player is told of their own deck's tokens and of no other's.
+        assert!(!view.players[&other].facts.contains_key("tokens"));
+    }
+    assert!(views[0].players[&0].facts.contains_key("tokens"));
+
+    let heard = bo.raw_frames.len();
+    ann.act_ok(Action::Mulligan).await;
+    assert!(matches!(bo.recv().await, ServerMsg::Update { .. }));
+    let mine = ann.view.as_ref().unwrap();
+    assert_eq!(held(mine, 0).len(), 7);
+    assert_eq!(unseen(mine, 0, Library), 92);
+    let told = bo.raw_frames[heard..].concat();
+    assert!(told.contains("Ann took a mulligan"), "{told}");
+    for name in held(&views[0], 0).into_iter().chain(held(mine, 0)) {
+        let mut seen = views[0].objects.values().chain(mine.objects.values());
+        let basic = seen.any(|o| o.name() == name && o.looks.types.iter().any(|t| t == "Basic"));
+        assert!(basic || !told.contains(&name), "{name}: {told}");
+    }
+    live.stop();
+}
+
+/// Holds the first lookup, and no other, until it is let go.
+struct Held {
+    entered: std::sync::mpsc::Sender<()>,
+    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl deck::Sender for Held {
+    fn send(&self, request: &deck::Request) -> std::io::Result<(u16, String)> {
+        if let Some(release) = self.release.lock().unwrap().take() {
+            self.entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        let body: serde_json::Value = serde_json::from_str(&request.body)?;
+        let identifiers = body["identifiers"].as_array().unwrap();
+        Ok((200, scryfall::saved_cards::answer(identifiers)))
+    }
+}
+
+struct NoWait;
+
+impl deck::Clock for NoWait {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn sleep(&self, _: Duration) {}
+}
+
+#[tokio::test]
+async fn only_the_last_list_a_seat_sent_makes_it_ready() {
+    let dir = TempDir::new().unwrap();
+    let cards = TempDir::new().unwrap();
+    let (entered, has_entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let held = Held {
+        entered,
+        release: Mutex::new(Some(released)),
+    };
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        seed: Some(5),
+        scryfall: Some(Arc::new(deck::Scryfall::with(held, NoWait, cards.path()))),
+        ..Config::default()
+    })
+    .await;
+    let base = format!("http://{}", live.addr);
+
+    tokio::task::spawn_blocking(move || {
+        let mut resp = http_agent()
+            .post(&format!("{base}/api/tables"))
+            .header("content-type", "application/json")
+            .send(r#"{"name":"Ann"}"#)
+            .unwrap();
+        let text = resp.body_mut().read_to_string().unwrap();
+        let ann: CreateTableResp = serde_json::from_str(&text).unwrap();
+        join_via_http(&base, &ann.table, "Bo");
+        let send = |lists: &[&str]| deck_via_http(&base, &ann.table, &ann.secret, lists);
+        let ready = || {
+            let (_, info) = get_via_http(&base, &format!("/api/tables/{}", ann.table));
+            let info: TableInfoResp = serde_json::from_str(&info).unwrap();
+            info.seats[0].ready
+        };
+
+        // A slow lookup that comes back after a newer list was sent is dropped.
+        std::thread::scope(|scope| {
+            let slow = scope.spawn(|| send(&["1 Shock"]));
+            has_entered.recv().unwrap();
+            assert_eq!(send(&[""]).0, 200);
+            release.send(()).unwrap();
+            assert_eq!(slow.join().unwrap().0, 409);
+        });
+        let (_, body) = send(&[""]);
+        let kept: DeckSummary = serde_json::from_str(&body).unwrap();
+        assert_eq!(kept.cards, 0);
+
+        // A list with a mistake takes the good one before it away.
+        assert!(ready());
+        assert_eq!(send(&["not a card line"]).0, 422);
+        assert!(!ready());
+        assert_eq!(begin_via_http(&base, &ann.table, &ann.secret).0, 409);
+    })
+    .await
+    .unwrap();
     live.stop();
 }

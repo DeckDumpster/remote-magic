@@ -39,8 +39,9 @@ facts count by those ids.
 
 Request:
 ```json
-{ "name": "Alice" }
+{ "name": "Alice", "life": 40 }
 ```
+`life` is `40` (Commander, the default) or `20`; anything else is `400 Bad Request`.
 
 Response (`201 Created`):
 ```json
@@ -49,7 +50,7 @@ Response (`201 Created`):
   "join_link": "/table/<join_id>",
   "seat": 0,
   "secret": "<seat-0-secret>",
-  "seats": [{ "seat": 0, "name": "Alice" }],
+  "seats": [{ "seat": 0, "name": "Alice", "ready": false }],
   "started": false
 }
 ```
@@ -65,7 +66,8 @@ Response (`200 OK`):
 ```json
 {
   "table": "<join_id>",
-  "seats": [{ "seat": 0, "name": "Alice" }, { "seat": 1, "name": "Bob" }],
+  "life": 40,
+  "seats": [{ "seat": 0, "name": "Alice", "ready": true }, { "seat": 1, "name": "Bob", "ready": false }],
   "started": false
 }
 ```
@@ -88,7 +90,7 @@ Response (`200 OK`):
   "join_link": "/table/<join_id>",
   "seat": 1,
   "secret": "<seat-1-secret>",
-  "seats": [{ "seat": 0, "name": "Alice" }, { "seat": 1, "name": "Bob" }],
+  "seats": [{ "seat": 0, "name": "Alice", "ready": false }, { "seat": 1, "name": "Bob", "ready": false }],
   "started": false
 }
 ```
@@ -97,13 +99,43 @@ Seats the caller in seat order (`1`, `2`, `3`) up to four seats. Refused with `4
 table already has four seats or has already begun, `400 Bad Request` for an empty name, and
 `404 Not Found` if no such table exists. Connected lobby sockets receive an updated `lobby` message.
 
+### Give a seat its deck
+
+`POST /api/tables/{join_id}/deck`
+
+Authenticates with `Authorization: Bearer <secret>`.
+
+Request: one or two pasted lists, played together as one deck.
+```json
+{ "lists": ["Commander\n1 Atraxa, Praetors' Voice\n\nDeck\n99 Forest"] }
+```
+
+Response (`200 OK`): what this seat is told of its own deck.
+```json
+{ "commanders": ["Atraxa, Praetors' Voice"], "cards": 100 }
+```
+
+The seat's earlier deck is dropped first. A list with mistakes is `422 Unprocessable Entity`, naming
+every wrong line of every list (`list` and `line` count from 0 and 1):
+```json
+{ "wrong": [{ "list": 0, "line": 4, "text": "1 Forset", "reason": "..." }] }
+```
+
+Also `502 Bad Gateway` if Scryfall cannot be reached, `400 Bad Request` for no list or more than
+two, `401 Unauthorized`, `404 Not Found`, and `409 Conflict` once the game has begun or if the seat
+sent a newer list while this one was being looked up. A list asking for more than 2000 cards has
+a wrong line. A seat is
+`ready` while it holds a deck. The sideboard is left out of the game.
+
 ### Begin a game
 
 `POST /api/tables/{join_id}/begin`
 
 Authenticates with `Authorization: Bearer <secret>` or JSON `{ "secret": "<secret>" }`. Any seated
-player may begin once at least two players are seated. Until issue 10 adds decks, the game begins
-with 40 life each, no cards, and seat 0 on turn 1.
+player may begin once at least two players are seated and each has a deck. Commanders start in the
+command zone, every other card in its owner's shuffled library; a random player is active on turn 1
+and each seat is dealt seven cards. Each seat's player fact `tokens`, the tokens its deck makes, is
+known only to that seat.
 
 Response (`200 OK`):
 ```json
@@ -111,7 +143,7 @@ Response (`200 OK`):
 ```
 
 Returns `401 Unauthorized` for an unknown secret and `409 Conflict` if fewer than two players are
-seated or the game has already begun. Connected sockets receive a `snapshot` message.
+seated, a seat has no deck, or the game has already begun. Connected sockets receive a `snapshot` message.
 
 ## WebSocket
 
@@ -131,7 +163,7 @@ Every client message carries a numeric `"id"` echoed back in its answer.
 ```json
 { "type": "begin", "id": 1 }
 ```
-Begins the game from the lobby once at least two seats are filled.
+Begins the game from the lobby once at least two seats are filled and each has a deck.
 
 #### `act`
 ```json
@@ -158,6 +190,8 @@ Begins the game from the lobby once at least two seats are filled.
   - `{ "stop": "battlefield" | "hand" | "rest" }`
   - `{ "show": { "what": "hand" | "library" | { "cards": [...] }, "to": 1 } }` (`to` optional / `null` for everyone)
   - `{ "shuffle": 0 }`
+  - `"mulligan"`: shuffles the acting seat's hand back and deals it seven. One log line, naming no
+    card, and no `moves`; it cannot be undone
   - `{ "slide": { "seat": 0, "cards": [[5, [0.2, 0.4]]], "others": [[6, [0.5, 0.5]]] } }`: cards of `seat`'s board, each to its own spot, which lie on top. `others` is where that board's other cards are drawn, kept if it is not yet arranged
   - `{ "tidy": 0 }`: takes every card of that seat's board off its spot
   - `{ "point": { "card": 10, "at": { "player": 1 } | { "object": 5 } } }`: changes nothing; each seat that can see both ends is told in `pointed`
@@ -193,13 +227,16 @@ rename, removes the running and seat files, and notifies every connected seat.
 ### Server -> Client
 
 #### `lobby`
-Sent on connect before the game starts and broadcast whenever a new player joins.
+Sent on connect before the game starts and broadcast whenever a player joins or a seat's deck
+changes. `yours` is the receiving seat's own deck, as the deck endpoint answers it, or `null`.
 ```json
 {
   "type": "lobby",
   "table": "<join_id>",
+  "life": 40,
   "you": 0,
-  "seats": [{ "seat": 0, "name": "Alice" }, { "seat": 1, "name": "Bob" }],
+  "yours": null,
+  "seats": [{ "seat": 0, "name": "Alice", "ready": false }, { "seat": 1, "name": "Bob", "ready": false }],
   "started": false
 }
 ```
@@ -294,6 +331,7 @@ Fixed server refusal reasons (in addition to `table::Refusal` snake_case codes):
 - `not_started`: `"the game has not begun yet"`
 - `already_started`: `"the game has already begun"`
 - `not_enough_players`: `"at least two players are needed to begin"`
+- `not_ready`: `"every player needs a deck before the game begins"`
 - `game_not_over`: `"at least two players are still in the game"`
 - `not_in_game`: `"only the last player still in may end the game"`
 - `game_ended`: `"the game has ended"`

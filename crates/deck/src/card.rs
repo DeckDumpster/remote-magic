@@ -2,9 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {
+    /// The oracle id, the same for every printing.
+    pub oracle: String,
     pub name: String,
     #[serde(rename = "type")]
     pub type_line: String,
@@ -23,6 +25,19 @@ pub struct Card {
     pub colors: Vec<String>,
     /// The mana it can make.
     pub makes: Vec<String>,
+    /// The face on the back, of a card with a picture on each side.
+    pub back_face: Option<Side>,
+}
+
+/// What a card's other side says of itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Side {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_line: String,
+    pub cost: String,
+    pub pt: Option<[String; 2]>,
+    pub colors: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -108,7 +123,10 @@ impl Answer {
         });
         let power = c.power.as_ref().or(front.power.as_ref());
         let toughness = c.toughness.as_ref().or(front.toughness.as_ref());
+        let back_face = back.and(self.card_faces.get(1)).map(Face::side);
         Card {
+            oracle: self.oracle_id.clone().unwrap_or_else(|| self.id.clone()),
+            back_face,
             name: c.name.clone(),
             type_line: c
                 .type_line
@@ -135,6 +153,19 @@ impl Answer {
                 .or_else(|| front.colors.clone())
                 .unwrap_or_default(),
             makes: self.produced_mana.clone(),
+        }
+    }
+}
+
+impl Face {
+    fn side(&self) -> Side {
+        let pt = self.power.clone();
+        Side {
+            name: self.name.clone(),
+            type_line: self.type_line.clone().unwrap_or_default(),
+            cost: self.mana_cost.clone().unwrap_or_default(),
+            pt: pt.map(|p| [p, self.toughness.clone().unwrap_or_default()]),
+            colors: self.colors.clone().unwrap_or_default(),
         }
     }
 }

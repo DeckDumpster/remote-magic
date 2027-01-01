@@ -13,6 +13,7 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use deck::Deck;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use record::{Line, Seat, Seq, VERSION, What};
@@ -23,7 +24,14 @@ use serde::{Deserialize, Serialize};
 pub struct SeatsFile {
     pub id: u64,
     pub join_id: String,
+    /// The life every player starts with.
+    #[serde(default = "commander_life")]
+    pub life: i32,
     pub seats: Vec<SeatRecord>,
+}
+
+pub fn commander_life() -> i32 {
+    40
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +39,9 @@ pub struct SeatRecord {
     pub seat: Seat,
     pub name: String,
     pub secret: String,
+    /// The player's decks as one, once their lists have been read without a mistake.
+    #[serde(default)]
+    pub deck: Option<Deck>,
 }
 
 /// What [`read_running`] recovered from a `{id:05}.running` file.

@@ -1,0 +1,129 @@
+// Before the game: starting a table, joining one, and getting ready at it.
+import { keep } from "./connect.js";
+import { esc, PLAYER } from "./text.js";
+
+const root = document.querySelector("#lobby");
+const $ = (q) => root.querySelector(q);
+
+const open = (html) => {
+  root.innerHTML = `<div class="panel">${html}</div>`;
+  root.hidden = false;
+};
+export const close = () => (root.hidden = true);
+
+// Posts `body`, and gives back the answer, or one that says the server could not be reached.
+const post = (url, body, secret) =>
+  fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(secret && { authorization: `Bearer ${secret}` }) },
+    body: JSON.stringify(body),
+  }).catch(() => new Response("The server can't be reached.", { status: 503 }));
+
+const NAME = `<label>Your name <input name="who" autocomplete="nickname" required></label>`;
+
+// A form that sends what `ask` makes of it, and says why if that is refused.
+function form(ask, seated) {
+  const f = $("form");
+  f.onsubmit = async (event) => {
+    event.preventDefault();
+    const answer = await ask(new FormData(f));
+    if (answer.ok) seated(await answer.json());
+    else $(".refused").textContent = await answer.text();
+  };
+}
+
+export function start() {
+  open(`<h1>Start a table</h1><form>${NAME}
+    <fieldset><legend>Life</legend>
+      <label><input type="radio" name="life" value="40" checked> 40, for Commander</label>
+      <label><input type="radio" name="life" value="20"> 20</label>
+    </fieldset>
+    <button class="go">Start a table</button><p class="refused" role="alert"></p></form>`);
+  form(
+    (data) => post("/api/tables", { name: data.get("who"), life: Number(data.get("life")) }),
+    ({ table, secret, join_link }) => {
+      keep(table, secret);
+      location.assign(join_link);
+    },
+  );
+}
+
+// A browser with no seat here: asks for a name, or says in one line why there is no taking a seat.
+export async function arrive(join, enter, say) {
+  const answer = await fetch(`/api/tables/${join}`).catch(() => null);
+  if (!answer?.ok) return say(answer ? "There is no such table." : "The server can't be reached.");
+  const { started, seats, life } = await answer.json();
+  if (started) return say("The game has already begun.");
+  if (seats.length >= 4) return say("The table is full.");
+  open(`<h1>Join the table</h1><p>${seats.map((s) => esc(s.name)).join(", ")} at a table of ${life} life.</p>
+    <form>${NAME}<button class="go">Join</button><p class="refused" role="alert"></p></form>`);
+  form(
+    (data) => post(`/api/tables/${join}/join`, { name: data.get("who") }),
+    ({ secret }) => {
+      keep(join, secret);
+      close();
+      enter(secret);
+    },
+  );
+}
+
+// The table as it waits, as the server last told it.
+let told = null, looking = false;
+
+const deckBox = (n) => `<div class="list"><textarea aria-label="${n ? "Second deck" : "Your deck"}" placeholder="1 Sol Ring" spellcheck="false"></textarea><ul class="wrong" role="alert"></ul></div>`;
+
+function build(join, secret, begin) {
+  const link = location.origin + location.pathname;
+  open(`<h1>Waiting to begin</h1><p class="life"></p>
+    <div class="invite"><input readonly aria-label="Link to this table" value="${esc(link)}"><button type="button" data-copy>Copy link</button></div>
+    <ul class="seats"></ul>
+    <form class="decks"><div class="lists">${deckBox(0)}</div>
+      <div class="row"><button type="button" data-second>Add a second deck</button><button class="go" data-use>Use this deck</button></div>
+      <p class="mine" role="status"></p></form>
+    <button type="button" class="go" data-begin>Begin the game</button>`);
+  $("[data-copy]").onclick = (event) =>
+    navigator.clipboard.writeText(link).then(
+      () => (event.target.textContent = "Copied"),
+      () => $(".invite input").select(),
+    );
+  $("[data-second]").onclick = (event) => {
+    $(".lists").insertAdjacentHTML("beforeend", deckBox(1));
+    $("[data-use]").textContent = "Use these decks";
+    event.target.remove();
+  };
+  $("[data-begin]").onclick = begin;
+  $("form").onsubmit = async (event) => {
+    event.preventDefault();
+    const boxes = [...root.querySelectorAll(".list")];
+    for (const box of boxes) box.querySelector("ul").innerHTML = "";
+    looking = true;
+    mine("Looking up the cards…");
+    const answer = await post(`/api/tables/${join}/deck`, { lists: boxes.map((b) => b.querySelector("textarea").value) }, secret);
+    looking = false;
+    if (answer.ok) return mine(summary(await answer.json()));
+    if (answer.status !== 422) return mine(await answer.text());
+    const { wrong } = await answer.json();
+    for (const w of wrong) boxes[w.list].querySelector("ul").insertAdjacentHTML("beforeend", `<li>Line ${w.line}: <code>${esc(w.text)}</code> — ${esc(w.reason)}</li>`);
+    mine("Fix the marked lines and send the deck again.");
+  };
+}
+
+const summary = ({ cards, commanders }) => `Ready: ${cards} cards. ${commanders.length ? `Commander: ${commanders.join(" and ")}` : "No commander"}.`;
+
+// The line under the boxes, and no second sending while one is looked up.
+function mine(text) {
+  $(".mine").textContent = text;
+  $("[data-use]").disabled = looking;
+}
+
+export function waiting(message, join, secret, begin) {
+  if (!told) build(join, secret, begin);
+  const before = told?.yours;
+  told = message;
+  const { seats, life, you, yours } = message;
+  $(".life").textContent = `${life} life each.`;
+  $(".seats").innerHTML = seats.map((s) => `<li style="--p:${PLAYER[s.seat]}"><b>${esc(s.name)}${s.seat === you ? " (you)" : ""}</b><span class="${s.ready ? "ready" : ""}">${s.ready ? "Ready" : "Not ready"}</span></li>`).join("");
+  $("[data-begin]").disabled = seats.length < 2 || !seats.every((s) => s.ready);
+  // A failed sending has said why, which another player's news must not write over.
+  if (!looking && (yours || before)) mine(yours ? summary(yours) : "");
+}

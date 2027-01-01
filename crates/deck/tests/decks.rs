@@ -5,8 +5,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{fs, io};
 
+mod support;
+
 use deck::{Clock, Deck, Entry, Error, LineError, Request, Scryfall, Sender};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 const COMMANDER: &str = include_str!("lists/commander.txt");
 const GOBLINS: &str = include_str!("lists/goblins.txt");
@@ -43,37 +45,12 @@ impl Sender for Saved {
         assert_eq!(request.url, "https://api.scryfall.com/cards/collection");
         let body: Value = serde_json::from_str(&request.body)?;
         let identifiers = body["identifiers"].as_array().unwrap().clone();
-        let cards: Vec<Value> = serde_json::from_str(include_str!("answers.json"))?;
-        let (mut data, mut not_found) = (Vec::new(), Vec::new());
-        for wanted in &identifiers {
-            let is = |card: &&Value| {
-                // Scryfall finds a name typed without its accent.
-                let name = card["name"].as_str().unwrap().to_lowercase();
-                let name = name.replace('û', "u");
-                let front = name.split(" // ").next().unwrap();
-                if let Some(id) = wanted["id"].as_str() {
-                    card["id"] == id
-                } else if let Some(number) = wanted["collector_number"].as_str() {
-                    card["set"] == wanted["set"] && card["collector_number"] == number
-                } else {
-                    let set = wanted["set"].is_null() || card["set"] == wanted["set"];
-                    set && (wanted["name"] == name.as_str() || wanted["name"] == front)
-                }
-            };
-            match cards.iter().find(is) {
-                Some(card) => data.push(card.clone()),
-                None => not_found.push(wanted.clone()),
-            }
-        }
         self.0.sent.lock().unwrap().push(Sent {
             at: self.0.now(),
             headers: request.headers.to_vec(),
-            identifiers,
+            identifiers: identifiers.clone(),
         });
-        Ok((
-            200,
-            json!({"data": data, "not_found": not_found}).to_string(),
-        ))
+        Ok((200, support::answer(&identifiers)))
     }
 }
 
@@ -242,6 +219,17 @@ fn requests_name_the_program_and_keep_their_distance() {
         let agent = request.headers.iter().find(|h| h.0 == "User-Agent");
         assert_eq!(agent.unwrap().1, "remote-magic/0.1.0");
     }
+}
+
+#[test]
+fn a_count_that_would_fill_memory_is_a_wrong_line() {
+    let dir = Dir::new("copies");
+    let list = "1999 Shock\n1000000000 Shock\n1 Shock\n1 Shock";
+    let Err(Error::List(wrong)) = scryfall(&dir).0.deck(list) else {
+        panic!("read");
+    };
+    let lines: Vec<_> = wrong.iter().map(|l| l.line).collect();
+    assert_eq!(lines, [2, 4]);
 }
 
 #[test]

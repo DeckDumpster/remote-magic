@@ -1,19 +1,19 @@
 //! One table's lifecycle: lobby seating, beginning, live actions, clashes, undo queries, ending
 //! and per-seat fan-out to one or more browser connections.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use record::{
-    Fact, Header, Known, Moment, ObjectId, Player, Seat, Seq, State, Target, VERSION, What,
-};
+use deck::Deck;
+use record::{Fact, Header, Known, ObjectId, Seat, Seq, State, Target, VERSION, What};
 use table::{
     Action, CardResolution, Change, Combat, Make, Place, PlayerChange, Refusal, Shown, Source,
     Table,
 };
 use tokio::sync::mpsc;
 
+use crate::opening;
 use crate::protocol::{LogEntry, SeatPublic, ServerMsg, ViewDelta, refusal_code};
 use crate::store::{
     self, DiskHooks, EndStep, Journal, SeatRecord, SeatsFile, finish_ending, write_seats,
@@ -43,10 +43,14 @@ pub struct Room {
     pub id: u64,
     pub join_id: String,
     pub dir: PathBuf,
+    /// The life every player starts with.
+    pub life: i32,
     pub seats: Vec<SeatRecord>,
     pub phase: Phase,
     clients: HashMap<ClientId, ClientHandle>,
     next_client: ClientId,
+    /// How many lists each seat has sent, so that only the latest one's lookup is kept.
+    lists: HashMap<Seat, u64>,
     hooks: Arc<dyn DiskHooks>,
 }
 
@@ -67,68 +71,39 @@ pub fn record_header() -> Header {
     }
 }
 
-/// Initial state for a lobby game begun without decks (issue 10 brings decks and opening hands).
-pub fn default_start_state(seats: &[SeatRecord]) -> State {
-    let mut state = State::default();
-    for s in seats {
-        state.players.insert(
-            s.seat,
-            Player {
-                name: s.name.clone(),
-                life: 40,
-                out: false,
-                counters: BTreeMap::new(),
-                mana: BTreeMap::new(),
-                facts: BTreeMap::new(),
-            },
-        );
-    }
-    state.moment = Moment {
-        turn: 1,
-        active: Some(0),
-        step: String::new(),
-        priority: None,
-    };
-    state
-}
-
 impl Room {
-    pub fn new_lobby(
-        id: u64,
-        join_id: String,
-        dir: PathBuf,
-        seats: Vec<SeatRecord>,
-        hooks: Arc<dyn DiskHooks>,
-    ) -> Self {
+    pub fn new_lobby(dir: PathBuf, file: SeatsFile, hooks: Arc<dyn DiskHooks>) -> Self {
         Self {
-            id,
-            join_id,
+            id: file.id,
+            join_id: file.join_id,
+            life: file.life,
             dir,
-            seats,
+            seats: file.seats,
             phase: Phase::Lobby,
             clients: HashMap::new(),
             next_client: 1,
+            lists: HashMap::new(),
             hooks,
         }
     }
 
     pub fn new_running(
-        id: u64,
-        join_id: String,
         dir: PathBuf,
-        seats: Vec<SeatRecord>,
+        file: SeatsFile,
         table: Table,
         journal: Journal,
         hooks: Arc<dyn DiskHooks>,
     ) -> Self {
         Self {
-            id,
-            join_id,
+            id: file.id,
+            join_id: file.join_id,
+            life: file.life,
             dir,
-            seats,
+            seats: file.seats,
             phase: Phase::Running { table, journal },
             clients: HashMap::new(),
             next_client: 1,
+            lists: HashMap::new(),
             hooks,
         }
     }
@@ -147,6 +122,7 @@ impl Room {
             .map(|s| SeatPublic {
                 seat: s.seat,
                 name: s.name.clone(),
+                ready: s.deck.is_some(),
             })
             .collect()
     }
@@ -175,18 +151,68 @@ impl Room {
         }
         let seat = self.seats.len() as Seat;
         let mut candidate = self.seats.clone();
-        candidate.push(SeatRecord { seat, name, secret });
+        candidate.push(SeatRecord {
+            seat,
+            name,
+            secret,
+            deck: None,
+        });
+        self.save_seats(candidate)?;
+        Ok(seat)
+    }
+
+    /// Gives `seat` its deck, or takes it away while another is being looked up.
+    pub fn set_deck(&mut self, seat: Seat, deck: Option<Deck>) -> Result<(), (u16, &'static str)> {
+        if self.is_started() {
+            return Err((409, "the game has already begun"));
+        }
+        let mut candidate = self.seats.clone();
+        if let Some(s) = candidate.iter_mut().find(|s| s.seat == seat) {
+            if s.deck == deck {
+                return Ok(());
+            }
+            s.deck = deck;
+        }
+        self.save_seats(candidate)
+    }
+
+    /// Drops the seat's deck for a list now being looked up, and numbers that list.
+    pub fn new_list(&mut self, seat: Seat) -> Result<u64, (u16, &'static str)> {
+        self.set_deck(seat, None)?;
+        let number = self.lists.entry(seat).or_default();
+        *number += 1;
+        Ok(*number)
+    }
+
+    pub fn is_latest_list(&self, seat: Seat, number: u64) -> bool {
+        self.lists.get(&seat) == Some(&number)
+    }
+
+    fn save_seats(&mut self, seats: Vec<SeatRecord>) -> Result<(), (u16, &'static str)> {
         let sf = SeatsFile {
             id: self.id,
             join_id: self.join_id.clone(),
-            seats: candidate.clone(),
+            life: self.life,
+            seats,
         };
         if write_seats(&self.dir, &sf).is_err() {
             return Err((500, "could not save the table"));
         }
-        self.seats = candidate;
+        self.seats = sf.seats;
         self.broadcast_lobby();
-        Ok(seat)
+        Ok(())
+    }
+
+    fn lobby_message(&self, you: Seat) -> ServerMsg {
+        let mine = self.seats.iter().find(|s| s.seat == you);
+        ServerMsg::Lobby {
+            table: self.join_id.clone(),
+            life: self.life,
+            you,
+            yours: mine.and_then(|s| s.deck.as_ref()).map(opening::summary),
+            seats: self.public_seats(),
+            started: false,
+        }
     }
 
     /// Registers a WebSocket connection for `seat` and enqueues its initial `lobby` or `snapshot`
@@ -196,12 +222,7 @@ impl Room {
         self.next_client += 1;
         let (tx, rx) = mpsc::unbounded_channel();
         let initial = match &self.phase {
-            Phase::Lobby => vec![ServerMsg::Lobby {
-                table: self.join_id.clone(),
-                you: seat,
-                seats: self.public_seats(),
-                started: false,
-            }],
+            Phase::Lobby => vec![self.lobby_message(seat)],
             Phase::Running { table, .. } => vec![snapshot_for(table, seat)],
             Phase::Ended {
                 final_seq,
@@ -230,8 +251,8 @@ impl Room {
         self.clients.remove(&client_id);
     }
 
-    /// Begins the game from the lobby using the default starting state (40 life each, seat 0 on
-    /// turn 1, no cards). Writes the initial record unit to disk before changing memory.
+    /// Begins the game from the lobby: libraries shuffled, seven cards each and a player picked by
+    /// chance to go first. Writes the initial record unit to disk before changing memory.
     pub fn begin(&mut self, seed: u64) -> Result<Seq, (&'static str, &'static str)> {
         if self.is_ended() {
             return Err(("game_ended", "the game has ended"));
@@ -245,8 +266,14 @@ impl Room {
                 "at least two players are needed to begin",
             ));
         }
-        let start = default_start_state(&self.seats);
-        let Some(table) = Table::with_header(record_header(), start, seed) else {
+        if self.seats.iter().any(|s| s.deck.is_none()) {
+            return Err((
+                "not_ready",
+                "every player needs a deck before the game begins",
+            ));
+        }
+        let start = opening::state(&self.seats, self.life);
+        let Some(table) = Table::deal(record_header(), start, seed) else {
             return Err((
                 "not_enough_players",
                 "at least two players are needed to begin",
@@ -655,15 +682,8 @@ impl Room {
     }
 
     fn broadcast_lobby(&self) {
-        let seats = self.public_seats();
         for client in self.clients.values() {
-            let msg = ServerMsg::Lobby {
-                table: self.join_id.clone(),
-                you: client.seat,
-                seats: seats.clone(),
-                started: false,
-            };
-            send_msg(&client.tx, &msg);
+            send_msg(&client.tx, &self.lobby_message(client.seat));
         }
     }
 
@@ -863,6 +883,7 @@ fn prepare_action(
         | Action::Chance(_)
         | Action::Look(_)
         | Action::Reveal
+        | Action::Mulligan
         | Action::Stop(_)
         | Action::Shuffle(_) => {}
     }
@@ -895,13 +916,7 @@ pub fn recover_game(
             let _ = std::fs::remove_file(&run_path);
             if seats_path.exists() {
                 let sf = store::read_seats(dir, id)?;
-                return Ok(Some(Room::new_lobby(
-                    sf.id,
-                    sf.join_id,
-                    dir.to_path_buf(),
-                    sf.seats,
-                    hooks,
-                )));
+                return Ok(Some(Room::new_lobby(dir.to_path_buf(), sf, hooks)));
             }
             return Ok(None);
         }
@@ -916,10 +931,8 @@ pub fn recover_game(
         let journal = Journal::open_existing(dir, id, loaded.valid_len, hooks.clone())
             .map_err(|e| format!("{}: {e}", run_path.display()))?;
         return Ok(Some(Room::new_running(
-            sf.id,
-            sf.join_id,
             dir.to_path_buf(),
-            sf.seats,
+            sf,
             table,
             journal,
             hooks,
@@ -933,13 +946,7 @@ pub fn recover_game(
             return Ok(None);
         }
         let sf = store::read_seats(dir, id)?;
-        return Ok(Some(Room::new_lobby(
-            sf.id,
-            sf.join_id,
-            dir.to_path_buf(),
-            sf.seats,
-            hooks,
-        )));
+        return Ok(Some(Room::new_lobby(dir.to_path_buf(), sf, hooks)));
     }
 
     Ok(None)
