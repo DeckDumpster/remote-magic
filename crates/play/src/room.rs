@@ -26,6 +26,11 @@ pub type ClientId = u64;
 const PING_EVERY: Duration = Duration::from_secs(5);
 /// How long one may say nothing before it counts as lost.
 const SILENT_FOR: Duration = Duration::from_secs(15);
+/// How long a waiting table lasts with nobody having it open, in seconds.
+const KEPT_FOR: u64 = 60 * 60;
+/// How often the file of one that is open is told so, in seconds: a server that stops counts the
+/// hour from within this of stopping.
+const NOTED_EVERY: u64 = 60;
 
 struct ClientHandle {
     seat: Seat,
@@ -71,6 +76,12 @@ pub struct Room {
     away: Vec<Seat>,
     /// How many lists each seat has sent, so that only the latest one's lookup is kept.
     lists: HashMap<Seat, u64>,
+    /// The number of the latest list sent by any seat, so that none is used twice.
+    last_list: u64,
+    /// When the table was last known to be open, in the clock's seconds.
+    open_at: Option<u64>,
+    /// Whether the table is no more: left by all, or not opened for too long.
+    gone: bool,
     hooks: Arc<dyn DiskHooks>,
 }
 
@@ -109,6 +120,9 @@ impl Room {
             next_client: 1,
             away: Vec::new(),
             lists: HashMap::new(),
+            last_list: 0,
+            open_at: file.open_at,
+            gone: false,
             hooks,
         }
     }
@@ -131,8 +145,15 @@ impl Room {
             next_client: 1,
             away: Vec::new(),
             lists: HashMap::new(),
+            last_list: 0,
+            open_at: file.open_at,
+            gone: false,
             hooks,
         }
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.gone
     }
 
     pub fn is_started(&self) -> bool {
@@ -210,19 +231,21 @@ impl Room {
         self.save_seats(candidate)
     }
 
-    /// When the seat `person` holds here was taken, while the table still waits.
-    pub fn waiting_since(&self, person: &str) -> Option<u64> {
+    /// Where the seat `person` holds here last opened the table among all such, while the table
+    /// still waits.
+    pub fn waiting_last(&self, person: &str) -> Option<u64> {
         let held = self.seats.iter().find(|s| s.person == person);
         held.filter(|_| !self.is_started()).map(|s| s.joined)
     }
 
-    /// Seats `person`: the seat they already hold, or else the next in order (up to 4) while still
+    /// Seats `person`: the seat they already hold, or else the first free one (of 4) while still
     /// in the lobby. Without a name the seat is called by its place.
     pub fn join(
         &mut self,
         name: Option<String>,
         person: String,
         joined: u64,
+        now: Duration,
     ) -> Result<Seat, (u16, &'static str)> {
         if let Some(seat) = self.seat_of(&person) {
             return Ok(seat);
@@ -233,9 +256,14 @@ impl Room {
         if self.seats.len() >= 4 {
             return Err((409, "the table is full"));
         }
-        let seat = self.seats.len() as Seat;
+        let mut seat: Seat = 0;
+        while self.seats.iter().any(|s| s.seat == seat) {
+            seat += 1;
+        }
         let mut candidate = self.seats.clone();
-        candidate.push(SeatRecord {
+        // The seats stay in their order, which is the order of turns.
+        let at = candidate.partition_point(|s| s.seat < seat);
+        candidate.insert(at, SeatRecord {
             seat,
             name: name.unwrap_or_else(|| place_name(seat)),
             person,
@@ -243,6 +271,7 @@ impl Room {
             joined,
             deck: None,
         });
+        self.open_at = Some(now.as_secs());
         self.save_seats(candidate)?;
         Ok(seat)
     }
@@ -262,29 +291,91 @@ impl Room {
         self.save_seats(candidate)
     }
 
+    /// Frees `seat` while the table waits. Its connections are let go, and with the last seat the
+    /// table goes too.
+    pub fn leave(&mut self, seat: Seat) -> Result<(), (u16, &'static str)> {
+        if self.is_started() {
+            return Err((409, "the game has already begun"));
+        }
+        let mut seats = self.seats.clone();
+        seats.retain(|s| s.seat != seat);
+        if seats.is_empty() {
+            self.remove()?;
+        } else {
+            self.write(seats.clone())?;
+        }
+        self.seats = seats;
+        self.lists.remove(&seat);
+        self.clients.retain(|_, c| c.seat != seat);
+        self.broadcast_lobby();
+        Ok(())
+    }
+
+    fn remove(&mut self) -> Result<(), (u16, &'static str)> {
+        if store::remove_seats(&self.dir, self.id).is_err() {
+            return Err((500, "could not save the table"));
+        }
+        self.gone = true;
+        self.seats.clear();
+        Ok(())
+    }
+
+    /// Records that a waiting table is open now. A failed write is tried again at the next.
+    fn note_open(&mut self, now: Duration) {
+        if self.gone || !matches!(self.phase, Phase::Lobby) {
+            return;
+        }
+        self.open_at = Some(now.as_secs());
+        let _ = self.write(self.seats.clone());
+    }
+
     /// Drops the seat's deck for a list now being looked up, and numbers that list.
     pub fn new_list(&mut self, seat: Seat) -> Result<u64, (u16, &'static str)> {
         self.set_deck(seat, None)?;
-        let number = self.lists.entry(seat).or_default();
-        *number += 1;
-        Ok(*number)
+        self.last_list += 1;
+        self.lists.insert(seat, self.last_list);
+        Ok(self.last_list)
     }
 
     pub fn is_latest_list(&self, seat: Seat, number: u64) -> bool {
         self.lists.get(&seat) == Some(&number)
     }
 
-    fn save_seats(&mut self, seats: Vec<SeatRecord>) -> Result<(), (u16, &'static str)> {
+    fn write(&self, seats: Vec<SeatRecord>) -> Result<(), (u16, &'static str)> {
         let sf = SeatsFile {
             id: self.id,
             join_id: self.join_id.clone(),
             life: self.life,
             seats,
+            open_at: self.open_at,
         };
-        if write_seats(&self.dir, &sf).is_err() {
-            return Err((500, "could not save the table"));
+        write_seats(&self.dir, &sf).map_err(|_| (500, "could not save the table"))
+    }
+
+    fn save_seats(&mut self, seats: Vec<SeatRecord>) -> Result<(), (u16, &'static str)> {
+        self.write(seats.clone())?;
+        self.seats = seats;
+        self.broadcast_lobby();
+        Ok(())
+    }
+
+    /// Numbers the seats from 0 in their order, as a record has them, where seats that were left
+    /// have made gaps.
+    fn close_gaps(&mut self) -> Result<(), (u16, &'static str)> {
+        let mut seats = self.seats.clone();
+        for (number, s) in (0..).zip(&mut seats) {
+            s.seat = number;
         }
-        self.seats = sf.seats;
+        if seats == self.seats {
+            return Ok(());
+        }
+        self.write(seats.clone())?;
+        for client in self.clients.values_mut() {
+            let old = self.seats.iter().position(|s| s.seat == client.seat);
+            client.seat = old.map_or(client.seat, |at| seats[at].seat);
+        }
+        self.lists.clear();
+        self.seats = seats;
         self.broadcast_lobby();
         Ok(())
     }
@@ -301,9 +392,17 @@ impl Room {
         }
     }
 
-    /// Registers a WebSocket connection for `seat` and enqueues its initial `lobby` or `snapshot`
-    /// message atomically under the room lock so no updates are ever missed or reordered.
-    pub fn connect(&mut self, seat: Seat, now: Duration) -> Connected {
+    /// Registers a WebSocket connection for the seat `person` holds, if they still hold one, and
+    /// enqueues its initial `lobby` or `snapshot` message atomically under the room lock so no
+    /// updates are ever missed or reordered. `opened` numbers this opening of a waiting table.
+    pub fn connect(&mut self, person: &str, now: Duration, opened: u64) -> Option<Connected> {
+        let seat = self.seat_of(person)?;
+        if matches!(self.phase, Phase::Lobby) {
+            if let Some(s) = self.seats.iter_mut().find(|s| s.seat == seat) {
+                s.joined = opened;
+            }
+            self.note_open(now);
+        }
         let client_id = self.next_client;
         self.next_client += 1;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -345,16 +444,23 @@ impl Room {
         if !self.tell_away() {
             self.send_away(client_id);
         }
-        Connected {
+        Some(Connected {
             id: client_id,
             messages: rx,
             dropped,
-        }
+        })
     }
 
-    pub fn disconnect(&mut self, client_id: ClientId) {
-        self.clients.remove(&client_id);
+    pub fn disconnect(&mut self, client_id: ClientId, now: Duration) {
+        if self.clients.remove(&client_id).is_some() && self.clients.is_empty() {
+            self.note_open(now);
+        }
         self.tell_away();
+    }
+
+    /// The seat a connection is for, if the room has not let it go.
+    pub fn seat_of_client(&self, client_id: ClientId) -> Option<Seat> {
+        self.clients.get(&client_id).map(|c| c.seat)
     }
 
     /// Notes that a connection has said something.
@@ -364,11 +470,14 @@ impl Room {
         }
     }
 
-    /// Lets go of every connection that has been silent too long, and pings those due one.
-    pub fn tick(&mut self, now: Duration) {
-        if self.is_ended() {
-            return;
+    /// Lets go of every connection that has been silent too long, and pings those due one. A
+    /// waiting table that nobody has had open for an hour is removed. Returns whether the table is
+    /// no more.
+    pub fn tick(&mut self, now: Duration) -> bool {
+        if self.gone || self.is_ended() {
+            return self.gone;
         }
+        let open = !self.clients.is_empty();
         self.clients
             .retain(|_, c| now.saturating_sub(c.heard) < SILENT_FOR);
         for client in self.clients.values_mut() {
@@ -378,6 +487,22 @@ impl Room {
             }
         }
         self.tell_away();
+        if matches!(self.phase, Phase::Lobby) {
+            let seconds = now.as_secs();
+            match self.open_at {
+                // The last connection has just been let go.
+                _ if open && self.clients.is_empty() => self.note_open(now),
+                Some(at) if open && seconds < at + NOTED_EVERY => {}
+                Some(at) if !open && seconds < at + KEPT_FOR => {}
+                Some(_) if !open => {
+                    // Tried again at the next tick if the file will not go.
+                    let _ = self.remove();
+                }
+                // Open, or saved before tables were timed, whose hour starts now.
+                _ => self.note_open(now),
+            }
+        }
+        self.gone
     }
 
     fn now_away(&self) -> Vec<Seat> {
@@ -426,6 +551,9 @@ impl Room {
                 "not_ready",
                 "every player needs a deck before the game begins",
             ));
+        }
+        if self.close_gaps().is_err() {
+            return Err(("save_failed", "could not save the action"));
         }
         let start = opening::state(&self.seats, self.life);
         let Some(table) = Table::open(record_header(), start, seed) else {

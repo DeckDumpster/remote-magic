@@ -28,6 +28,10 @@ pub struct SeatsFile {
     #[serde(default = "commander_life")]
     pub life: i32,
     pub seats: Vec<SeatRecord>,
+    /// When the table was last known to be open, in the clock's seconds, which a table still
+    /// waiting is let go by.
+    #[serde(default)]
+    pub open_at: Option<u64>,
 }
 
 pub fn commander_life() -> i32 {
@@ -44,7 +48,8 @@ pub struct SeatRecord {
     /// Whether the player has changed the name themselves, which nothing else then writes over.
     #[serde(default)]
     pub chosen_name: bool,
-    /// Where this taking of a seat comes among all of them, the later the higher.
+    /// Where this seat's being taken, or its table last opened by it, comes among all of those,
+    /// the later the higher.
     #[serde(default)]
     pub joined: u64,
     /// The player's decks as one, once their lists have been read without a mistake.
@@ -158,6 +163,12 @@ pub fn read_seats(dir: &Path, id: u64) -> Result<SeatsFile, String> {
     let path = seats_path(dir, id);
     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Removes a waiting table's file, which is all there is of it.
+pub fn remove_seats(dir: &Path, id: u64) -> io::Result<()> {
+    fs::remove_file(seats_path(dir, id))?;
+    sync_dir(dir)
 }
 
 /// Serializes one action's lines as a single `\n\n`-terminated unit.

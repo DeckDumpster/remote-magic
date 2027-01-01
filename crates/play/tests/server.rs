@@ -414,6 +414,36 @@ fn deck_via_http(base: &str, join_id: &str, token: &str, lists: &[&str]) -> (u16
     (status, body)
 }
 
+fn leave_via_http(base: &str, join_id: &str, token: &str) -> u16 {
+    let resp = http_agent()
+        .post(&format!("{base}/api/tables/{join_id}/leave"))
+        .header("cookie", &cookie(token))
+        .send_empty()
+        .unwrap();
+    resp.status().as_u16()
+}
+
+/// The link of the waiting table the browser holding `token` is sent to.
+fn waiting_via_http(base: &str, token: &str) -> Option<String> {
+    let mut resp = http_agent()
+        .get(&format!("{base}/api/me"))
+        .header("cookie", &cookie(token))
+        .call()
+        .unwrap();
+    let text = resp.body_mut().read_to_string().unwrap();
+    let me: serde_json::Value = serde_json::from_str(&text).unwrap();
+    me["table"].as_str().map(str::to_string)
+}
+
+/// A waiting table made by the browser holding `token`.
+fn waiting_table(base: &str, token: &str) -> String {
+    let (status, body) = create_via_http(base, token, token);
+    assert_eq!(status, 201, "{body}");
+    serde_json::from_str::<CreateTableResp>(&body)
+        .unwrap()
+        .table
+}
+
 /// Gives each seat a deck of no cards, which nothing is looked up for.
 async fn ready(base: &str, join_id: &str, tokens: &[String]) {
     let (base, join_id) = (base.to_string(), join_id.to_string());
@@ -2841,17 +2871,6 @@ async fn a_seat_is_named_without_asking_and_the_last_waiting_one_is_told() {
         let names = info.seats.into_iter().map(|s| s.name);
         names.collect::<Vec<_>>()
     };
-    let waiting = |base: &str, token: &str| {
-        let mut resp = http_agent()
-            .get(&format!("{base}/api/me"))
-            .header("cookie", &cookie(token))
-            .call()
-            .unwrap();
-        let text = resp.body_mut().read_to_string().unwrap();
-        let me: serde_json::Value = serde_json::from_str(&text).unwrap();
-        me["table"].as_str().map(str::to_string)
-    };
-
     let base = format!("http://{}", live.addr);
     let (first, second) = tokio::task::spawn_blocking(move || {
         let create = |token: &str| {
@@ -2865,12 +2884,12 @@ async fn a_seat_is_named_without_asking_and_the_last_waiting_one_is_told() {
             let path = format!("/api/tables/{table}/join");
             assert_eq!(post(&base, &path, token, "{}").0, 200);
         };
-        assert_eq!(waiting(&base, "ck-bo"), None);
+        assert_eq!(waiting_via_http(&base, "ck-bo"), None);
         let (first, second) = (create("ck-ann"), create("ck-cy"));
         join(&second, "ck-bo");
         join(&first, "ck-bo");
         // The one joined last, not the one made last.
-        assert_eq!(waiting(&base, "ck-bo"), Some(format!("/table/{first}")));
+        assert_eq!(waiting_via_http(&base, "ck-bo"), Some(format!("/table/{first}")));
         assert_eq!(names(&base, &first), ["Player 1", "Player 2"]);
 
         let name = format!("/api/tables/{first}/name");
@@ -2891,26 +2910,253 @@ async fn a_seat_is_named_without_asking_and_the_last_waiting_one_is_told() {
         bo.wait_reply(id).await,
         ServerMsg::Reply { ok: true, .. }
     ));
+    // The one had open last, which need not be the one joined last.
+    let other = Client::connect(live.ws_url(&second, "ck-bo")).await;
+    let base = format!("http://{}", live.addr);
+    let link = format!("/table/{second}");
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(waiting_via_http(&base, "ck-bo"), Some(link));
+    })
+    .await
+    .unwrap();
+    other.close().await;
     live.stop();
 
-    // Both it and the order of the seats last a restart.
+    // Both it and which table was had open last outlast a restart.
     let (live, _) = LiveServer::start(config()).await;
     let base = format!("http://{}", live.addr);
     tokio::task::spawn_blocking(move || {
         let name = format!("/api/tables/{first}/name");
         assert_eq!(post(&base, &name, "ck-bo", r#"{"name":"Bobby"}"#).0, 204);
         assert_eq!(names(&base, &first), ["Player 1", "Robert"]);
-        assert_eq!(waiting(&base, "ck-bo"), Some(format!("/table/{first}")));
+        assert_eq!(
+            waiting_via_http(&base, "ck-bo"),
+            Some(format!("/table/{second}"))
+        );
 
         // A game that has begun is not waiting.
         for token in ["ck-ann", "ck-bo"] {
             assert_eq!(deck_via_http(&base, &first, token, &[""]).0, 200);
         }
         assert_eq!(begin_via_http(&base, &first, "ck-ann").0, 200);
-        assert_eq!(waiting(&base, "ck-bo"), Some(format!("/table/{second}")));
+        assert_eq!(waiting_via_http(&base, "ck-bo"), Some(format!("/table/{second}")));
         assert_eq!(post(&base, &name, "ck-bo", r#"{"name":"Bobby"}"#).0, 409);
     })
     .await
     .unwrap();
     live.stop();
+}
+
+#[tokio::test]
+async fn a_waiting_table_is_left_by_one_and_then_by_all() {
+    let dir = TempDir::new().unwrap();
+    let (live, _) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        ..Config::default()
+    })
+    .await;
+    let base = format!("http://{}", live.addr);
+    let table = {
+        let base = base.clone();
+        tokio::task::spawn_blocking(move || {
+            let table = waiting_table(&base, "ck-ann");
+            assert_eq!(join_via_http(&base, &table, "ck-bo", "Bo").0, 200);
+            table
+        })
+        .await
+        .unwrap()
+    };
+    ready(&base, &table, &["ck-bo".into()]).await;
+    let mut ann = Client::connect(live.ws_url(&table, "ck-ann")).await;
+    ann.recv().await;
+    let mut bo = Client::connect(live.ws_url(&table, "ck-bo")).await;
+    bo.recv().await;
+
+    // The first seat is left. Its connection is let go, and the other keeps name and deck.
+    let (at, join) = (base.clone(), table.clone());
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(leave_via_http(&at, &join, "ck-stranger"), 403);
+        assert_eq!(leave_via_http(&at, &join, "ck-ann"), 204);
+        assert_eq!(leave_via_http(&at, &join, "ck-ann"), 403);
+        assert_eq!(waiting_via_http(&at, "ck-ann"), None);
+    })
+    .await
+    .unwrap();
+    let ServerMsg::Lobby { you, seats, .. } = bo.recv().await else {
+        panic!("expected the table as it now waits");
+    };
+    assert_eq!((you, seats.len()), (1, 1));
+    assert_eq!((seats[0].name.as_str(), seats[0].ready), ("Bo", true));
+    let closed = async {
+        while let Some(Ok(frame)) = ann.ws.next().await {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("the connection of the seat that was left stays open");
+
+    // Another takes the free seat, and the game begins with the seats numbered from 0.
+    let (at, join) = (base.clone(), table.clone());
+    tokio::task::spawn_blocking(move || {
+        let (status, body) = join_via_http(&at, &join, "ck-cy", "Cy");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(serde_json::from_str::<JoinTableResp>(&body).unwrap().seat, 0);
+        // Left again, so that the seats have a gap as the game begins.
+        assert_eq!(leave_via_http(&at, &join, "ck-cy"), 204);
+        assert_eq!(join_via_http(&at, &join, "ck-dee", "Dee").0, 200);
+        assert_eq!(leave_via_http(&at, &join, "ck-dee"), 204);
+        assert_eq!(join_via_http(&at, &join, "ck-eve", "Eve").0, 200);
+        assert_eq!(join_via_http(&at, &join, "ck-fay", "Fay").0, 200);
+        assert_eq!(leave_via_http(&at, &join, "ck-eve"), 204);
+    })
+    .await
+    .unwrap();
+    ready(&base, &table, &["ck-fay".into()]).await;
+    let mut fay = Client::connect(live.ws_url(&table, "ck-fay")).await;
+    assert!(matches!(
+        fay.recv().await,
+        ServerMsg::Lobby { you: 2, .. }
+    ));
+    bo.send_msg(&ClientMsg::Begin { id: 1 }).await;
+    // Each connection is told its seat as the game has it.
+    for (client, seat, name) in [(&mut bo, 0, "Bo"), (&mut fay, 1, "Fay")] {
+        while !matches!(client.recv().await, ServerMsg::Snapshot { .. }) {}
+        let view = client.view.as_ref().unwrap();
+        assert_eq!(view.you, seat);
+        assert_eq!(view.players[&seat].name, name);
+    }
+    // And acts as that seat.
+    let id = fay.send_act(fay.last_seq, Action::Rename("Faye".into())).await;
+    assert!(matches!(
+        fay.wait_reply(id).await,
+        ServerMsg::Reply { ok: true, .. }
+    ));
+    assert!(matches!(bo.recv().await, ServerMsg::Reply { .. }));
+    while !matches!(bo.recv().await, ServerMsg::Update { .. }) {}
+    assert_eq!(bo.view.as_ref().unwrap().players[&1].name, "Faye");
+
+    // A begun game is not left this way. The last to leave a waiting one takes it along.
+    let (at, join) = (base.clone(), table.clone());
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(leave_via_http(&at, &join, "ck-bo"), 409);
+        let alone = waiting_table(&at, "ck-ann");
+        assert_eq!(leave_via_http(&at, &alone, "ck-ann"), 204);
+        assert_eq!(get_via_http(&at, &format!("/api/tables/{alone}")).0, 404);
+        assert_eq!(join_via_http(&at, &alone, "ck-bo", "Bo").0, 404);
+        assert_eq!(waiting_via_http(&at, "ck-ann"), None);
+    })
+    .await
+    .unwrap();
+    assert!(!store::seats_path(dir.path(), 2).exists());
+    live.stop();
+}
+
+#[tokio::test]
+async fn a_waiting_table_not_open_for_an_hour_is_gone() {
+    const HOUR: u64 = 3600;
+    let dir = TempDir::new().unwrap();
+    let hands = Arc::new(Hands::default());
+    let at = |seconds| *hands.0.lock().unwrap() = Duration::from_secs(seconds);
+    let config = || Config {
+        dir: dir.path().to_path_buf(),
+        clock: hands.clone(),
+        ..Config::default()
+    };
+    let there = async |live: &LiveServer, table: &str| {
+        let base = format!("http://{}", live.addr);
+        let path = format!("/api/tables/{table}");
+        let got = tokio::task::spawn_blocking(move || get_via_http(&base, &path));
+        got.await.unwrap().0 == 200
+    };
+    at(1000);
+    let (live, _) = LiveServer::start_by(config()).await;
+    let begun = live.server.create_started(make_game(2)).unwrap().join_id;
+    let base = format!("http://{}", live.addr);
+    let (unopened, closed, open) = tokio::task::spawn_blocking(move || {
+        let table = |token| waiting_table(&base, token);
+        (table("ck-ann"), table("ck-bo"), table("ck-cy"))
+    })
+    .await
+    .unwrap();
+    let mut left_open = Client::connect(live.ws_url(&open, "ck-cy")).await;
+    left_open.recv().await;
+    let mut shut = Client::connect(live.ws_url(&closed, "ck-bo")).await;
+    shut.recv().await;
+
+    // One is open for half an hour and then closed, one all along.
+    let mut now = 1000;
+    let mut until = async |end: u64, clients: &mut [&mut Client]| {
+        while now < end {
+            now = end.min(now + 14);
+            at(now);
+            live.server.tick().await;
+            for client in clients.iter_mut() {
+                client.pong().await;
+            }
+        }
+    };
+    until(1000 + HOUR / 2, &mut [&mut shut, &mut left_open]).await;
+    shut.close().await;
+    // Seen to have gone by the server once it is silent.
+    until(1000 + HOUR - 1, &mut [&mut left_open]).await;
+    assert!(there(&live, &unopened).await);
+    until(1000 + HOUR, &mut [&mut left_open]).await;
+    assert!(!there(&live, &unopened).await);
+    assert!(there(&live, &closed).await);
+    until(1000 + HOUR * 2, &mut [&mut left_open]).await;
+    assert!(!there(&live, &closed).await);
+    assert!(there(&live, &open).await);
+
+    // The server stops with it open, and is down for less than the hour it has from then.
+    let stopped = 1000 + HOUR * 2;
+    live.stop();
+    at(stopped + HOUR - NOTED);
+    let (live, report) = LiveServer::start_by(config()).await;
+    assert_eq!(report.loaded_tables, 2);
+    assert!(there(&live, &open).await);
+    live.stop();
+    // Down for the rest of it.
+    at(stopped + HOUR);
+    let (live, report) = LiveServer::start_by(config()).await;
+    assert_eq!(report.loaded_tables, 1);
+    assert!(!there(&live, &open).await);
+
+    // A day later the begun game is still there.
+    at(stopped + HOUR * 24);
+    live.server.tick().await;
+    assert!(there(&live, &begun).await);
+    live.stop();
+    let (live, report) = LiveServer::start_by(config()).await;
+    assert_eq!(report.loaded_tables, 1);
+    assert!(there(&live, &begun).await);
+    live.stop();
+}
+
+/// More than the note of an open table is ever behind, at the steps this test takes.
+const NOTED: u64 = 120;
+
+#[tokio::test]
+async fn a_table_saved_before_they_were_timed_has_its_hour_from_the_first_start() {
+    let dir = TempDir::new().unwrap();
+    let old = r#"{"id":1,"join_id":"old","seats":[{"seat":0,"name":"Ann","person":"someone"}]}"#;
+    std::fs::write(store::seats_path(dir.path(), 1), old).unwrap();
+    let hands = Arc::new(Hands::default());
+    let start = |seconds| {
+        *hands.0.lock().unwrap() = Duration::from_secs(seconds);
+        Server::open(Config {
+            dir: dir.path().to_path_buf(),
+            clock: hands.clone(),
+            ..Config::default()
+        })
+        .unwrap()
+        .1
+        .loaded_tables
+    };
+    assert_eq!(start(1_000_000), 1);
+    assert_eq!(start(1_000_000 + 3599), 1);
+    assert_eq!(start(1_000_000 + 3600), 0);
+    assert!(!store::seats_path(dir.path(), 1).exists());
 }

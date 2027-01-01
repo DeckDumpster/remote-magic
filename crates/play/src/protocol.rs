@@ -101,7 +101,7 @@ pub struct TableInfoResp {
 pub struct MeResp {
     /// The address of the deckdumpster that decks are read from, if one is set.
     pub deckdumpster: Option<String>,
-    /// The link of the waiting table the caller joined last, if they have a seat at any.
+    /// The link of the waiting table the caller had open last, if they have a seat at any.
     pub table: Option<String>,
 }
 

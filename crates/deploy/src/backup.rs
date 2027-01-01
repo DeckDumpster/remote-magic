@@ -294,7 +294,10 @@ fn games(dir: &Path) -> Result<BTreeMap<u64, Game>, String> {
         } else if !lines.is_empty() {
             games.insert(id, Game::Running(store::read_seats(dir, id)?, lines));
         } else if seats.exists() {
-            games.insert(id, Game::NotStarted(store::read_seats(dir, id)?));
+            let mut seats = store::read_seats(dir, id)?;
+            // A table that is open has this written over and over, which is no difference.
+            seats.open_at = None;
+            games.insert(id, Game::NotStarted(seats));
         }
     }
     Ok(games)
@@ -367,6 +370,8 @@ pub fn drill(
         .unpack(into)
         .map_err(at(&file))?;
 
+    // Read as restored, before the server lets go of a table that has waited too long.
+    let restored = games(into);
     let (_, report) = Server::open(Config {
         dir: into.to_path_buf(),
         ..Config::default()
@@ -377,7 +382,7 @@ pub fn drill(
             report.errors.join("; ")
         ));
     }
-    let restored = games(into)?;
+    let restored = restored?;
 
     if let Some(reference) = reference {
         let mut wrong = Vec::new();

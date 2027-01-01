@@ -1,4 +1,5 @@
 // Before the game: starting a table, joining one, and getting ready at it.
+import { hint } from "./hint.js";
 import { forget, kept, sent, spent } from "./open/decks.js";
 import { esc, PLAYER } from "./text.js";
 
@@ -10,6 +11,13 @@ const open = (html) => {
   root.hidden = false;
 };
 export const close = () => (root.hidden = true);
+
+// Says in a line why there is no table here, and offers another.
+export function gone(line) {
+  document.querySelector("#pop").hidden = true;
+  open(`<p role="alert">${esc(line)}</p><div class="row"><button type="button" class="go" data-new>Start a new table</button></div>`);
+  $("[data-new]").onclick = () => location.assign("/");
+}
 
 // Posts `body`, and gives back the answer, or one that says the server could not be reached. A
 // sign-in that has run out is renewed by loading the page again.
@@ -49,16 +57,19 @@ export async function start() {
   });
 }
 
-// At a table's address: takes the seat already held here, or the next one, or says in one line why
-// there is no taking a seat.
-export async function arrive(join, enter, say) {
+// At a table's address: takes the seat already held here, or a free one, or says in one line why
+// there is no taking a seat. `none` is told that there is no table.
+export async function arrive(join, enter, say, none) {
   const answer = await fetch(`/api/tables/${join}`).catch(() => null);
-  if (!answer?.ok) return say(answer ? "There is no such table." : "The server can't be reached.");
+  // A table that has ended is as gone as one never heard of.
+  if (answer?.status === 404 || answer?.status === 410) return none("There is no such table.");
+  if (!answer?.ok) return say("The server can't be reached.");
   const { started, seats, you } = await answer.json();
   if (you !== null) return enter();
   if (started) return say("The game has already begun.");
   if (seats.length >= 4) return say("The table is full.");
   const joined = await post(`/api/tables/${join}/join`, {});
+  if (joined.status === 404) return none("There is no such table.");
   if (!joined.ok) return say(await joined.text());
   enter();
 }
@@ -209,7 +220,7 @@ function theirDecks(join, address) {
   $("[data-signin]").onclick = () => window.open(`${address}/auth/login`, "_blank", "noopener");
   // Coming back, as from signing in there.
   const back = () => {
-    if (!root.hidden && !document.hidden) read();
+    if (!root.hidden && !document.hidden && $(".theirs")) read();
   };
   addEventListener("focus", back);
   addEventListener("visibilitychange", back);
@@ -247,6 +258,7 @@ function build(join, begin) {
   offer();
   // Another tab has been sent a deck, or has removed one.
   addEventListener("storage", () => {
+    if (!$(".sent")) return;
     yourDecks();
     offer();
   });
@@ -274,7 +286,14 @@ function mine(text) {
 }
 
 // Your name as the waiting table has it.
-export const myName = () => told?.seats[told.you].name ?? "";
+export const myName = () => told?.seats.find((s) => s.seat === told.you).name ?? "";
+
+// Gives up your seat at the waiting table, and goes to the start page.
+export async function leave() {
+  const answer = await post(`/api/tables/${told.table}/leave`, {});
+  if (answer.ok) return location.replace("/");
+  hint(await answer.text());
+}
 
 export function waiting(message, join, begin) {
   if (!told) build(join, begin);

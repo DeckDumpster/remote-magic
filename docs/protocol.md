@@ -37,7 +37,7 @@ The page at `/deck` needs no sign-in. It keeps the deck in the browser and goes 
 browser keeps the last eight, newest first; the same name sent again replaces the earlier one.
 
 The deck just sent is then given to the player's seat. Where they have one at a waiting table, `/`
-goes to the one joined last; otherwise it asks how much life, and the deck is given at the table
+goes to the one they had open last; otherwise it asks how much life, and the deck is given at the table
 that starts, or at a friend's whose link the same tab follows first.
 
 The name may be 200 characters and the list 32,000, both after decoding. A longer one, a link
@@ -100,7 +100,8 @@ Response (`200 OK`):
 { "deckdumpster": "https://deckdumpster.example", "table": "/table/<join_id>" }
 ```
 `deckdumpster` is the address decks are read from, or `null` where none is set. `table` is the link
-of the waiting table the caller took a seat at last, or `null` where they have a seat at none.
+of the waiting table the caller had open last (took a seat at, or opened a connection to), of those
+they have a seat at, or `null` where they have a seat at none.
 
 ### Create a table
 
@@ -126,6 +127,17 @@ Response (`201 Created`):
 ```
 
 Creates a lobby table seated with the creator at seat `0`.
+
+### How long a table waits
+
+A table whose game has not begun is removed once it has gone an hour with no connection from any of
+its seats, whether or not the server ran all that time. While one is connected, the server notes it
+in the table's file every minute, so a table open when the server stops has its hour from within a
+minute of then. One saved before tables were timed has its hour from the first start that finds it.
+A table whose game has begun is never removed this way.
+
+A table that is removed, by this or because its last seat was left, is from then on one the server
+does not have: `404` everywhere.
 
 ### Read lobby info
 
@@ -167,11 +179,20 @@ Response (`200 OK`):
 }
 ```
 
-Seats the caller in seat order (`1`, `2`, `3`) up to four seats. A person who already has a seat
+Seats the caller at the first free seat (`0` to `3`), up to four seats. A person who already has a seat
 here is answered with it, and with the name it goes by now, also once the table is full or the game
 has begun. Otherwise refused with `409 Conflict` if the
 table already has four seats or has already begun, `400 Bad Request` for an empty name, and
 `404 Not Found` if no such table exists. Connected lobby sockets receive an updated `lobby` message.
+
+### Leave a waiting table
+
+`POST /api/tables/{join_id}/leave`
+
+No body. Frees the caller's own seat, with its name and deck, and closes that seat's connections.
+The other seats keep their numbers, and are sent `lobby`. The last seat to leave takes the table
+with it. Response: `204 No Content`. `403 Forbidden` without a seat here, `404 Not Found`, `409
+Conflict` once the game has begun.
 
 ### Offer a seat a name
 
@@ -220,7 +241,9 @@ a wrong line. A seat is
 
 `POST /api/tables/{join_id}/begin`
 
-No body. Any seated player may begin once at least two players are seated and each has a deck. Commanders start in the
+No body. Any seated player may begin once at least two players are seated and each has a deck. Where
+seats that were left have made gaps, the seats are first numbered again from `0` in their order, and
+`lobby` tells each connection its number. Commanders start in the
 command zone, every other card in its owner's library, and each seat rolls a d20 for who chooses who
 goes first; seats tied for highest roll again until one is highest. Nothing is shuffled or dealt yet:
 the turn is 0 and nobody is active. Each seat's player fact `tokens`, the tokens its deck makes, is
@@ -344,7 +367,9 @@ Answers a `ping`. It carries no `id` and gets no reply.
 The server sends each connection a `ping` every 5 seconds, and closes one it has heard nothing from
 for 15. A page that has heard nothing for 15 seconds takes its connection as lost, and opens another
 a second later, asking `GET /api/tables/{join_id}` first: `410` means the game has ended, and says who ended it; `404` that the server does
-not have the table, which the page says while it goes on trying. What was
+not have the table. For a game the page says so while it goes on trying, as a damaged one may be
+repaired; a table that was still waiting is gone, so the page says so, offers a new one and stops.
+An answer whose `you` is `null` means the seat was left, which the page says, and it stops. What was
 sent and not answered is not sent again; the `snapshot` on return shows whether it counted.
 
 ### Server -> Client
