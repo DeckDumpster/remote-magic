@@ -1485,15 +1485,7 @@ fn a_creature_type_is_one_in_any_capitals_outlasts_the_turn_and_is_undone() {
     let off = act(&mut table, 1, take("knight"));
     assert!(types(&table).is_empty());
     assert_eq!(table.can_undo(0, first, None), Err(Refusal::ChangedAgain));
-    let back = act(
-        &mut table,
-        1,
-        Action::Undo {
-            line: off,
-            only: None,
-        },
-    );
-    assert!(back > off);
+    undo(&mut table, 1, off, None);
     assert_eq!(types(&table), ["Knight"]);
     undo(&mut table, 0, first, None);
     assert!(types(&table).is_empty());
