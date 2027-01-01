@@ -64,9 +64,9 @@ export const draw = (left) => (view) => {
     const entry = Object.entries(view.objects).find(([, o]) => o.zone === "library" && o.owner === view.you && o.place === place);
     if (entry) {
       const [id, o] = entry;
+      o.place = count(view, "hand", view.you);
       o.zone = "hand";
       o.controller = view.you;
-      o.place = count(view, "hand", view.you);
       view.objects[id] = o;
     } else {
       const library = unseen(view, "library", view.you);

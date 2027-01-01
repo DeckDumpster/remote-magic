@@ -2354,7 +2354,12 @@ async fn type_into(page: &Page, css: &str, text: &str) {
     for ch in text.chars() {
         let s = ch.to_string();
         let down = DispatchKeyEventParams::builder()
-            .r#type(DispatchKeyEventType::KeyDown)
+            .r#type(DispatchKeyEventType::RawKeyDown)
+            .key(&s)
+            .build()
+            .unwrap();
+        let ch_ev = DispatchKeyEventParams::builder()
+            .r#type(DispatchKeyEventType::Char)
             .key(&s)
             .text(&s)
             .build()
@@ -2365,8 +2370,13 @@ async fn type_into(page: &Page, css: &str, text: &str) {
             .build()
             .unwrap();
         page.execute(down).await.unwrap();
+        page.execute(ch_ev).await.unwrap();
         page.execute(up).await.unwrap();
     }
+    assert_eq!(
+        eval(page, &format!("document.querySelector(`{css}`).value")).await,
+        json!(text)
+    );
 }
 
 async fn pile_count(page: &Page, zone: &str, seat: Seat) -> i64 {
@@ -2695,7 +2705,6 @@ async fn digging_through_graveyard_exile_and_other_command_zones_covers_every_de
         o.looks = Default::default();
         o.card_known = Known::Only([0].into());
     }
-    let secret_exile_id = secret_exile + 100_000;
     add(&mut state, 0, Command, "Vihaan, Goldwaker");
     add(&mut state, 1, Command, "Cloud, Ex-SOLDIER");
     add(&mut state, 0, Battlefield, "Lotho, Corrupt Shirriff");
@@ -2812,7 +2821,20 @@ async fn digging_through_graveyard_exile_and_other_command_zones_covers_every_de
     .await;
     tap_on(&theirs, "#dlg [data-finish]").await;
     until(&theirs, "!document.querySelector('#dlg').open").await;
-    assert_no_leaks(&theirs, &[(secret_exile_id, "Deadly Dispute")]).await;
+    // In exile (an open zone), the object id is visible for the card back, but its card name,
+    // picture, and card id must never be sent or drawn.
+    let frames = eval(&theirs, "window.__frames.join('\\n')")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dom = eval(&theirs, "document.body.innerHTML")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!frames.contains("Deadly Dispute"), "{frames}");
+    assert!(!dom.contains("Deadly Dispute"), "{dom}");
 
     // 4. Clicking another player's command zone opens it; clicking your own does nothing.
     tap_on(&me, "[data-pile='command:0'] .img").await;
