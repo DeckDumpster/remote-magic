@@ -2514,6 +2514,21 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     assert_eq!(library, "33");
 }
 
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_name_field_starts_with_the_accounts_name() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let page = browser.new_page("about:blank").await.unwrap();
+    // The kit's fake provider names nobody, so the server's answer is put in here.
+    let named = r#"const real = window.fetch; window.fetch = async (url, options) =>
+      url === '/api/me' ? Response.json({ name: 'Ann Account' }) : real(url, options);"#;
+    page.evaluate_on_new_document(named).await.unwrap();
+    visit(&page, &format!("http://{}/", live.addr)).await;
+    let filled = "document.querySelector('#lobby [name=who]')?.value === 'Ann Account'";
+    until(&page, filled).await;
+}
+
 /// Records every incoming WebSocket text frame in `window.__frames` and tracks unanswered sends.
 const WATCH: &str = r#"(() => {
   const Real = WebSocket;

@@ -29,17 +29,12 @@ the page at four seats; the mock-up takes about 16 ms.
 
 With sign-in, only the members of one group can start or join a table, a seat belongs to the account,
 and only then may the server listen beyond this machine (`PLAY_ADDR` or `--addr`). The settings are
-[`dumpster-kit-oidc`](https://github.com/DeckDumpster/dumpster-kit)'s, read from the environment:
-
-- `PLAY_OIDC_ISSUER`: the provider's address
-- `PLAY_OIDC_CLIENT_ID` and `PLAY_OIDC_CLIENT_SECRET`: this site's client there
-- `PLAY_OIDC_REDIRECT_URL`: `<the site's address>/auth/callback`
-- `PLAY_OIDC_REQUIRED_GROUP`: the group a player must be in
-- `PLAY_OIDC_COOKIE_KEY`: at least 32 bytes, hex or base64, which signs the session cookie
-- `PLAY_OIDC_SESSION_TTL_SECS` and `PLAY_OIDC_BYPASS_PATHS`: optional, as the kit describes them
+those of [`dumpster-kit-oidc`](https://github.com/DeckDumpster/dumpster-kit/blob/v0.2.0/crates/dumpster-kit-oidc/src/config.rs),
+read from the environment as `PLAY_OIDC_*`, and are described there. The redirect address is the
+site's own followed by `/auth/callback`.
 
 With none of them set there is no sign-in. With only some, or a provider that can't be reached, the
-server does not start and says why.
+server does not start and says why, naming every setting still missing.
 
 Everything is Rust, except the page: plain HTML, CSS and JavaScript modules with no build step.
 

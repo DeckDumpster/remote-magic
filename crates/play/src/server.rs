@@ -23,7 +23,7 @@ use table::Table;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::identity::{self, Person, SignIn};
+use crate::identity::{self, Own, Person, SignIn};
 use crate::opening;
 use crate::protocol::{
     BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq, JoinTableReq,
@@ -215,7 +215,7 @@ impl Server {
     }
 
     /// The routes, refusing any site but `own`.
-    fn router(&self, own: Vec<String>) -> Router {
+    fn router(&self, own: Own) -> Router {
         let routes = Router::new()
             .route("/", get(serve_page))
             .route("/table/{join_id}", get(serve_page))
@@ -259,8 +259,10 @@ impl Server {
     /// Serves HTTP and WebSocket connections on `listener` until shutdown.
     pub async fn serve(self, listener: TcpListener) -> Result<(), String> {
         let own = match &self.inner.sign_in {
-            Some(sign_in) => vec![sign_in.origin.clone()],
-            None => local_origins(listener.local_addr().map_err(|e| e.to_string())?),
+            Some(sign_in) => Own::Site(sign_in.origin.clone()),
+            None => Own::Machine {
+                port: listener.local_addr().map_err(|e| e.to_string())?.port(),
+            },
         };
         axum::serve(listener, self.router(own))
             .await
@@ -278,20 +280,6 @@ impl Server {
     fn get_room(&self, join_id: &str) -> Option<Arc<AsyncMutex<Room>>> {
         self.inner.tables.lock().unwrap().get(join_id).cloned()
     }
-}
-
-/// The addresses a browser on this machine may have this server under, as `Origin` writes them.
-fn local_origins(addr: SocketAddr) -> Vec<String> {
-    let port = match addr.port() {
-        80 => String::new(),
-        port => format!(":{port}"),
-    };
-    let listening = match addr.ip() {
-        IpAddr::V4(ip) => ip.to_string(),
-        IpAddr::V6(ip) => format!("[{ip}]"),
-    };
-    let hosts = [&listening, "localhost", "127.0.0.1", "[::1]"];
-    hosts.map(|host| format!("http://{host}{port}")).into()
 }
 
 async fn me(person: Person) -> Json<MeResp> {

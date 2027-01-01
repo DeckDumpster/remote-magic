@@ -10,7 +10,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use dumpster_kit_oidc::{Oidc, OidcConfig, SessionUser};
 use sha2::{Digest, Sha256};
-use url::Url;
+use url::{Host, Url};
 
 /// The cookie that names a browser where there is no sign-in.
 pub const BROWSER_COOKIE: &str = "play_browser";
@@ -126,15 +126,37 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
         .map(|(_, value)| value.to_string())
 }
 
+/// The server's own address, as a browser's `Origin` may give it.
+#[derive(Debug)]
+pub(crate) enum Own {
+    /// The one address of a site with sign-in.
+    Site(String),
+    /// Without sign-in: this machine, by any of its own names, at the listening port.
+    Machine { port: u16 },
+}
+
+impl Own {
+    fn is(&self, origin: &str) -> bool {
+        match self {
+            Self::Site(site) => origin == site,
+            Self::Machine { port } => Url::parse(origin).is_ok_and(|url| {
+                let local = match url.host() {
+                    Some(Host::Domain(name)) => name == "localhost",
+                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
+                    None => false,
+                };
+                local && url.scheme() == "http" && url.port_or_known_default() == Some(*port)
+            }),
+        }
+    }
+}
+
 /// Refuses a request or socket that says it comes from a site other than `own`. A browser says so
 /// on every request that changes something and on every socket.
-pub(crate) async fn own_site(
-    State(own): State<Arc<Vec<String>>>,
-    req: Request,
-    next: Next,
-) -> Response {
+pub(crate) async fn own_site(State(own): State<Arc<Own>>, req: Request, next: Next) -> Response {
     let mut origins = req.headers().get_all(header::ORIGIN).iter();
-    if origins.any(|origin| !own.iter().any(|own| origin == own.as_str())) {
+    if origins.any(|origin| !origin.to_str().is_ok_and(|origin| own.is(origin))) {
         let said = "requests from other sites are refused";
         return (StatusCode::FORBIDDEN, said).into_response();
     }
@@ -144,6 +166,23 @@ pub(crate) async fn own_site(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_sign_in_only_this_machine_at_this_port_is_its_own() {
+        let own = Own::Machine { port: 80 };
+        for origin in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
+            assert!(own.is(origin), "{origin}");
+        }
+        for origin in [
+            "null",
+            "https://localhost",
+            "http://localhost:8080",
+            "http://localhost.evil.example",
+            "http://192.168.1.5",
+        ] {
+            assert!(!own.is(origin), "{origin}");
+        }
+    }
 
     #[test]
     fn a_signed_in_person_is_their_sub_and_has_the_accounts_name_if_any() {
