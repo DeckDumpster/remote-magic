@@ -1,2 +1,5 @@
 target/
 .runtime/
+.terraform/
+*.tfstate*
+*.tfplan
