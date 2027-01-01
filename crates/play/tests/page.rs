@@ -3679,8 +3679,12 @@ async fn pump(
                 sent.splice(at..at + was.len(), is);
             }
         }
-        let open = wire.wait_for(|w| *w != Wire::Silent).await.is_ok();
-        if !open || to.write_all(&sent).await.is_err() {
+        // What a silent wire held goes on only if it carries again: cut, it is lost.
+        let carries = wire
+            .wait_for(|w| *w != Wire::Silent)
+            .await
+            .is_ok_and(|w| *w == Wire::Carries);
+        if !carries || to.write_all(&sent).await.is_err() {
             break;
         }
     }
