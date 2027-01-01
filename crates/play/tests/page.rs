@@ -1,6 +1,7 @@
 //! The table page in a real browser. The browser tests are ignored by a plain `cargo test`;
 //! `gate.sh` runs them with `PLAY_CHROMIUM` naming its pinned Chrome.
 
+mod deckdumpster;
 mod games;
 mod scryfall;
 mod support;
@@ -44,11 +45,17 @@ struct Live {
 }
 
 async fn serve() -> Live {
+    serve_with(None).await
+}
+
+/// Serves with decks read from the deckdumpster at `deckdumpster`.
+async fn serve_with(deckdumpster: Option<String>) -> Live {
     let dir = TempDir::new().unwrap();
     let (server, _) = Server::open(Config {
         dir: dir.path().join("games"),
         seed: Some(1),
         scryfall: scryfall::saved(&dir.path().join("cards")),
+        deckdumpster,
         ..Config::default()
     })
     .unwrap();
@@ -2392,15 +2399,38 @@ async fn text(page: &Page, css: &str) -> String {
 const HELD: &str = "[...document.querySelectorAll('#hand .hc')].map((c) => c.dataset.ids)";
 const FIRST: &str = "#lobby .list:nth-child(1)";
 
+/// Pasting is there to be used.
+const PASTING: &str = "!!document.querySelector('#lobby textarea')?.checkVisibility()";
+
+/// Names the seat `page` holds, as deckdumpster's name for its player does.
+async fn call(page: &Page, name: &str) {
+    let js = format!(
+        "fetch(location.pathname.replace('/table/', '/api/tables/') + '/name', {{ method: 'POST', headers: {{ 'content-type': 'application/json' }}, body: JSON.stringify({{ name: {} }}) }}).then((a) => a.status)",
+        json!(name)
+    );
+    assert_eq!(eval(page, &js).await, json!(204));
+    until(page, &holds("#lobby .seats", name)).await;
+}
+
+/// Starts a table at `life` from the page that asks for it, and gives its link once it waits.
+async fn start_table(page: &Page, life: u32) -> String {
+    let asked = format!("#lobby [data-life=\"{life}\"]");
+    until(page, &there(&asked)).await;
+    tap_on(page, &asked).await;
+    until(page, PASTING).await;
+    eval(page, "location.href")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 /// Starts a table at `life` in `ann` and seats `bo` at its link, both waiting.
 async fn sit_down(at: SocketAddr, ann: &Browser, bo: &Browser, life: u32) -> (Page, Page) {
     let size = [1440, 800];
     let mine = open(ann, &format!("http://{at}/"), size).await;
-    until(&mine, "!!document.querySelector('#lobby [name=who]')").await;
-    paste(&mine, "#lobby [name=who]", "Ann").await;
-    tap_on(&mine, &format!("#lobby [value=\"{life}\"]")).await;
-    tap_on(&mine, "#lobby button.go").await;
-    until(&mine, "!!document.querySelector('#lobby .invite input')").await;
+    start_table(&mine, life).await;
+    call(&mine, "Ann").await;
 
     // The address is the link the button copies, and holds no secret.
     let keeping =
@@ -2411,16 +2441,15 @@ async fn sit_down(at: SocketAddr, ann: &Browser, bo: &Browser, life: u32) -> (Pa
     assert_eq!(eval(&mine, "location.hash").await, json!(""));
     let link = eval(&mine, "location.href").await;
 
+    // Opening the link is taking a seat: nothing is asked.
     let theirs = open(bo, link.as_str().unwrap(), size).await;
-    until(&theirs, "!!document.querySelector('#lobby [name=who]')").await;
-    paste(&theirs, "#lobby [name=who]", "Bo").await;
-    tap_on(&theirs, "#lobby button.go").await;
+    until(&theirs, PASTING).await;
+    call(&theirs, "Bo").await;
     until(
         &mine,
         "document.querySelectorAll('#lobby .seats li').length === 2",
     )
     .await;
-    until(&theirs, "!!document.querySelector('#lobby textarea')").await;
     (mine, theirs)
 }
 
@@ -2518,18 +2547,36 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     let bo = live.browser_keeping("other").await;
 
     let (mine, theirs) = sit_down(live.addr, &ann, &bo, 40).await;
+    // No deckdumpster is set, so its part is not there.
+    let picking = "document.querySelector('#lobby .pick').checkVisibility()";
+    assert_eq!(eval(&mine, picking).await, json!(false));
+    // A CSV's wrong rows are named by their lines. Its columns are found by their headers.
+    let csv = "Zone,Finish,Name,Edition,Collector Number,Count\n\
+        commander,foil,\"Vihaan, Goldwaker\",,,1\n\
+        mainboard,normal,\"Kongming, \"\"Sleeping Dragon\"\"\",,,1\n\
+        mainboard,normal,Shock,,,2\n\
+        sideboard,normal,\"Krenko, Mob Boss\",,,1\n";
+    paste(&mine, &format!("{FIRST} textarea"), csv).await;
+    tap_on(&mine, "#lobby [data-use]").await;
+    until(&mine, &holds("#lobby .wrong", "Line 3")).await;
+    assert_eq!(count(&mine, "#lobby .wrong li").await, 1);
+    let mended: Vec<_> = csv.lines().filter(|l| !l.contains("Kongming")).collect();
+    paste(&mine, &format!("{FIRST} textarea"), &mended.join("\n")).await;
+    tap_on(&mine, "#lobby [data-use]").await;
+    let three = "Ready: 3 cards. Commander: Vihaan, Goldwaker.";
+    until(&mine, &holds("#lobby .mine", three)).await;
     // Both wrong lines are named beside their box, and the player is not ready.
     let wrong = "1 Shock\nshock\n1 No Such Card";
     paste(&mine, &format!("{FIRST} textarea"), wrong).await;
     tap_on(&mine, "#lobby [data-use]").await;
     let two = "document.querySelectorAll('#lobby .wrong li').length === 2";
     until(&mine, two).await;
+    let ready = "document.querySelectorAll('#lobby .seats .ready').length";
+    until(&theirs, &format!("{ready} === 0")).await;
     let said = text(&mine, &format!("{FIRST} .wrong")).await;
     assert!(said.contains("Line 2") && said.contains("Line 3"), "{said}");
     let kept = format!("document.querySelector(`{FIRST} textarea`).value");
     assert_eq!(eval(&mine, &kept).await, json!(wrong));
-    let ready = "document.querySelectorAll('#lobby .seats .ready').length";
-    assert_eq!(eval(&theirs, ready).await, json!(0));
 
     // With Scryfall out of reach the page says so and keeps what was pasted.
     let unread = "1 Unreachable Card";
@@ -2596,12 +2643,9 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
     let (mine, theirs) = sit_down(live.addr, &browsers[0], &browsers[1], 40).await;
     let link = eval(&mine, "location.href").await;
     let mut pages = vec![mine, theirs];
-    for (browser, name) in browsers[2..].iter().zip(["Cy", "Dee"]) {
+    for browser in &browsers[2..] {
         let page = open(browser, link.as_str().unwrap(), [1440, 800]).await;
-        until(&page, "!!document.querySelector('#lobby [name=who]')").await;
-        paste(&page, "#lobby [name=who]", name).await;
-        tap_on(&page, "#lobby button.go").await;
-        until(&page, "!!document.querySelector('#lobby textarea')").await;
+        until(&page, PASTING).await;
         pages.push(page);
     }
     for page in &pages {
@@ -2637,21 +2681,6 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
         let active = format!(".seat.active[data-seat=\"{first}\"]");
         until(page, &format!("!!document.querySelector('{active}')")).await;
     }
-}
-
-#[tokio::test]
-#[ignore = "needs Chrome: gate.sh runs it"]
-async fn the_name_field_starts_with_the_accounts_name() {
-    let live = serve().await;
-    let browser = live.browser().await;
-    let page = browser.new_page("about:blank").await.unwrap();
-    // The kit's fake provider names nobody, so the server's answer is put in here.
-    let named = r#"const real = window.fetch; window.fetch = async (url, options) =>
-      url === '/api/me' ? Response.json({ name: 'Ann Account' }) : real(url, options);"#;
-    page.evaluate_on_new_document(named).await.unwrap();
-    visit(&page, &format!("http://{}/", live.addr)).await;
-    let filled = "document.querySelector('#lobby [name=who]')?.value === 'Ann Account'";
-    until(&page, filled).await;
 }
 
 /// Records every incoming WebSocket text frame in `window.__frames` and tracks unanswered sends.
@@ -4621,24 +4650,9 @@ async fn follow(page: &Page, url: &str) {
 /// Opens a deck's link, and waits to have been taken on to the table.
 async fn send_deck(page: &Page, addr: SocketAddr, name: &str, list: &str) {
     follow(page, &deck_link(addr, name, list)).await;
-    until(
-        page,
-        "location.pathname === '/' && !!document.querySelector('#lobby [name=who]')",
-    )
-    .await;
-}
-
-/// Takes a seat from the form `page` shows, and gives the table's link once it waits there.
-async fn take_seat(page: &Page, name: &str) -> String {
-    until(page, "!!document.querySelector('#lobby [name=who]')").await;
-    paste(page, "#lobby [name=who]", name).await;
-    tap_on(page, "#lobby button.go").await;
-    until(page, "!!document.querySelector('#lobby textarea')").await;
-    eval(page, "location.href")
-        .await
-        .as_str()
-        .unwrap()
-        .to_string()
+    // On to the question of life, or to the table where a seat is waiting.
+    let on = "location.pathname !== '/deck' && !!document.querySelector('#lobby [data-life], #lobby textarea')";
+    until(page, on).await;
 }
 
 fn boxed(list: &str) -> String {
@@ -4653,27 +4667,34 @@ async fn assert_ready(page: &Page, cards: &str) {
 
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
-async fn a_deck_sent_by_link_is_in_the_box_at_a_table_started_or_joined() {
+async fn play_this_deck_makes_a_seat_ready_at_a_new_table_a_friends_or_your_own() {
     let commander = include_str!("../../deck/tests/lists/commander.txt");
     let live = serve().await;
     let ann = live.browser().await;
     let bo = live.browser_keeping("other").await;
-    let mine = open(&ann, &format!("http://{}/", live.addr), SIZE).await;
-    let theirs = open(&bo, &format!("http://{}/", live.addr), SIZE).await;
+    let home = format!("http://{}/", live.addr);
+    let mine = open(&ann, &home, SIZE).await;
+    let theirs = open(&bo, &home, SIZE).await;
 
+    // With no seat waiting, the one question, and then ready.
     send_deck(&mine, live.addr, "Vihaan", commander).await;
-    let link = take_seat(&mine, "Ann").await;
+    assert_eq!(count(&mine, "#lobby input").await, 0);
+    let link = start_table(&mine, 40).await;
+    until(&mine, &holds("#lobby .mine", "Ready: 100 cards")).await;
     assert_eq!(eval(&mine, &boxed(FIRST)).await, json!(commander));
-    // Nothing is sent until the player asks.
-    let ready = "document.querySelectorAll('#lobby .seats .ready').length";
-    assert_eq!(number(&mine, ready).await, 0);
-    assert_ready(&mine, "100 cards").await;
 
+    // A friend's link followed instead takes the deck to their table.
     send_deck(&theirs, live.addr, "Vihaan", commander).await;
     visit(&theirs, &link).await;
-    take_seat(&theirs, "Bo").await;
-    assert_eq!(eval(&theirs, &boxed(FIRST)).await, json!(commander));
-    assert_ready(&theirs, "100 cards").await;
+    until(&theirs, &holds("#lobby .mine", "Ready: 100 cards")).await;
+
+    // With a seat waiting, to that table, with this deck for the one before.
+    send_deck(&mine, live.addr, "Shocks", "2 Shock").await;
+    assert_eq!(eval(&mine, "location.href").await, json!(link));
+    until(&mine, &holds("#lobby .mine", "Ready: 2 cards")).await;
+    // Once taken, it is not given again.
+    mine.reload().await.unwrap();
+    until(&mine, &holds("#lobby .mine", "Ready: 2 cards")).await;
 }
 
 #[tokio::test]
@@ -4686,7 +4707,8 @@ async fn two_packs_sent_one_after_the_other_fill_both_boxes() {
     let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
     send_deck(&page, live.addr, "Goblins", goblins).await;
     send_deck(&page, live.addr, "Soldiers", soldiers).await;
-    take_seat(&page, "Ann").await;
+    start_table(&page, 20).await;
+    until(&page, &holds("#lobby .mine", "Ready")).await;
 
     assert_eq!(eval(&page, &boxed(FIRST)).await, json!(soldiers));
     tap_on(&page, "#lobby [data-second]").await;
@@ -4706,6 +4728,7 @@ async fn a_deck_outlasts_signing_in_and_no_request_holds_its_list() {
     let (server, _) = Server::open(Config {
         dir: dir.path().join("games"),
         sign_in: Some(SignIn::discover(provider.config()).await.unwrap()),
+        scryfall: scryfall::saved(&dir.path().join("cards")),
         ..Config::default()
     })
     .unwrap();
@@ -4753,7 +4776,7 @@ async fn a_deck_outlasts_signing_in_and_no_request_holds_its_list() {
     let state = url.query_pairs().find(|(name, _)| name == "state").unwrap();
     let back = format!("http://{addr}/auth/callback?code={code}&state={}", state.1);
     visit(&page, &back).await;
-    take_seat(&page, "Ann").await;
+    start_table(&page, 40).await;
     assert_eq!(eval(&page, &boxed(FIRST)).await, json!(list));
 }
 
@@ -4768,7 +4791,7 @@ async fn the_last_eight_decks_are_kept_and_a_name_is_only_text() {
         send_deck(&page, live.addr, &format!("Deck {n}"), "1 Shock").await;
     }
     send_deck(&page, live.addr, html, "1 Shock").await;
-    let link = take_seat(&page, "Ann").await;
+    let link = start_table(&page, 40).await;
 
     // The ninth drops the oldest.
     let names = json!([
@@ -4780,7 +4803,7 @@ async fn the_last_eight_decks_are_kept_and_a_name_is_only_text() {
 
     // The same name again replaces the earlier one, as the newest.
     send_deck(&page, live.addr, "Deck 5", "2 Shock").await;
-    visit(&page, &link).await;
+    assert_eq!(eval(&page, "location.href").await, json!(link));
     until(&page, &format!("{} === '2 Shock'", boxed(FIRST))).await;
     let names = json!([
         "Deck 5", html, "Deck 8", "Deck 7", "Deck 6", "Deck 4", "Deck 3", "Deck 2"
@@ -4833,13 +4856,15 @@ async fn a_deck_sent_in_another_tab_appears_at_the_waiting_table() {
     let browser = live.browser().await;
     let home = format!("http://{}/", live.addr);
     let waiting = open(&browser, &home, SIZE).await;
-    take_seat(&waiting, "Ann").await;
+    start_table(&waiting, 40).await;
     assert_eq!(eval(&waiting, NAMED).await, json!([]));
     eval(&waiting, "window.__same = true").await;
 
     let other = open(&browser, &home, SIZE).await;
     send_deck(&other, live.addr, "Shocks", "1 Shock").await;
     until(&waiting, &format!("{NAMED}.join() === 'Shocks'")).await;
+    // The tab that was sent it has made the seat ready, which this one hears.
+    until(&waiting, &holds("#lobby .mine", "Ready: 1 cards")).await;
     assert_eq!(eval(&waiting, &boxed(FIRST)).await, json!("1 Shock"));
     assert_eq!(eval(&waiting, "window.__same").await, json!(true));
 }
@@ -4852,10 +4877,168 @@ async fn a_removed_deck_stays_removed() {
     let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
     send_deck(&page, live.addr, "Old", "1 Shock").await;
     send_deck(&page, live.addr, "New", "2 Shock").await;
-    take_seat(&page, "Ann").await;
+    start_table(&page, 40).await;
 
     tap_on(&page, "#lobby [aria-label=\"Remove Old\"]").await;
     until(&page, &format!("{NAMED}.join() === 'New'")).await;
     page.reload().await.unwrap();
     until(&page, &format!("{NAMED}.join() === 'New'")).await;
+}
+
+/// Signs `browser` in to the stand-in deckdumpster as `who`.
+async fn sign_in_there(browser: &Browser, there: &deckdumpster::StandIn, who: &str) {
+    let url = format!("{}/auth/login?who={who}", there.address);
+    let page = open(browser, &url, SIZE).await;
+    until(&page, &holds("body", "Signed in")).await;
+    page.close().await.unwrap();
+}
+
+/// The button for the deck of deckdumpster's with this id.
+fn their_deck(id: u32) -> String {
+    format!("#lobby [data-id=\"{id}\"]")
+}
+
+const PICKING: &str = "!!document.querySelector('#lobby .theirs [data-deck]')";
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_friends_link_is_one_click_from_ready_with_a_deck_of_ones_own() {
+    let dd = deckdumpster::StandIn::start().await;
+    let live = serve_with(Some(dd.address.clone())).await;
+    let ann = live.browser().await;
+    let bo = live.browser_keeping("other").await;
+    sign_in_there(&ann, &dd, "ann").await;
+    sign_in_there(&bo, &dd, "bo").await;
+
+    // Starting asks how much life and nothing else, with neither chosen.
+    let mine = open(&ann, &format!("http://{}/", live.addr), SIZE).await;
+    until(&mine, &there("#lobby [data-life]")).await;
+    assert_eq!(count(&mine, "#lobby [data-life]").await, 2);
+    assert_eq!(count(&mine, "#lobby input").await, 0);
+    tap_on(&mine, "#lobby [data-life=\"40\"]").await;
+    until(&mine, PICKING).await;
+    let link = eval(&mine, "location.href").await;
+    // Pasting is out of the way.
+    assert_eq!(eval(&mine, PASTING).await, json!(false));
+    until(&mine, &holds("#lobby .seats", "Ann of Dumpster (you)")).await;
+
+    // A name holding HTML is only text.
+    assert!(
+        text(&mine, &their_deck(1))
+            .await
+            .contains(deckdumpster::HTML)
+    );
+    assert_eq!(count(&mine, "#lobby img").await, 0);
+    assert_eq!(eval(&mine, "window.__ran ?? 0").await, json!(0));
+    assert!(text(&mine, &their_deck(1)).await.contains("Vihaan, Goldwaker"));
+
+    // One click to ready, and another deck takes its place.
+    tap_on(&mine, &their_deck(1)).await;
+    until(&mine, &holds("#lobby .mine", "Ready: 100 cards")).await;
+    tap_on(&mine, &their_deck(2)).await;
+    until(&mine, &holds("#lobby .mine", "Ready: 2 cards")).await;
+    let chosen = "[...document.querySelectorAll('#lobby [aria-pressed=true]')].map((b) => b.dataset.id).join()";
+    assert_eq!(eval(&mine, chosen).await, json!("2"));
+
+    // The box filters the many.
+    paste(&mine, "#lobby .filter", "shock").await;
+    eval(&mine, "document.querySelector('#lobby .filter').dispatchEvent(new Event('input'))").await;
+    let left = "[...document.querySelectorAll('#lobby .theirs li')].filter((li) => li.checkVisibility()).length";
+    assert_eq!(number(&mine, left).await, 1);
+
+    // The friend arrives, is seated and named, and is one click from ready.
+    let theirs = open(&bo, link.as_str().unwrap(), SIZE).await;
+    until(&theirs, PICKING).await;
+    assert_eq!(count(&theirs, "#lobby input:not([readonly], .filter)").await, 0);
+    assert_eq!(count(&theirs, "#lobby .theirs li").await, 1);
+    tap_on(&theirs, &their_deck(3)).await;
+    until(&theirs, &holds("#lobby .mine", "Ready: 3 cards")).await;
+    for page in [&mine, &theirs] {
+        until(page, &holds("#lobby .seats", "Bo")).await;
+        let ready = "document.querySelectorAll('#lobby .seats .ready').length === 2";
+        until(page, ready).await;
+    }
+
+    // A deck with a line the table can't read is put where it can be mended.
+    mine.bring_to_front().await.unwrap();
+    paste(&mine, "#lobby .filter", "").await;
+    eval(&mine, "document.querySelector('#lobby .filter').dispatchEvent(new Event('input'))").await;
+    tap_on(&mine, &their_deck(4)).await;
+    until(&mine, &holds("#lobby .wrong", "Line 2")).await;
+    assert_eq!(eval(&mine, &boxed(FIRST)).await, json!(deckdumpster::BAD));
+    until(&theirs, "document.querySelectorAll('#lobby .seats .ready').length === 1").await;
+
+    // A name changed in Settings is not written over.
+    settings(&mine).await;
+    call_yourself(&mine, "Annie").await;
+    until(&mine, &holds("#lobby .seats", "Annie (you)")).await;
+    mine.reload().await.unwrap();
+    until(&mine, PICKING).await;
+    // The name is offered again as the decks are read, and refused quietly.
+    tap_on(&mine, &their_deck(2)).await;
+    until(&mine, &holds("#lobby .mine", "Ready: 2 cards")).await;
+    assert!(text(&mine, "#lobby .seats").await.contains("Annie (you)"));
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn signing_in_to_deckdumpster_brings_the_decks_without_a_reload() {
+    let dd = deckdumpster::StandIn::start().await;
+    let live = serve_with(Some(dd.address.clone())).await;
+    let browser = live.browser().await;
+    let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
+    until(&page, &there("#lobby [data-life]")).await;
+    tap_on(&page, "#lobby [data-life=\"20\"]").await;
+    let button = "!!document.querySelector('#lobby [data-signin]')?.checkVisibility()";
+    until(&page, button).await;
+    until(&page, &holds("#lobby .seats", "Player 1")).await;
+    eval(&page, "window.__same = true").await;
+
+    tap_on(&page, "#lobby [data-signin]").await;
+    dd.signed_in().await;
+    page.bring_to_front().await.unwrap();
+    until(&page, PICKING).await;
+    assert_eq!(eval(&page, "window.__same").await, json!(true));
+    assert_eq!(eval(&page, button).await, json!(false));
+    until(&page, &holds("#lobby .seats", "Ann of Dumpster")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn without_decks_from_deckdumpster_a_line_says_why_and_pasting_works() {
+    let dd = deckdumpster::StandIn::start().await;
+    // A port nothing listens on.
+    let gone = {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", closed.local_addr().unwrap())
+    };
+    let cases = [
+        (gone, None, "deckdumpster can't be reached."),
+        (
+            dd.address.clone(),
+            Some("outsider"),
+            "deckdumpster can't be reached.",
+        ),
+        (
+            dd.address.clone(),
+            Some("new"),
+            "You have no decks in deckdumpster yet.",
+        ),
+    ];
+    for (n, (address, who, line)) in cases.into_iter().enumerate() {
+        let live = serve_with(Some(address)).await;
+        let browser = live.browser().await;
+        if let Some(who) = who {
+            sign_in_there(&browser, &dd, who).await;
+        }
+        let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
+        until(&page, &there("#lobby [data-life]")).await;
+        tap_on(&page, "#lobby [data-life=\"20\"]").await;
+        until(&page, &holds("#lobby .said", line)).await;
+        tap_on(&page, "#lobby summary").await;
+        paste(&page, &format!("{FIRST} textarea"), "1 Shock").await;
+        tap_on(&page, "#lobby [data-use]").await;
+        until(&page, &holds("#lobby .mine", "Ready: 1 cards")).await;
+        assert_eq!(count(&page, "#lobby [data-deck]").await, 0, "case {n}");
+    }
 }

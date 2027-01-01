@@ -74,6 +74,11 @@ pub struct Room {
     hooks: Arc<dyn DiskHooks>,
 }
 
+/// What a seat is called where nothing gives its player a name.
+pub fn place_name(seat: Seat) -> String {
+    format!("Player {}", u32::from(seat) + 1)
+}
+
 /// The standard record header written at line 0 of every game this server saves.
 pub fn record_header() -> Header {
     Header {
@@ -179,6 +184,7 @@ impl Room {
                 return Ok(());
             }
             s.name = name.to_string();
+            s.chosen_name = true;
         }
         self.save_seats(candidate)
             .map_err(|_| ("save_failed", "could not save the action".to_string()))
@@ -190,9 +196,34 @@ impl Room {
         held.map(|s| s.seat)
     }
 
+    /// Gives `seat` the name another site knows its player by, unless they have changed it
+    /// themselves.
+    pub fn offer_name(&mut self, seat: Seat, name: &str) -> Result<(), (u16, &'static str)> {
+        if self.is_started() {
+            return Err((409, "the game has already begun"));
+        }
+        let mut candidate = self.seats.clone();
+        match candidate.iter_mut().find(|s| s.seat == seat) {
+            Some(s) if !s.chosen_name && s.name != name => s.name = name.to_string(),
+            _ => return Ok(()),
+        }
+        self.save_seats(candidate)
+    }
+
+    /// When the seat `person` holds here was taken, while the table still waits.
+    pub fn waiting_since(&self, person: &str) -> Option<u64> {
+        let held = self.seats.iter().find(|s| s.person == person);
+        held.filter(|_| !self.is_started()).map(|s| s.joined)
+    }
+
     /// Seats `person`: the seat they already hold, or else the next in order (up to 4) while still
-    /// in the lobby.
-    pub fn join(&mut self, name: String, person: String) -> Result<Seat, (u16, &'static str)> {
+    /// in the lobby. Without a name the seat is called by its place.
+    pub fn join(
+        &mut self,
+        name: Option<String>,
+        person: String,
+        joined: u64,
+    ) -> Result<Seat, (u16, &'static str)> {
         if let Some(seat) = self.seat_of(&person) {
             return Ok(seat);
         }
@@ -206,8 +237,10 @@ impl Room {
         let mut candidate = self.seats.clone();
         candidate.push(SeatRecord {
             seat,
-            name,
+            name: name.unwrap_or_else(|| place_name(seat)),
             person,
+            chosen_name: false,
+            joined,
             deck: None,
         });
         self.save_seats(candidate)?;

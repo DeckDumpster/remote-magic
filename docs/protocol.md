@@ -29,16 +29,34 @@ Another site, such as deckdumpster, sends a player's deck by opening
 `https://play.dumpster.cards/deck#name=<the deck's name>&list=<the list>`
 
 with both values percent-encoded, as by `encodeURIComponent` (a space is `%20`; a `+` is a plus).
-The list is the text the deck box takes, headings and printings included, such as
-`1 Cloud, Planet's Champion (FIN) 552`. Everything is after the `#`, so no server is sent it, and
-the sender needs no access here.
+The list is what the deck box takes (see "Give a seat its deck"), headings and printings included, such as
+`1 Cloud, Planet's Champion (FIN) 552`. Everything is after the `#`, so no server is sent it with
+the link, and the sender needs no access here.
 
 The page at `/deck` needs no sign-in. It keeps the deck in the browser and goes on to `/`. The
 browser keeps the last eight, newest first; the same name sent again replaces the earlier one.
 
+The deck just sent is then given to the player's seat. Where they have one at a waiting table, `/`
+goes to the one joined last; otherwise it asks how much life, and the deck is given at the table
+that starts, or at a friend's whose link the same tab follows first.
+
 The name may be 200 characters and the list 32,000, both after decoding. A longer one, a link
 without a name or a list or with either blank, or one that does not decode, is refused on the page
 and nothing is kept.
+
+## Reading decks from deckdumpster
+
+With `PLAY_DECKDUMPSTER_URL` set, the page at a waiting table reads the player's decks from there, in
+the browser, with the player's own sign-in there (`credentials: "include"`). This server is never
+given that sign-in, only a list. What deckdumpster answers, which must let this site's origin read it
+with credentials:
+
+- `GET <address>/api/play/decks`: `{ "player": "Ann" | null, "decks": [{ "id": ..., "name": "...", "commander": "..." | null, "cards": 100 }] }`
+- `GET <address>/api/play/decks/{id}`: `{ "name": "...", "list": "..." }`, the list as the deck box takes it
+
+`401` means the player has not signed in there; the page offers `<address>/auth/login` in a new tab,
+and reads again whenever the player comes back to the table's tab. Any other failure is shown as
+deckdumpster not being reached. `player` is offered as the seat's name.
 
 ## HTTP
 
@@ -77,8 +95,12 @@ Your own player's `tokens` fact, which no other seat is sent, lists what your de
 
 `GET /api/me`
 
-Response (`200 OK`): `{ "name": "Alice" }`, the account's name, or `null` without sign-in or where
-the account has none. The page starts the name field with it.
+Response (`200 OK`):
+```json
+{ "deckdumpster": "https://deckdumpster.example", "table": "/table/<join_id>" }
+```
+`deckdumpster` is the address decks are read from, or `null` where none is set. `table` is the link
+of the waiting table the caller took a seat at last, or `null` where they have a seat at none.
 
 ### Create a table
 
@@ -86,9 +108,11 @@ the account has none. The page starts the name field with it.
 
 Request:
 ```json
-{ "name": "Alice", "life": 40 }
+{ "life": 40 }
 ```
-`life` is `40` (Commander, the default) or `20`; anything else is `400 Bad Request`.
+`life` is `40` (Commander) or `20`; anything else, or none, is `400 Bad Request`. `name` may be
+given. Without it the seat goes by the account's name, or where there is none by its place:
+`"Player 1"`.
 
 Response (`201 Created`):
 ```json
@@ -128,8 +152,9 @@ run, with who ended it: `{ "seat": 1, "name": "Bob" }`. Never says who holds a s
 
 Request:
 ```json
-{ "name": "Bob" }
+{}
 ```
+`name` may be given, and is taken as for a new table.
 
 Response (`200 OK`):
 ```json
@@ -148,6 +173,16 @@ has begun. Otherwise refused with `409 Conflict` if the
 table already has four seats or has already begun, `400 Bad Request` for an empty name, and
 `404 Not Found` if no such table exists. Connected lobby sockets receive an updated `lobby` message.
 
+### Offer a seat a name
+
+`POST /api/tables/{join_id}/name`
+
+For the caller's own seat: the name another site knows them by.
+
+Request: `{ "name": "Bob" }`. Response: `204 No Content`. The seat takes the name unless its player
+has changed it themselves with `rename`, which is kept. `400 Bad Request` for an empty name,
+`403 Forbidden` without a seat here, `404 Not Found`, `409 Conflict` once the game has begun.
+
 ### Give a seat its deck
 
 `POST /api/tables/{join_id}/deck`
@@ -158,6 +193,11 @@ Request: one or two pasted lists, played together as one deck.
 ```json
 { "lists": ["Commander\n1 Atraxa, Praetors' Voice\n\nDeck\n99 Forest"] }
 ```
+
+A list is text, or a CSV: one whose first line is a header naming `Count` and `Name`. Its columns are
+found by header, in any order: `Count`, `Name`, `Edition` (the set code), `Collector Number` and
+`Zone` (`commander`, `mainboard` or `sideboard`; empty is mainboard). Any other, `Foil` among them,
+is ignored. A wrong row is named by the line it starts on.
 
 Response (`200 OK`): what this seat is told of its own deck.
 ```json

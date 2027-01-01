@@ -238,19 +238,14 @@ impl Game {
 
         let ann = &pages[0];
         visit(ann, &format!("http://{}/", wires[0].addr)).await;
-        until(ann, &there("#lobby [name=who]")).await;
-        paste(ann, "#lobby [name=who]", NAMES[0]).await;
-        tap_on(ann, "#lobby [value=\"40\"]").await;
-        tap_on(ann, "#lobby button.go").await;
-        until(ann, &there("#lobby .invite input")).await;
+        start_table(ann, 40).await;
+        call(ann, NAMES[0]).await;
         let path = eval(ann, "location.pathname").await;
         for seat in 1..usize::from(seats) {
             let link = format!("http://{}{}", wires[seat].addr, path.as_str().unwrap());
             visit(&pages[seat], &link).await;
-            until(&pages[seat], &there("#lobby [name=who]")).await;
-            paste(&pages[seat], "#lobby [name=who]", NAMES[seat]).await;
-            tap_on(&pages[seat], "#lobby button.go").await;
-            until(&pages[seat], &there("#lobby textarea")).await;
+            until(&pages[seat], PASTING).await;
+            call(&pages[seat], NAMES[seat]).await;
         }
         for (seat, page) in (0..).zip(&pages) {
             send_lists(page, &[&list(seat)]).await;

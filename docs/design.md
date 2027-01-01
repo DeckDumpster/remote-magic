@@ -18,7 +18,7 @@ Two to four people open a link, each brings a deck from their own deckdumpster a
 
 ## Playing a game
 
-**Starting.** On a deck's page in deckdumpster, press **Play this deck**. Start a table, or join your friend's from their link. You can add a second deck, which is how jumpstart packs work. The table sets life to 40 or 20, puts commanders in the command zone, shuffles and deals seven. A mulligan is one button.
+**Starting.** Start a table, saying 40 life or 20, or open your friend's link, which seats you. Pick one of your decks from deckdumpster, or paste one; **Play this deck** on a deck's page there does both steps. You can add a second deck, which is how jumpstart packs work. The table puts commanders in the command zone, shuffles and deals seven. A mulligan is one button.
 
 **Actions.**
 
