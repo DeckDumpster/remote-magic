@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use record::{Known, Link, Object, ObjectId, Seat, State, Target, ZoneKind};
 
+use crate::reveal::REVEALED;
 use crate::{Refusal, board, fact, visible};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,7 +159,7 @@ pub(crate) fn renumber(state: &mut State, pile: &[ObjectId]) {
 }
 
 /// Moves one card, and says what object it then is; none for a token that is gone.
-fn place(
+pub(crate) fn place(
     state: &mut State,
     next: &mut ObjectId,
     by: Seat,
@@ -183,8 +184,11 @@ fn place(
         new = *next;
         *next += 1;
         card = fresh(card, id, to.zone);
-    } else if card.controller != seat {
-        card.facts.remove(board::POSITION);
+    } else {
+        card.facts.remove(REVEALED);
+        if card.controller != seat {
+            card.facts.remove(board::POSITION);
+        }
     }
     card.controller = seat;
     if !matches!(to.zone, ZoneKind::Hand | ZoneKind::Library) {
@@ -254,5 +258,5 @@ fn turn_down(card: &mut Object, by: Seat) {
     }
     card.card_known = mine;
     card.facts
-        .insert(board::FACE_DOWN.into(), fact(true, Known::All));
+        .insert(board::FACE_DOWN.into(), fact(by, Known::All));
 }
