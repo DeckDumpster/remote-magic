@@ -31,6 +31,12 @@ pub(crate) fn name_commanders(state: &mut State) {
     }
 }
 
+/// Whether the game's fact names a commander by this id.
+pub fn is_named(state: &State, id: ObjectId) -> bool {
+    let named = state.facts.get(COMMANDERS);
+    named.is_some_and(|f| f.value.get(id.to_string()).is_some())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayerChange {
@@ -158,13 +164,16 @@ impl PlayerChange {
                 if !state.players.contains_key(seat) {
                     return Err(Refusal::NoSuchSeat);
                 }
-                let card = visible(state, by, *commander)?;
-                if !card
-                    .facts
-                    .get("commander")
-                    .is_some_and(|f| sees(&f.known, by))
-                {
-                    return Err(Refusal::NotACommander);
+                // The id the game names a commander by is everyone's, wherever the card has gone.
+                if !is_named(state, *commander) {
+                    let card = visible(state, by, *commander)?;
+                    if !card
+                        .facts
+                        .get("commander")
+                        .is_some_and(|f| sees(&f.known, by))
+                    {
+                        return Err(Refusal::NotACommander);
+                    }
                 }
                 let root = root_of(*commander);
                 let player = state.players.get_mut(seat).unwrap();

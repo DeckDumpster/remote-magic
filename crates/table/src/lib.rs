@@ -49,7 +49,7 @@ pub use cards::{CardChange, Change};
 pub use chance::Chance;
 pub use combat::Combat;
 pub use look::{Dest, Look, Send};
-pub use make::Make;
+pub use make::{DeckToken, Make, TOKENS};
 pub use moves::{Move, Place, Source, To};
 pub use player::PlayerChange;
 pub use point::Point;
@@ -161,6 +161,7 @@ pub enum Refusal {
     TooFewSides,
     EmptyZone,
     LaterTurn,
+    NoSuchToken,
 }
 
 impl fmt::Display for Refusal {
@@ -193,6 +194,7 @@ impl fmt::Display for Refusal {
             Refusal::TooFewSides => "a die needs at least two sides",
             Refusal::EmptyZone => "that zone holds no cards",
             Refusal::LaterTurn => "put back the later turns first",
+            Refusal::NoSuchToken => "your deck makes no such token",
         })
     }
 }

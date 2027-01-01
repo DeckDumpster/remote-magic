@@ -233,11 +233,15 @@ impl Words<'_> {
             "commander_damage" => {
                 let (seat, life) = self.target(|p| p.life);
                 let whose = self.whose(seat);
+                // By the id the game names it by, the card may be gone.
+                let named = cards.first().and_then(|(id, _)| {
+                    let all = self.before.facts.get(player::COMMANDERS)?;
+                    all.value[id.to_string()]["name"].as_str()
+                });
+                let from = named.map_or_else(|| self.names(&cards), str::to_string);
                 format!(
-                    "{who} changed {whose} commander damage from {}: life {} to {}",
-                    self.names(&cards),
-                    life[0],
-                    life[1]
+                    "{who} changed {whose} commander damage from {from}: life {} to {}",
+                    life[0], life[1]
                 )
             }
             "commander_tax" => {

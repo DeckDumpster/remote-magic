@@ -29,6 +29,10 @@ export function hit(target) {
   if (mode === "attack") {
     if (id === undefined ? !rivals().includes(target.player) : !walker(id)) return hint("Click an opponent's portrait, or their planeswalker.");
     play.attack(ids, target);
+  } else if (mode === "attach") {
+    if (id === undefined) return hint("Click the card to attach it to.");
+    if (ids.includes(id)) return hint("Pick a different card.");
+    play.attach(ids, id);
   } else if (mode === "block") {
     if (id === undefined || !play.card(id).attacking) return hint("Click a creature that is attacking.");
     play.block(ids, id);
@@ -173,7 +177,7 @@ drawn.push(() => {
   for (const face of $$("#table .face")) face.classList.toggle("aimable", (mode === "attack" && rivals().includes(Number(face.dataset.face))) || mode === "point");
   for (const tile of $$("#table .tile[data-ids]")) {
     const id = Number(tile.dataset.ids.split(",").at(-1));
-    tile.classList.toggle("aimable", mode === "point" || (mode === "attack" && walker(id)) || (mode === "block" && play.card(id).attacking));
+    tile.classList.toggle("aimable", mode === "point" || (mode === "attack" && walker(id)) || (mode === "block" && play.card(id).attacking) || (mode === "attach" && !ui.aiming.ids.includes(id)));
   }
   arrows();
 });

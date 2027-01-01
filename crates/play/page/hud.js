@@ -15,20 +15,26 @@ export function hud(view, seat, size, portraits, zoom) {
       const from = commanders[id];
       return `<i style="--p:${from ? PLAYER[from.owner] : "var(--line)"}" ${tip(`${n} of 21 commander damage`, from ? `From ${from.name}` : "")}><b style="${from ? picture(portraits[from.owner]) : ""}"></b>${n}</i>`;
     })
-    .join("") + (p.counters?.poison ? `<i style="--p:#7bd66b" ${tip(`${p.counters.poison} of 10 poison`)}>☠ ${p.counters.poison}</i>` : "");
+    .join("") + Object.entries(p.counters ?? {})
+    .map(([counter, n]) => (counter === "poison" ? `<i style="--p:#7bd66b" ${tip(`${n} of 10 poison`)}>☠ ${n}</i>` : `<i style="--p:var(--line)" ${tip(`${n} ${counter}`)}>${esc(counter)} ${n}</i>`))
+    .join("");
   const hand = mine ? 0 : pile(view, "hand", seat).length;
   const label = zoom?.on ? "Show everyone" : `Zoom in on ${name}`;
-  return `<div class="facewrap"><div class="face" role="img" data-face="${seat}" style="--s:${size}px;--p:${PLAYER[seat]};${picture(portraits[seat])}" aria-label="${esc(name)}, ${p.life} life"><span class="lifeN">${p.life}</span></div></div>
+  return `<div class="facewrap"><button class="lifeB m" data-quick="${seat}:-1" aria-label="${esc(name)} loses 1 life">−</button><div class="face" role="img" data-face="${seat}" style="--s:${size}px;--p:${PLAYER[seat]};${picture(portraits[seat])}" aria-label="${esc(name)}, ${p.life} life"><span class="lifeN">${p.life}</span></div><button class="lifeB p" data-quick="${seat}:1" aria-label="${esc(name)} gains 1 life">+</button></div>
     <div class="who">${mine ? "" : `<span>${esc(name)}</span>`}${zoom ? `<button class="zoom icon" data-zoom="${seat}" aria-label="${esc(label)}" ${tip(label, `Key ${zoom.on ? "Esc" : zoom.key}`)}>${zoom.on ? BACK : EYE}</button>` : ""}${hits ? `<div class="cmdr">${hits}</div>` : ""}</div>
     ${mine ? "" : `<div class="backs" data-hand="${seat}" ${tip(`${hand} in hand`)}>${`<div class="back"></div>`.repeat(Math.min(hand, 9))}<b>${hand}</b></div>`}`;
 }
 
+// The card a pile shows: an emblem does not hide what else lies there.
+export const topOf = (cards) => cards.findLast((c) => !c?.emblem) ?? cards.at(-1);
+
 export function piles(view, seat) {
   const taxes = Object.values(view.players[seat].facts?.commander_tax?.value ?? {});
   const one = (zone, label) => {
-    const cards = pile(view, zone, seat), top = cards.at(-1);
+    const cards = pile(view, zone, seat), top = topOf(cards);
     const shows = zone !== "library" && top && !top.down;
-    const look = !cards.length ? "" : shows ? picture(top.art) : "background:var(--back)";
+    // Emblems alone have no picture and no back.
+    const look = !cards.length || top?.emblem ? "" : shows ? picture(top.art) : "background:var(--back)";
     const tax = zone === "command" && taxes.length ? `<em>tax ${taxes.join(", ")}</em>` : "";
     return `<div class="pile ${cards.length ? "" : "none"}" data-pile="${zone}:${seat}" aria-label="${esc(who(view, seat))}: ${label}, ${cards.length}"><div class="img" style="${look}"></div><b>${cards.length}</b>${tax}<span>${label}</span></div>`;
   };

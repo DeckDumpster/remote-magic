@@ -115,6 +115,29 @@ export const counter = (ids, name, to) =>
     if (!to[n]) delete o.counters[name];
   });
 
+export const boost = (ids, to) => each(ids, (o, n) => put(o, "boost", to[n][0] || to[n][1] ? to[n] : undefined));
+
+export const damage = (ids, to) => each(ids, (o, n) => (o.damage = to[n]));
+
+// `lasts` is as the view has it, or null to take the marker off.
+export const mark = (ids, name, lasts) =>
+  each(ids, (o) => {
+    const markers = { ...o.facts?.markers?.value };
+    if (lasts) markers[name] = lasts;
+    else delete markers[name];
+    put(o, "markers", Object.keys(markers).length ? markers : undefined);
+  });
+
+export const note = (ids, text) => each(ids, (o) => put(o, "note", text || undefined));
+
+export const life = (seat, to) => (view) => (view.players[seat].life = to);
+
+export const playerCounter = (seat, name, to) => (view) => {
+  const counters = { ...view.players[seat].counters, [name]: to };
+  if (!to) delete counters[name];
+  view.players[seat].counters = counters;
+};
+
 const loose = (o) => (o.links = (o.links ?? []).filter((l) => l.name !== "attached_to"));
 
 export const attach = (ids, host) => (view, now) =>

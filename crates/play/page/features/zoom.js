@@ -17,7 +17,8 @@ let before = null;
 addEventListener("click", (event) => {
   if (event.detail < 2) before = ui.zoom;
   const to = event.target.closest("[data-zoom]");
-  if (to) toggle(Number(to.dataset.zoom));
+  // A portrait in a strip opens its life menu instead.
+  if (to && !event.target.closest(".face, [data-quick]")) toggle(Number(to.dataset.zoom));
 });
 addEventListener("dblclick", (event) => {
   const board = event.target.closest("#opps .field");
