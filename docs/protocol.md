@@ -10,7 +10,8 @@ A seat belongs to a person, and no request, answer or address names one by a sec
 
 - **With sign-in** (the `PLAY_OIDC_*` settings of `dumpster-kit-oidc`), the person is the signed-in
   account's `sub`, carried by the kit's session cookie. The kit's `/auth/login`, `/auth/callback`,
-  `/auth/logout` and `/signed-out` are served, and everything else needs a session of an account in
+  `/auth/logout` and `/signed-out` are served, as are `/healthz`, `/deck` and the files of
+  `/page/open/`, and everything else needs a session of an account in
   the required group: without one, a `GET` is sent to sign in (`303`) and back again, and anything
   else is `401`; outside the group, everything is `403` with the kit's "Access denied" page.
 - **Without sign-in**, the person is the browser, known by the `play_browser` cookie (`HttpOnly`,
@@ -20,6 +21,24 @@ A seat belongs to a person, and no request, answer or address names one by a sec
 Either way, a request or socket whose `Origin` is not the server's own is `403` before anything
 else: the origin of `PLAY_OIDC_REDIRECT_URL` with sign-in, this machine's own addresses and port
 without.
+
+## Receiving a deck
+
+Another site, such as deckdumpster, sends a player's deck by opening
+
+`https://play.dumpster.cards/deck#name=<the deck's name>&list=<the list>`
+
+with both values percent-encoded, as by `encodeURIComponent` (a space is `%20`; a `+` is a plus).
+The list is the text the deck box takes, headings and printings included, such as
+`1 Cloud, Planet's Champion (FIN) 552`. Everything is after the `#`, so no server is sent it, and
+the sender needs no access here.
+
+The page at `/deck` needs no sign-in. It keeps the deck in the browser and goes on to `/`. The
+browser keeps the last eight, newest first; the same name sent again replaces the earlier one.
+
+The name may be 200 characters and the list 32,000, both after decoding. A longer one, a link
+without a name or a list or with either blank, or one that does not decode, is refused on the page
+and nothing is kept.
 
 ## HTTP
 

@@ -18,11 +18,12 @@ use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
     MouseButton,
 };
-use chromiumoxide::cdp::browser_protocol::network::SetCookieParams;
+use chromiumoxide::cdp::browser_protocol::network::{EventRequestWillBeSent, SetCookieParams};
 use chromiumoxide::layout::Point;
 use chromiumoxide::{Browser, BrowserConfig, Page};
+use dumpster_kit_oidc::testing::{FakeProvider, TokenSpec};
 use futures_util::StreamExt;
-use play::{BROWSER_COOKIE, Config, Server, StartedTable, parse_listen_addr};
+use play::{BROWSER_COOKIE, Config, Server, SignIn, StartedTable, parse_listen_addr};
 use record::ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library};
 use record::{Fact, Known, Link, ObjectId, Seat, State, Target};
 use serde::Deserialize;
@@ -4194,4 +4195,271 @@ async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
         assert_eq!(count(page, "#side [data-back]").await, 0);
         tap_on(page, "[data-log]").await;
     }
+}
+
+const SECOND: &str = "#lobby .list:nth-child(2)";
+const NAMED: &str =
+    "[...document.querySelectorAll('#lobby .sent [data-put]')].map((b) => b.textContent)";
+
+/// The link deckdumpster opens, with both values percent-encoded.
+fn deck_link(addr: SocketAddr, name: &str, list: &str) -> String {
+    let encoded = |text: &str| -> String {
+        let bytes = text.bytes().map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        });
+        bytes.collect()
+    };
+    let (name, list) = (encoded(name), encoded(list));
+    format!("http://{addr}/deck#name={name}&list={list}")
+}
+
+/// Goes to `url` without waiting for it to load, as `/deck` leaves before it has.
+async fn follow(page: &Page, url: &str) {
+    let js = format!(
+        "window.__left = true; setTimeout(() => location.assign({}))",
+        json!(url)
+    );
+    eval(page, &js).await;
+    until(page, "!window.__left").await;
+}
+
+/// Opens a deck's link, and waits to have been taken on to the table.
+async fn send_deck(page: &Page, addr: SocketAddr, name: &str, list: &str) {
+    follow(page, &deck_link(addr, name, list)).await;
+    until(
+        page,
+        "location.pathname === '/' && !!document.querySelector('#lobby [name=who]')",
+    )
+    .await;
+}
+
+/// Takes a seat from the form `page` shows, and gives the table's link once it waits there.
+async fn take_seat(page: &Page, name: &str) -> String {
+    until(page, "!!document.querySelector('#lobby [name=who]')").await;
+    paste(page, "#lobby [name=who]", name).await;
+    tap_on(page, "#lobby button.go").await;
+    until(page, "!!document.querySelector('#lobby textarea')").await;
+    eval(page, "location.href")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn boxed(list: &str) -> String {
+    format!("document.querySelector(`{list} textarea`)?.value")
+}
+
+async fn assert_ready(page: &Page, cards: &str) {
+    tap_on(page, "#lobby [data-use]").await;
+    let ready = format!("Ready: {cards}");
+    until(page, &holds("#lobby .mine", &ready)).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_deck_sent_by_link_is_in_the_box_at_a_table_started_or_joined() {
+    let commander = include_str!("../../deck/tests/lists/commander.txt");
+    let live = serve().await;
+    let ann = live.browser().await;
+    let bo = live.browser_keeping("other").await;
+    let mine = open(&ann, &format!("http://{}/", live.addr), SIZE).await;
+    let theirs = open(&bo, &format!("http://{}/", live.addr), SIZE).await;
+
+    send_deck(&mine, live.addr, "Vihaan", commander).await;
+    let link = take_seat(&mine, "Ann").await;
+    assert_eq!(eval(&mine, &boxed(FIRST)).await, json!(commander));
+    // Nothing is sent until the player asks.
+    let ready = "document.querySelectorAll('#lobby .seats .ready').length";
+    assert_eq!(number(&mine, ready).await, 0);
+    assert_ready(&mine, "100 cards").await;
+
+    send_deck(&theirs, live.addr, "Vihaan", commander).await;
+    visit(&theirs, &link).await;
+    take_seat(&theirs, "Bo").await;
+    assert_eq!(eval(&theirs, &boxed(FIRST)).await, json!(commander));
+    assert_ready(&theirs, "100 cards").await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn two_packs_sent_one_after_the_other_fill_both_boxes() {
+    let goblins = include_str!("../../deck/tests/lists/goblins.txt");
+    let soldiers = include_str!("../../deck/tests/lists/soldiers.txt");
+    let live = serve().await;
+    let browser = live.browser().await;
+    let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
+    send_deck(&page, live.addr, "Goblins", goblins).await;
+    send_deck(&page, live.addr, "Soldiers", soldiers).await;
+    take_seat(&page, "Ann").await;
+
+    assert_eq!(eval(&page, &boxed(FIRST)).await, json!(soldiers));
+    tap_on(&page, "#lobby [data-second]").await;
+    tap_on(&page, "#lobby .sent li:nth-child(2) [data-put]").await;
+    assert_eq!(eval(&page, &boxed(FIRST)).await, json!(soldiers));
+    assert_eq!(eval(&page, &boxed(SECOND)).await, json!(goblins));
+    assert_ready(&page, "40 cards").await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_deck_outlasts_signing_in_and_no_request_holds_its_list() {
+    let dir = TempDir::new().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let provider =
+        FakeProvider::start_with_redirect(&format!("http://{addr}/auth/callback")).await;
+    let (server, _) = Server::open(Config {
+        dir: dir.path().join("games"),
+        sign_in: Some(SignIn::discover(provider.config()).await.unwrap()),
+        ..Config::default()
+    })
+    .unwrap();
+    tokio::spawn(server.serve(listener));
+
+    let browser = browser_in(dir.path().join("chrome")).await;
+    let page = open(&browser, "about:blank", SIZE).await;
+    let mut events = page
+        .event_listener::<EventRequestWillBeSent>()
+        .await
+        .unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let kept = sent.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.next().await {
+            let mut request = serde_json::to_value(&event.request).unwrap();
+            // The browser keeps what follows the `#` to itself.
+            request.as_object_mut().unwrap().remove("urlFragment");
+            kept.lock().unwrap().push(request);
+        }
+    });
+
+    let list = "1 Vihaan, Goldwaker\n99 Mountain";
+    follow(&page, &deck_link(addr, "Vihaan", list)).await;
+    // The provider has no page of its own; the account is approved here instead.
+    let away = "(location.pathname === '/authorize' || location.protocol === 'chrome-error:') && document.readyState === 'complete'";
+    until(&page, away).await;
+    let requests: Vec<Value> = sent.lock().unwrap().clone();
+    let urls: Vec<&str> = requests.iter().map(|r| r["url"].as_str().unwrap()).collect();
+    for path in ["/deck", "/page/open/deck.js", "/page/open/decks.js"] {
+        let url = format!("http://{addr}{path}");
+        assert!(urls.contains(&url.as_str()), "{urls:?}");
+    }
+    for request in &requests {
+        let all = request.to_string();
+        assert!(!all.contains("Mountain") && !all.contains("list="), "{all}");
+    }
+
+    let authorize = urls.iter().find(|url| url.contains("/authorize?")).unwrap();
+    let code = provider.authorize(authorize, TokenSpec::default());
+    let url = url::Url::parse(authorize).unwrap();
+    let state = url.query_pairs().find(|(name, _)| name == "state").unwrap();
+    let back = format!("http://{addr}/auth/callback?code={code}&state={}", state.1);
+    visit(&page, &back).await;
+    take_seat(&page, "Ann").await;
+    assert_eq!(eval(&page, &boxed(FIRST)).await, json!(list));
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_last_eight_decks_are_kept_and_a_name_is_only_text() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
+    let html = "<img src=x onerror=\"window.__ran = 1\"> & 100% + more";
+    for n in 1..9 {
+        send_deck(&page, live.addr, &format!("Deck {n}"), "1 Shock").await;
+    }
+    send_deck(&page, live.addr, html, "1 Shock").await;
+    let link = take_seat(&page, "Ann").await;
+
+    // The ninth drops the oldest.
+    let names = json!([
+        html, "Deck 8", "Deck 7", "Deck 6", "Deck 5", "Deck 4", "Deck 3", "Deck 2"
+    ]);
+    assert_eq!(eval(&page, NAMED).await, names);
+    assert_eq!(count(&page, "#lobby img").await, 0);
+    assert_eq!(eval(&page, "window.__ran ?? 0").await, json!(0));
+
+    // The same name again replaces the earlier one, as the newest.
+    send_deck(&page, live.addr, "Deck 5", "2 Shock").await;
+    visit(&page, &link).await;
+    until(&page, &format!("{} === '2 Shock'", boxed(FIRST))).await;
+    let names = json!([
+        "Deck 5", html, "Deck 8", "Deck 7", "Deck 6", "Deck 4", "Deck 3", "Deck 2"
+    ]);
+    assert_eq!(eval(&page, NAMED).await, names);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_damaged_or_overlong_link_says_so_and_keeps_nothing() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let home = format!("http://{}/", live.addr);
+    let page = open(&browser, &home, SIZE).await;
+    // The most that is taken of each.
+    let (name, list) = ("n".repeat(200), "x".repeat(32_000));
+    send_deck(&page, live.addr, &name, &list).await;
+    let before = eval(&page, "localStorage.getItem('decks')").await;
+    assert!(before.as_str().unwrap().contains(&name));
+
+    let deck = format!("http://{}/deck", live.addr);
+    let damaged = [
+        "",
+        "#name=A",
+        "#list=1%20Shock",
+        "#name=&list=1%20Shock",
+        "#name=A&list=",
+        "#name=A&list=1%20Shock%2",
+        "#name=%FF&list=1%20Shock",
+    ];
+    let damaged = damaged.map(|fragment| (format!("{deck}{fragment}"), "damaged"));
+    let long = [
+        deck_link(live.addr, "A", &format!("{list}x")),
+        deck_link(live.addr, &format!("{name}n"), "1 Shock"),
+    ];
+    for (url, said) in damaged.into_iter().chain(long.map(|url| (url, "too long"))) {
+        follow(&page, &url).await;
+        until(&page, &holds("[role=status]", said)).await;
+        assert_eq!(eval(&page, "location.pathname").await, json!("/deck"));
+        let after = eval(&page, "localStorage.getItem('decks')").await;
+        assert_eq!(after, before, "{said}");
+        visit(&page, &home).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_deck_sent_in_another_tab_appears_at_the_waiting_table() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let home = format!("http://{}/", live.addr);
+    let waiting = open(&browser, &home, SIZE).await;
+    take_seat(&waiting, "Ann").await;
+    assert_eq!(eval(&waiting, NAMED).await, json!([]));
+    eval(&waiting, "window.__same = true").await;
+
+    let other = open(&browser, &home, SIZE).await;
+    send_deck(&other, live.addr, "Shocks", "1 Shock").await;
+    until(&waiting, &format!("{NAMED}.join() === 'Shocks'")).await;
+    assert_eq!(eval(&waiting, &boxed(FIRST)).await, json!("1 Shock"));
+    assert_eq!(eval(&waiting, "window.__same").await, json!(true));
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_removed_deck_stays_removed() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
+    send_deck(&page, live.addr, "Old", "1 Shock").await;
+    send_deck(&page, live.addr, "New", "2 Shock").await;
+    take_seat(&page, "Ann").await;
+
+    tap_on(&page, "#lobby [aria-label=\"Remove Old\"]").await;
+    until(&page, &format!("{NAMED}.join() === 'New'")).await;
+    page.reload().await.unwrap();
+    until(&page, &format!("{NAMED}.join() === 'New'")).await;
 }

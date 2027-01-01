@@ -1,4 +1,5 @@
 // Before the game: starting a table, joining one, and getting ready at it.
+import { forget, kept } from "./open/decks.js";
 import { esc, PLAYER } from "./text.js";
 
 const root = document.querySelector("#lobby");
@@ -78,12 +79,41 @@ let told = null, looking = false;
 
 const deckBox = (n) => `<div class="list"><textarea aria-label="${n ? "Second deck" : "Your deck"}" placeholder="1 Sol Ring" spellcheck="false"></textarea><ul class="wrong" role="alert"></ul></div>`;
 
+const put = (box, list) => {
+  box.querySelector("textarea").value = list;
+  box.querySelector("ul").innerHTML = "";
+};
+
+// The decks sent to this browser, each a click from a box.
+function yourDecks() {
+  const decks = kept();
+  $(".sent").hidden = !decks.length;
+  $(".sent ul").innerHTML = decks.map(({ name }) => `<li><button type="button" data-put>${esc(name)}</button><button type="button" data-remove aria-label="Remove ${esc(name)}">✕</button></li>`).join("");
+  root.querySelectorAll(".sent li").forEach((item, i) => {
+    item.querySelector("[data-put]").onclick = () => {
+      const [first, second] = root.querySelectorAll(".list");
+      put(second && first.querySelector("textarea").value.trim() ? second : first, decks[i].list);
+    };
+    item.querySelector("[data-remove]").onclick = () => {
+      forget(decks[i].name);
+      yourDecks();
+    };
+  });
+}
+
+// Puts the newest deck in the first box, if that is empty.
+function offer() {
+  const first = $(".list");
+  const [newest] = kept();
+  if (newest && !first.querySelector("textarea").value) put(first, newest.list);
+}
+
 function build(join, begin) {
   const link = location.origin + location.pathname;
   open(`<h1>Waiting to begin</h1><p class="life"></p>
     <div class="invite"><input readonly aria-label="Link to this table" value="${esc(link)}"><button type="button" data-copy>Copy link</button></div>
     <ul class="seats"></ul>
-    <form class="decks"><div class="lists">${deckBox(0)}</div>
+    <form class="decks"><div class="sent"><h2>Your decks</h2><ul></ul></div><div class="lists">${deckBox(0)}</div>
       <div class="row"><button type="button" data-second>Add a second deck</button><button class="go" data-use>Use this deck</button></div>
       <p class="mine" role="status"></p></form>
     <button type="button" class="go" data-begin>Begin the game</button>`);
@@ -98,6 +128,13 @@ function build(join, begin) {
     event.target.remove();
   };
   $("[data-begin]").onclick = begin;
+  yourDecks();
+  offer();
+  // Another tab has been sent a deck, or has removed one.
+  addEventListener("storage", () => {
+    yourDecks();
+    offer();
+  });
   $("form").onsubmit = async (event) => {
     event.preventDefault();
     const boxes = [...root.querySelectorAll(".list")];

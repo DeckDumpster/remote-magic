@@ -19,3 +19,4 @@ Decided by the owner on the mock-up, 2026-12-31. `mockup/` shows each of these w
 - **Every icon explains itself** on pointing.
 - **Every dialog and menu** looks like the rest of the table.
 - **A game starts as it does in person.** Everyone rolls a d20, and every player sees all the rolls in the middle of the table; ties for highest roll again. The highest chooses: **Play first** or **Draw first** with two players, and who goes first with more. Anyone may choose for a winner who has lost connection. No hand is dealt until then. The rolls then leave the table, and are read in the log. Nothing is skipped or drawn for anyone on turn 1.
+- **A deck sent from deckdumpster waits under Your decks**, by name, where a table waits to begin. A click puts its list in the deck box, or in the second box once that is open and the first is filled. The newest goes into an empty first box by itself. Nothing is sent until **Use this deck**. Any deck can be removed.
