@@ -596,12 +596,23 @@ async fn portraits_and_piles_open_the_close_up() {
 
 /// How many cards are in hand, and the least any shows above the bottom edge.
 const HAND: &str = "(() => { const all = [...document.querySelectorAll('#hand .hc')]; return [all.length, Math.min(...all.map((c) => innerHeight - c.getBoundingClientRect().top))]; })()";
-/// Whether every card of the opened hand is on the screen and large enough to read.
-const OPENED: &str = "[...document.querySelectorAll('#hand .hc')].every((c) => { const r = c.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.width > 190; })";
+/// Whether the card pointed at is upright, whole on the screen and large enough to read.
+const POINTED: &str = "(() => { const c = document.querySelector('#hand .slot:hover .hc'); if (!c) return false; const r = c.getBoundingClientRect(); return getComputedStyle(c).rotate === '0deg' && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && r.width > 190; })()";
+/// Nothing of the hand is on its way elsewhere.
+const HAND_DONE: &str = "document.getAnimations().every((a) => !a.effect.target.closest('#hand'))";
+/// Where every card of the hand is drawn and how far it is tilted.
+const ARC: &str = "[...document.querySelectorAll('#hand .hc')].map((c) => { const r = c.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, getComputedStyle(c).rotate]; })";
+/// Which card of the hand is pointed at, and which is under `at`.
+fn under(at: Point) -> String {
+    format!(
+        "(() => {{ const all = [...document.querySelectorAll('#hand .slot')]; return [all.findIndex((s) => s.matches(':hover')), all.indexOf(document.elementFromPoint({}, {})?.closest('.slot'))]; }})()",
+        at.x, at.y
+    )
+}
 
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
-async fn a_full_hand_shows_at_rest_and_opens_to_fit_the_screen() {
+async fn a_full_hand_shows_at_rest_and_rises_to_a_card_that_fits_the_screen() {
     let live = serve().await;
     let browser = live.browser().await;
     for (seats, size) in [
@@ -625,7 +636,7 @@ async fn a_full_hand_shows_at_rest_and_opens_to_fit_the_screen() {
             y: f64::from(size[1]) - 20.0,
         };
         page.move_mouse(low).await.unwrap();
-        until(&page, OPENED).await;
+        until(&page, POINTED).await;
         let away = Point {
             x: f64::from(size[0]) / 2.0,
             y: f64::from(size[1]) / 2.0,
@@ -642,6 +653,82 @@ async fn a_full_hand_shows_at_rest_and_opens_to_fit_the_screen() {
         );
         let swamps = "document.querySelectorAll('#me .tile[aria-label=\"Swamp\"]').length";
         assert_eq!(eval(&page, swamps).await, json!(1), "{what}");
+        page.close().await.unwrap();
+    }
+}
+
+/// Reaching for each card in turn, near either side of what shows of it.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_hand_rises_as_an_arc_around_the_card_reached_for() {
+    const SCREEN: [u32; 2] = [1288, 713];
+    let live = serve().await;
+    let browser = live.browser().await;
+    let away = Point { x: 2.0, y: 2.0 };
+    for (cards, calm) in [(1, false), (7, false), (12, false), (7, true)] {
+        let mut state = players(2);
+        add(&mut state, 0, Battlefield, "Swamp");
+        for _ in 0..cards {
+            add(&mut state, 0, Hand, "Boros Charm");
+        }
+        let table = live.table(state);
+        let page = open(&browser, live.url(&table, 0), SCREEN).await;
+        if calm {
+            let less = MediaFeature::new("prefers-reduced-motion", "reduce");
+            let media = SetEmulatedMediaParams::builder().feature(less).build();
+            page.execute(media).await.unwrap();
+        }
+        until(&page, DRAWN).await;
+        let held = format!("document.querySelectorAll('#hand .hc').length === {cards}");
+        until(&page, &held).await;
+        until(&page, HAND_DONE).await;
+        let rest = eval(&page, ARC).await;
+
+        for card in 0..cards {
+            for across in [0.05, 0.95] {
+                let what = format!("card {card} of {cards} at {across}, calm {calm}");
+                let js = format!(
+                    "(() => {{ const r = document.querySelectorAll('#hand .slot')[{card}].getBoundingClientRect(); return [r.x + r.width * {across}, innerHeight - 20]; }})()"
+                );
+                let [x, y]: [f64; 2] = serde_json::from_value(eval(&page, &js).await).unwrap();
+                let at = Point { x, y };
+                page.move_mouse(at).await.unwrap();
+                if calm {
+                    assert_eq!(eval(&page, HAND_DONE).await, json!(true), "{what}");
+                }
+                until(&page, HAND_DONE).await;
+                assert_eq!(eval(&page, &under(at)).await, json!([card, card]), "{what}");
+                assert_eq!(eval(&page, POINTED).await, json!(true), "{what}");
+                let raised = eval(&page, ARC).await;
+                for other in (0..cards).filter(|&other| other != card) {
+                    assert_eq!(raised[other][4], rest[other][4], "{what}: {other}");
+                }
+
+                page.move_mouse(away).await.unwrap();
+                until(&page, HAND_DONE).await;
+                assert_eq!(eval(&page, ARC).await, rest, "{what}");
+            }
+        }
+
+        // Going on to the next card moves those two and no other.
+        if cards > 2 {
+            let slot = |n: usize| format!("#hand .slot:nth-child({n})");
+            let low = async |n: usize| Point {
+                y: f64::from(SCREEN[1]) - 20.0,
+                ..centre(&page, &slot(n)).await
+            };
+            page.move_mouse(low(2).await).await.unwrap();
+            until(&page, HAND_DONE).await;
+            let was = eval(&page, ARC).await;
+            page.move_mouse(low(3).await).await.unwrap();
+            until(&page, HAND_DONE).await;
+            let now = eval(&page, ARC).await;
+            for other in (0..cards).filter(|other| ![1, 2].contains(other)) {
+                assert_eq!(now[other], was[other], "{cards} cards: {other}");
+            }
+            assert_ne!(now[1], was[1]);
+            assert_ne!(now[2], was[2]);
+        }
         page.close().await.unwrap();
     }
 }
