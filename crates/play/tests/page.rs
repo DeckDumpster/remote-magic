@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
+use chromiumoxide::cdp::browser_protocol::emulation::{
+    MediaFeature, SetDeviceMetricsOverrideParams, SetEmulatedMediaParams,
+};
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
     MouseButton,
@@ -18,6 +20,7 @@ use futures_util::StreamExt;
 use play::{Config, Server, StartedTable, parse_listen_addr};
 use record::ZoneKind::{Battlefield, Command, Exile, Graveyard, Library};
 use record::{Known, Link, Seat, State, Target};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use support::{add, attach, dealt, fact, players};
 use table::player::COMMANDER_TAX;
@@ -106,8 +109,12 @@ async fn until(page: &Page, js: &str) {
     }
 }
 
-/// The middle of the first element `css` finds.
+/// Nothing is flying.
+const STILL: &str = "document.getAnimations().every((a) => !a.id.startsWith('fly'))";
+
+/// The middle of the first element `css` finds, once it has landed.
 async fn centre(page: &Page, css: &str) -> Point {
+    until(page, STILL).await;
     let js = format!(
         r#"(() => {{ const r = document.querySelector(`{css}`).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()"#
     );
@@ -117,6 +124,7 @@ async fn centre(page: &Page, css: &str) -> Point {
 
 /// A point of `css` with nothing on it.
 async fn bare(page: &Page, css: &str) -> Point {
+    until(page, STILL).await;
     let js = format!(
         r#"(() => {{
           const e = document.querySelector(`{css}`), r = e.getBoundingClientRect();
@@ -779,6 +787,7 @@ async fn ids(page: &Page, css: &str) -> Vec<String> {
 
 /// A point near the left edge of the `n`th card of a spread pile, clear of the card over it.
 async fn fanned(page: &Page, n: usize) -> Point {
+    until(page, STILL).await;
     let js = format!(
         "(() => {{ const r = document.querySelectorAll('#me .tile.fanned')[{n}].getBoundingClientRect(); return [r.x + 12, r.y + 40]; }})()"
     );
@@ -1394,6 +1403,394 @@ async fn cards_are_picked_with_a_box_drawn_and_dragged_between_zones() {
         json!("It is Cloud's turn.")
     );
     assert_eq!(eval(&page, &turn).await, json!("Cloud's turn\nturn 8"));
+}
+
+/// Notes, as each animation is made, where on the screen it starts and ends and how long it is set
+/// to take, and what is heard. Nothing is timed.
+const RECORD: &str = r#"(() => {
+  window.__moves = [];
+  window.__heard = [];
+  const real = Element.prototype.animate;
+  const middle = (e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+  Element.prototype.animate = function (frames, options) {
+    const a = real.call(this, frames, options);
+    // A trial has no duration to speak of.
+    if (options.duration === 1) return a;
+    if (window.__freeze && options.id === 'fly') a.pause();
+    const t = a.effect.getTiming(), was = a.currentTime ?? 0;
+    a.currentTime = t.delay;
+    const from = middle(this);
+    a.currentTime = t.delay + t.duration - 0.01;
+    const to = middle(this);
+    a.currentTime = was;
+    window.__moves.push({
+      id: a.id, from, to, duration: t.duration,
+      cls: this.getAttribute('class') ?? '', label: this.getAttribute('aria-label') ?? '', text: this.textContent.trim(),
+      seat: this.dataset.seat ?? this.closest?.('.seat')?.dataset.seat ?? '', face: this.dataset.face ?? '',
+    });
+    return a;
+  };
+  window.__told = [];
+  const Socket = WebSocket;
+  window.WebSocket = class extends Socket {
+    constructor(url) {
+      super(url);
+      this.addEventListener('message', (e) => window.__told.push(e.data));
+    }
+  };
+  // A sound is known by the pitch it starts at.
+  const quiet = () => ({ connect: (to) => to, start() {}, stop() {}, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} } });
+  window.AudioContext = class {
+    clock = 0;
+    get currentTime() { return (this.clock += 1); }
+    createOscillator() { return { ...quiet(), frequency: { setValueAtTime: (v) => window.__heard.push(v), exponentialRampToValueAtTime() {} } }; }
+    createGain() { return quiet(); }
+  };
+})();"#;
+
+/// A slow page that records what moves, asking for less motion if `calm`.
+async fn watching(browser: &Browser, url: &str, calm: bool) -> Page {
+    let page = browser.new_page("about:blank").await.unwrap();
+    let screen = SetDeviceMetricsOverrideParams::new(SIZE[0], SIZE[1], 1.0, false);
+    page.execute(screen).await.unwrap();
+    if calm {
+        let less = MediaFeature::new("prefers-reduced-motion", "reduce");
+        let media = SetEmulatedMediaParams::builder().feature(less).build();
+        page.execute(media).await.unwrap();
+    }
+    page.evaluate_on_new_document(SLOW).await.unwrap();
+    page.evaluate_on_new_document(RECORD).await.unwrap();
+    page.goto(url).await.unwrap();
+    until(&page, DRAWN).await;
+    page
+}
+
+#[derive(Debug, Deserialize)]
+struct Moved {
+    id: String,
+    from: [f64; 2],
+    to: [f64; 2],
+    duration: f64,
+    cls: String,
+    label: String,
+    text: String,
+    seat: String,
+    face: String,
+}
+
+async fn moves(page: &Page) -> Vec<Moved> {
+    serde_json::from_value(eval(page, "window.__moves").await).unwrap()
+}
+
+/// Forgets what has moved and been heard so far.
+async fn forget(page: &Page) {
+    until(page, STILL).await;
+    eval(page, "(window.__moves = [], window.__heard = [])").await;
+}
+
+/// Waits for the one flight that `is` picks out.
+async fn flight(page: &Page, what: &str, is: impl Fn(&Moved) -> bool) -> Moved {
+    let wait = async {
+        loop {
+            let mut found = moves(page).await;
+            found.retain(|m| m.id == "fly" && is(m));
+            if !found.is_empty() {
+                assert_eq!(found.len(), 1, "{what}: {found:?}");
+                return found.remove(0);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: nothing flew"))
+}
+
+fn near(what: &str, [x, y]: [f64; 2], goal: Point) {
+    assert!(
+        (x - goal.x).abs() <= 6.0 && (y - goal.y).abs() <= 6.0,
+        "{what}: at {x},{y}, not {},{}",
+        goal.x,
+        goal.y
+    );
+}
+
+/// Sends `action` for a seat over a socket of its own, as something the page has no control for.
+async fn send(page: &Page, table: &StartedTable, seat: Seat, action: Value) {
+    let secret = &table.seats[seat as usize].1;
+    let js = format!(
+        r#"(() => {{
+          const s = new WebSocket(`ws://${{location.host}}/api/tables/{join}/ws?secret={secret}`);
+          s.onmessage = ({{ data }}) => {{
+            const m = JSON.parse(data);
+            if (m.type === 'snapshot') s.send(JSON.stringify({{ type: 'act', id: 1, last_seq: m.seq, action: {action} }}));
+          }};
+        }})()"#,
+        join = table.join_id
+    );
+    eval(page, &js).await;
+}
+
+fn id_of(state: &State, seat: Seat, name: &str) -> record::ObjectId {
+    let mut all = state.objects.iter();
+    let found = all.find(|(_, o)| o.controller == seat && o.looks.name == name);
+    *found.unwrap().0
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_draw_a_cast_and_a_death_fly_from_place_to_place_in_both_browsers() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = dealt(2, false);
+    for _ in 0..3 {
+        add(&mut state, 0, Library, "Swamp");
+    }
+    let table = live.table(state);
+    let mine = watching(&browser, &live.url(&table, 0), false).await;
+    let other = serve().await;
+    let other = other.browser().await;
+    let theirs = watching(&other, &live.url(&table, 1), false).await;
+    // Opening the page plays nothing.
+    for page in [&mine, &theirs] {
+        assert_eq!(eval(page, "window.__moves.length").await, json!(0));
+    }
+    let library = "[data-pile=\"library:0\"]";
+    let grave = "[data-pile=\"graveyard:0\"]";
+    let backs = ".seat[data-seat=\"0\"] .backs";
+
+    // A draw: from the library to the hand, which in the other browser is that player's backs.
+    press(&mine, "d").await;
+    let drawn = flight(&mine, "my draw", |m| m.cls.starts_with("hc")).await;
+    settled(&mine).await;
+    near("draw from", drawn.from, centre(&mine, library).await);
+    let last = "#hand .slot:last-child .hc";
+    near("draw to", drawn.to, centre(&mine, last).await);
+    assert_eq!(drawn.duration, 270.0);
+    // The answer brought the card's id, and the draw did not play again.
+    flight(&mine, "only one draw", |m| m.cls.starts_with("hc")).await;
+    let seen = flight(&theirs, "their draw", |m| m.cls.contains("back gone")).await;
+    near("seen draw from", seen.from, centre(&theirs, library).await);
+    near("seen draw to", seen.to, centre(&theirs, backs).await);
+    assert_eq!(seen.duration, 380.0);
+
+    // A cast: from the hand to where the card then lies.
+    for page in [&mine, &theirs] {
+        forget(page).await;
+    }
+    let held = reach(&mine, "Mirror Entity").await;
+    let from = centre(&mine, "#hand .hc[aria-label=\"Mirror Entity\"]").await;
+    eval(&mine, "window.__hold = true").await;
+    click(&mine, held, 2).await;
+    let entity = |m: &Moved| m.label == "Mirror Entity" && m.cls.contains("tile");
+    let cast = flight(&mine, "my cast", entity).await;
+    near("cast from", cast.from, from);
+    near("cast to", cast.to, centre(&mine, &card("Mirror Entity")).await);
+    assert_eq!(cast.duration, 430.0);
+    eval(&mine, "window.__release()").await;
+    settled(&mine).await;
+    flight(&mine, "not played twice", entity).await;
+    let seen = flight(&theirs, "their cast", entity).await;
+    near("seen cast from", seen.from, centre(&theirs, backs).await);
+    let there = ".seat[data-seat=\"0\"] .tile[aria-label=\"Mirror Entity\"]";
+    near("seen cast to", seen.to, centre(&theirs, there).await);
+
+    // A spell goes to the stack.
+    for page in [&mine, &theirs] {
+        forget(page).await;
+    }
+    click(&mine, reach(&mine, "Boros Charm").await, 2).await;
+    let spell = |m: &Moved| m.cls.starts_with("sc");
+    let cast = flight(&mine, "my spell", spell).await;
+    near("spell to", cast.to, centre(&mine, "#stack .sc").await);
+    let seen = flight(&theirs, "their spell", spell).await;
+    near("seen spell from", seen.from, centre(&theirs, backs).await);
+    near("seen spell to", seen.to, centre(&theirs, "#stack .sc").await);
+    settled(&mine).await;
+
+    // A creature dying: from its place on the board to its owner's graveyard.
+    for page in [&mine, &theirs] {
+        forget(page).await;
+    }
+    let lotho = "Lotho, Corrupt Shirriff";
+    let was = centre(&mine, &card(lotho)).await;
+    let there = format!(".seat[data-seat=\"0\"] .tile[aria-label=\"{lotho}\"]");
+    let seen_was = centre(&theirs, &there).await;
+    point(&mine, &card(lotho)).await;
+    press(&mine, "g").await;
+    let dies = |m: &Moved| m.label == lotho && m.cls.contains("gone");
+    for (page, was, what) in [(&mine, was, "my death"), (&theirs, seen_was, "their death")] {
+        let died = flight(page, what, dies).await;
+        near(what, died.from, was);
+        near(what, died.to, centre(page, grave).await);
+        assert_eq!(died.duration, 620.0, "{what}");
+    }
+    settled(&mine).await;
+    flight(&mine, "it died once", dies).await;
+
+    // A dragged card starts from where it was let go.
+    forget(&mine).await;
+    let from = centre(&mine, &card("Sol Ring")).await;
+    let to = centre(&mine, grave).await;
+    drag(&mine, from, to, 0).await;
+    let ring = |m: &Moved| m.label == "Sol Ring" && m.cls.contains("gone");
+    let dropped = flight(&mine, "a drop", ring).await;
+    near("dropped from", dropped.from, to);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_hidden_card_flies_from_the_backs_and_is_not_named() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let state = dealt(2, false);
+    // One of seat 1's that no other card shares a name with.
+    let all: Vec<_> = state.objects.values().collect();
+    let alone = |name: &str| all.iter().filter(|o| o.looks.name == name).count() == 1;
+    let hidden = all.iter().find(|o| {
+        o.zone == record::ZoneKind::Hand && o.controller == 1 && alone(&o.looks.name)
+    });
+    let name = hidden.unwrap().looks.name.clone();
+    let id = id_of(&state, 1, &name);
+    let table = live.table(state);
+    let mine = watching(&browser, &live.url(&table, 0), false).await;
+    let other = serve().await;
+    let other = other.browser().await;
+    let theirs = watching(&other, &live.url(&table, 1), false).await;
+    let hc = centre(&theirs, &format!("#hand .hc[aria-label=\"{name}\"]")).await;
+    let play = json!({ "move": { "from": { "cards": [id] }, "to": { "seat": 1, "zone": "battlefield", "place": "top", "face_down": true } } });
+    send(&theirs, &table, 1, play).await;
+
+    let down = |m: &Moved| m.label == "Face down";
+    let seen = flight(&mine, "seen face down", down).await;
+    // Its colour marks it.
+    let colour = "document.querySelector('.tile.down.ping')?.style.getPropertyValue('--p')";
+    assert_eq!(eval(&mine, colour).await, json!("#6fb7ff"));
+    let backs = ".seat[data-seat=\"1\"] .backs";
+    let tile = ".seat[data-seat=\"1\"] .tile.down";
+    near("hidden from", seen.from, centre(&mine, backs).await);
+    near("hidden to", seen.to, centre(&mine, tile).await);
+    let own = flight(&theirs, "put face down", down).await;
+    near("own from", own.from, hc);
+    near("own to", own.to, centre(&theirs, "#me .tile.down").await);
+    // Nothing the other seat received or drew names it.
+    let told = "document.body.innerHTML + window.__told.join() + JSON.stringify(window.__moves)";
+    let told = eval(&mine, told).await.as_str().unwrap().to_string();
+    assert!(!told.contains(&name), "{name} is named");
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn life_rises_the_actor_is_marked_and_sound_can_be_switched_on() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let state = dealt(2, false);
+    let sol = id_of(&state, 0, "Sol Ring");
+    let table = live.table(state);
+    let mine = watching(&browser, &live.url(&table, 0), false).await;
+    let other = serve().await;
+    let other = other.browser().await;
+    let theirs = watching(&other, &live.url(&table, 1), false).await;
+    let there = ".seat[data-seat=\"0\"] .tile[aria-label=\"Sol Ring\"]";
+    let marked = |css: &str| {
+        format!("document.querySelector(`{css}.ping`)?.style.getPropertyValue('--p') ?? ''")
+    };
+    let heard = "window.__heard";
+
+    // Off each time the page opens.
+    assert_eq!(meaning(&mine, "#sound").await, "Sound is off\nClick to turn it on");
+    send(&mine, &table, 1, json!({ "player": { "life": { "seat": 1, "delta": -3 } } })).await;
+    let float = |m: &Moved| m.cls == "float";
+    until(&mine, "window.__moves.some((m) => m.cls === 'float')").await;
+    let rose = moves(&mine).await.into_iter().find(float).unwrap();
+    assert_eq!((rose.text.as_str(), rose.duration), ("−3", 1300.0));
+    assert!(rose.to[1] < rose.from[1], "it rises");
+    let shook = moves(&mine).await;
+    assert!(shook.iter().any(|m| m.face == "1" && m.duration == 380.0));
+    assert_eq!(eval(&mine, heard).await, json!([]));
+
+    tap_on(&mine, "#sound").await;
+    assert_eq!(meaning(&mine, "#sound").await, "Sound is on\nClick to turn it off");
+    forget(&mine).await;
+    send(&mine, &table, 1, json!({ "player": { "life": { "seat": 0, "delta": 2 } } })).await;
+    until(&mine, "window.__heard.includes(520)").await;
+
+    // Your own tap is not marked for you, and is for the other player.
+    forget(&mine).await;
+    click_with(&mine, centre(&mine, &card("Sol Ring")).await, SHIFT).await;
+    assert_eq!(eval(&mine, heard).await, json!([900]));
+    let theirs_marked = marked(there);
+    until(&theirs, &format!("{theirs_marked} === '#f0c565'")).await;
+    settled(&mine).await;
+    assert_eq!(eval(&mine, &marked(&card("Sol Ring"))).await, json!(""));
+
+    // What another does is marked, in their colour, in both.
+    let untap = json!({ "card": { "cards": [sol], "change": { "tap": false } } });
+    send(&mine, &table, 1, untap).await;
+    for (page, css) in [(&mine, card("Sol Ring")), (&theirs, there.to_string())] {
+        until(page, &format!("{} === '#6fb7ff'", marked(&css))).await;
+    }
+    // A counter of your own is marked for you too.
+    point(&mine, &card("Sol Ring")).await;
+    press(&mine, "+").await;
+    assert_eq!(eval(&mine, &marked(&card("Sol Ring"))).await, json!("#f0c565"));
+    settled(&mine).await;
+
+    tap_on(&mine, "#sound").await;
+    forget(&mine).await;
+    press(&mine, "t").await;
+    assert_eq!(eval(&mine, heard).await, json!([]));
+    settled(&mine).await;
+
+    // A card still in the air can be acted on: this one is held where it is halfway over.
+    let cast = id_of(&dealt(2, false), 0, "Mirror Entity");
+    eval(&mine, "window.__freeze = true").await;
+    let to = json!({ "seat": 0, "zone": "battlefield", "place": "top" });
+    send(&mine, &table, 0, json!({ "move": { "from": { "cards": [cast] }, "to": to } })).await;
+    let flying = "#me .tile.flying[aria-label=\"Mirror Entity\"]";
+    until(&mine, &format!("!!document.querySelector(`{flying}`)")).await;
+    let halfway = format!(
+        "(() => {{ document.getAnimations().filter((a) => a.id === 'fly').forEach((a) => (a.currentTime = 200)); const r = document.querySelector(`{flying}`).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()"
+    );
+    let [x, y]: [f64; 2] = serde_json::from_value(eval(&mine, &halfway).await).unwrap();
+    click_with(&mine, Point { x, y }, SHIFT).await;
+    assert_eq!(count(&mine, &format!("{}.tapped", card("Mirror Entity"))).await, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn asked_for_less_motion_nothing_flies() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(dealt(2, false));
+    let page = watching(&browser, &live.url(&table, 0), true).await;
+    tap_on(&page, "#sound").await;
+    forget(&page).await;
+    click(&page, reach(&page, "Mirror Entity").await, 2).await;
+    assert_eq!(count(&page, &card("Mirror Entity")).await, 1);
+    // Landing is still heard.
+    assert_eq!(eval(&page, "window.__heard").await, json!([170]));
+    settled(&page).await;
+    point(&page, &card("Lotho, Corrupt Shirriff")).await;
+    press(&page, "g").await;
+    settled(&page).await;
+    send(&page, &table, 1, json!({ "player": { "life": { "seat": 0, "delta": -3 } } })).await;
+    until(&page, "window.__heard.includes(140)").await;
+    send(&page, &table, 1, json!("next_turn")).await;
+    until(&page, "document.querySelector('#turn').textContent.includes('turn 8')").await;
+    assert_eq!(eval(&page, "window.__moves").await, json!([]));
+    assert_eq!(count(&page, "#fx *").await, 0);
+
+    // The colour still shows, and does not move.
+    let sol = id_of(&dealt(2, false), 0, "Sol Ring");
+    let tap = json!({ "card": { "cards": [sol], "change": { "tap": true } } });
+    send(&page, &table, 1, tap).await;
+    let ring = format!("{}.ping.tapped", card("Sol Ring"));
+    until(&page, &format!("!!document.querySelector(`{ring}`)")).await;
+    let still = format!(
+        "getComputedStyle(document.querySelector(`{ring} .in`), '::after').animationName"
+    );
+    assert_eq!(eval(&page, &still).await, json!("none"));
 }
 
 #[tokio::test]

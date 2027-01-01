@@ -98,3 +98,12 @@ kbd{background:#0006;border:1px solid var(--line);border-radius:4px;padding:0 5p
 #toast{position:fixed;left:50%;bottom:190px;translate:-50% 0;background:var(--ink);color:#111;border-radius:9px;padding:8px 14px;opacity:0;transition:opacity .2s;z-index:80;pointer-events:none;font-weight:600}#toast.on{opacity:1}
 /* A spread pile: cards keep their order under the pointer, and picked ones stand up. */
 .tile.fanned:hover{z-index:var(--z)!important;translate:0 -5px}.tile.fanned.sel,.tile.fanned.sel:hover{translate:0 -12px}.tile.fanned .in{box-shadow:inset 0 1px 0 #ffffff80,-5px 3px 12px #000c}.tile.fanned.sel .in{box-shadow:0 0 0 3px var(--sel),0 0 20px var(--sel)}
+
+/* motion: what goes far stands above what it passes, and may leave its board */
+.tile.flying{z-index:40!important}.seat:has(.flying){overflow:visible;z-index:3}
+#fx{position:absolute;inset:0;z-index:30;pointer-events:none}#fx .gone{position:absolute!important;margin:0;transition:none}.float{position:absolute;font-weight:900;font-size:30px;text-shadow:0 2px 0 #000,0 0 12px #000;translate:-50% -50%}
+#banner{position:fixed;left:0;right:0;top:42%;text-align:center;font-size:44px;font-weight:800;letter-spacing:.02em;padding:14px;background:linear-gradient(90deg,transparent,#000d 30% 70%,transparent);color:var(--gold);text-shadow:0 2px 12px #000;opacity:0;pointer-events:none;z-index:40}
+/* the colour of whoever just touched a card */
+.tile.ping .in::after,.hc.ping::after,.sc.ping::after{content:"";position:absolute;inset:0;border-radius:inherit;animation:ping 1.5s ease-out var(--since,0ms) both;pointer-events:none;box-shadow:inset 0 0 0 3px var(--p),inset 0 0 26px var(--p)}@keyframes ping{0%,45%{opacity:1}100%{opacity:0}}
+#sound{position:absolute;z-index:4;right:14px;top:124px}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition:none!important}.tile.ping .in::after,.hc.ping::after,.sc.ping::after{animation:none}}
