@@ -792,7 +792,7 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
 /// Any action that changes cards or players, passes the turn or leaves it to chance.
 fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Action {
     let alive = state.players.values().filter(|p| !p.out).count();
-    match dice.under(14) {
+    match dice.under(15) {
         0..=5 => {
             let open_change = dice.under(12);
             let only_bf = open_change >= 4;
