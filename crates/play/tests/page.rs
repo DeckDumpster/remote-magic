@@ -4056,24 +4056,3 @@ async fn the_last_one_in_ends_the_game_and_every_page_says_so() {
         assert_eq!(count(page, "dialog[open]").await, 0);
     }
 }
-
-#[tokio::test]
-#[ignore = "needs Chrome: gate.sh runs it"]
-async fn zz_shots() {
-    let live = serve().await;
-    let browser = live.browser().await;
-    let mut state = dealt(3, false);
-    state.moment.active = Some(1);
-    let table = live.table(state);
-    let mine = seated(&browser, live.url(&table, 0)).await;
-    mine.bring_to_front().await.unwrap();
-    until(&mine, &there("[data-leave]")).await;
-    tap_on(&mine, "[data-log]").await;
-    let how = chromiumoxide::page::ScreenshotParams::builder().build();
-    mine.save_screenshot(
-        how,
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../shot-log.png"),
-    )
-    .await
-    .unwrap();
-}
