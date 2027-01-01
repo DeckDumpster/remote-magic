@@ -9,8 +9,8 @@ use record::{
 use table::board::{self, FACE_DOWN, POSITION};
 use table::cards::{DOES_NOT_UNTAP, OTHER_FACE};
 use table::{
-    Action, CardChange, Chance, Change, Combat, Dest, Last, Look, Make, Move, Place, PlayerChange,
-    Refusal, Send, Show, Shown, Slide, Source, Table, To,
+    Action, CardChange, CardShow, Chance, Change, Combat, Dest, Last, Look, Make, Move, Place,
+    PlayerChange, Refusal, Send, Show, ShowKind, Shown, Slide, Source, Table, To,
 };
 
 use ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library, Stack};
@@ -748,7 +748,7 @@ fn random_action(dice: &mut Dice, state: &State, seats: Seat) -> (Seat, Action) 
             }
         }
         4 => Action::Reveal,
-        5 => Action::Stop([Last::Battlefield, Last::Hand, Last::Rest][dice.under(3)]),
+        5 => Action::Stop([Last::Battlefield, Last::Stack, Last::Hand, Last::Rest][dice.under(4)]),
         6 => show(Shown::Hand),
         7 => show(Shown::Library),
         8 => show(Shown::Cards(some_of(dice, &seen(None)))),
@@ -2150,7 +2150,7 @@ fn looking_shows_the_looker_and_sending_keeps_the_order_named() {
 
 #[test]
 fn reveal_until_stopped_and_put_it_back() {
-    for last in [Last::Battlefield, Last::Hand, Last::Rest] {
+    for last in [Last::Battlefield, Last::Stack, Last::Hand, Last::Rest] {
         let (mut table, _, _) = hidden_game();
         assert_eq!(
             table.act(0, Action::Stop(last)),
@@ -2169,8 +2169,11 @@ fn reveal_until_stopped_and_put_it_back() {
         bottom.truncate(3 - kept);
         bottom.sort();
         assert_eq!(bottom, ["a", "b", "c"][..3 - kept], "{last:?}");
+        if last == Last::Stack {
+            assert_eq!(pile(&table, Stack, 0), ["c"]);
+        }
         // Only a card kept where all see it is still seen.
-        let seen = usize::from(last == Last::Battlefield);
+        let seen = usize::from(matches!(last, Last::Battlefield | Last::Stack));
         assert_eq!(table.state().seen_by(2).objects.len(), seen, "{last:?}");
 
         undo(&mut table, 0, 4, None);
@@ -2207,6 +2210,16 @@ fn only_your_own_is_shown_and_only_to_those_named() {
     assert_eq!(table.state().seen_by(1).objects.len(), 5);
     assert_eq!(table.state().seen_by(0).objects.len(), 2, "not its owner");
     assert!(table.state().seen_by(2).objects.is_empty());
+    assert_eq!(table.shown_for(0, 1), None);
+    assert_eq!(
+        table.shown_for(1, 1),
+        Some(CardShow {
+            by: 0,
+            what: ShowKind::Library,
+            cards: library.clone(),
+        })
+    );
+    assert_eq!(table.shown_for(2, 1), None);
     assert_eq!(
         table.text_for(2, 1).unwrap(),
         "p0 showed their library to p1"
@@ -2218,6 +2231,17 @@ fn only_your_own_is_shown_and_only_to_those_named() {
     );
 
     act(&mut table, 0, show(Shown::Cards(vec![hand[0]]), None));
+    assert_eq!(table.shown_for(0, 2), None);
+    for seat in [1, 2] {
+        assert_eq!(
+            table.shown_for(seat, 2),
+            Some(CardShow {
+                by: 0,
+                what: ShowKind::Cards,
+                cards: vec![hand[0]],
+            })
+        );
+    }
     assert_eq!(
         table.text_for(2, 2).unwrap(),
         "p0 showed a card to everyone: x"

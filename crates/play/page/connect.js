@@ -93,6 +93,7 @@ export function connect(join, secret, page) {
       }
       show({ by: message.log.by, moves: message.moves ?? [], undid: message.log.undoes !== undefined });
       if (message.pointed) on.pointed(message.pointed);
+      if (message.shown) on.shown?.(message.shown);
     } else {
       const wait = waiting.get(message.id);
       waiting.delete(message.id);

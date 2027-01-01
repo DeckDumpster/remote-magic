@@ -39,6 +39,7 @@ export const move = (ids, to, spots = []) => (view, now) => {
         if (to.zone === "battlefield") put(o, "fresh", true);
       }
       if (to.zone === "library") {
+        if (to.place === "bottom") for (const other of pileOf(view, "library", o.owner)) other.place++;
         delete view.objects[id];
         return addUnseen(view, "library", o.owner, 1);
       }
@@ -56,10 +57,51 @@ export const move = (ids, to, spots = []) => (view, now) => {
 
 // Draws until `left` cards are in your library, each a back until the server says which it is.
 export const draw = (left) => (view) => {
-  const library = unseen(view, "library", view.you), by = (library?.count ?? 0) - left;
+  const total = count(view, "library", view.you);
+  let by = total - left;
   if (by <= 0) return;
-  library.count -= by;
-  addUnseen(view, "hand", view.you, by);
+  for (let place = total - 1; by > 0 && place >= 0; place--, by--) {
+    const entry = Object.entries(view.objects).find(([, o]) => o.zone === "library" && o.owner === view.you && o.place === place);
+    if (entry) {
+      const [id, o] = entry;
+      o.zone = "hand";
+      o.controller = view.you;
+      o.place = count(view, "hand", view.you);
+      view.objects[id] = o;
+    } else {
+      const library = unseen(view, "library", view.you);
+      if (library && library.count > 0) library.count--;
+      addUnseen(view, "hand", view.you, 1);
+    }
+  }
+};
+
+export const send = (cards) => (view, now) => {
+  const top = cards.toReversed().filter(([, d]) => d === "top");
+  const rest = cards.filter(([, d]) => d !== "top");
+  for (const [id, dest] of [...top, ...rest]) {
+    const cur = now(id), o = view.objects[cur];
+    if (!o || o.zone !== "library") continue;
+    if (dest === "top" || dest === "bottom") {
+      const total = count(view, "library", o.owner);
+      lift(view, o);
+      if (dest === "bottom") {
+        for (const other of pileOf(view, "library", o.owner)) if (other !== o) other.place++;
+        o.place = 0;
+      } else o.place = Math.max(0, total - 1);
+    } else move([cur], { seat: view.you, zone: dest, place: "top" })(view, now);
+  }
+};
+
+export const shuffle = (seat) => (view) => {
+  let gone = 0;
+  for (const [id, o] of Object.entries(view.objects)) {
+    if (o.zone === "library" && o.owner === seat) {
+      delete view.objects[id];
+      gone++;
+    }
+  }
+  if (gone) addUnseen(view, "library", seat, gone);
 };
 
 const each = (ids, change) => (view, now) => ids.map(now).forEach((id, n) => view.objects[id] && change(view.objects[id], n, view));

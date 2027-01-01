@@ -20,7 +20,7 @@ export function hud(view, seat, size, portraits, zoom) {
   const label = zoom?.on ? "Show everyone" : `Zoom in on ${name}`;
   return `<div class="facewrap"><div class="face" role="img" data-face="${seat}" style="--s:${size}px;--p:${PLAYER[seat]};${picture(portraits[seat])}" aria-label="${esc(name)}, ${p.life} life"><span class="lifeN">${p.life}</span></div></div>
     <div class="who">${mine ? "" : `<span>${esc(name)}</span>`}${zoom ? `<button class="zoom icon" data-zoom="${seat}" aria-label="${esc(label)}" ${tip(label, `Key ${zoom.on ? "Esc" : zoom.key}`)}>${zoom.on ? BACK : EYE}</button>` : ""}${hits ? `<div class="cmdr">${hits}</div>` : ""}</div>
-    ${mine ? "" : `<div class="backs" ${tip(`${hand} in hand`)}>${`<div class="back"></div>`.repeat(Math.min(hand, 9))}<b>${hand}</b></div>`}`;
+    ${mine ? "" : `<div class="backs" data-hand="${seat}" ${tip(`${hand} in hand`)}>${`<div class="back"></div>`.repeat(Math.min(hand, 9))}<b>${hand}</b></div>`}`;
 }
 
 export function piles(view, seat) {

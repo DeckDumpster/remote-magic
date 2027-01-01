@@ -1906,6 +1906,8 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
     );
     step!(3, Action::Reveal);
     step!(3, Action::Reveal);
+    step!(3, Action::Stop(Last::Stack));
+    step!(3, Action::Reveal);
     step!(3, Action::Stop(Last::Hand));
     step!(
         0,
@@ -1914,6 +1916,21 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
             to: Some(2)
         })
     );
+    // Only seat 2's latest frame carries `shown`; seats 0, 1 and 3 do not.
+    assert!(
+        clients[2].raw_frames.last().unwrap().contains("\"shown\":"),
+        "recipient must receive shown"
+    );
+    for other in [0, 1, 3] {
+        assert!(
+            !clients[other]
+                .raw_frames
+                .last()
+                .unwrap()
+                .contains("\"shown\":"),
+            "seat {other} must not receive shown"
+        );
+    }
     step!(0, move_cards(&[hands[0][0]], 0, Library, Place::Top));
     step!(1, Action::Shuffle(1));
     step!(

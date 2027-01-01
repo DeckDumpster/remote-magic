@@ -16,6 +16,7 @@ pub(crate) const REVEALED: &str = "revealed";
 #[serde(rename_all = "snake_case")]
 pub enum Last {
     Battlefield,
+    Stack,
     Hand,
     /// It goes to the bottom with the others.
     Rest,
@@ -59,6 +60,7 @@ pub(crate) fn stop(
     };
     let kept = match last {
         Last::Battlefield => Some(ZoneKind::Battlefield),
+        Last::Stack => Some(ZoneKind::Stack),
         Last::Hand => Some(ZoneKind::Hand),
         Last::Rest => None,
     };
