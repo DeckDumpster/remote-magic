@@ -97,10 +97,11 @@ async fn eval(page: &Page, js: &str) -> Value {
     result.value().cloned().unwrap_or_default()
 }
 
-/// Waits until `js` is true.
+/// Waits until `js` is true, also while the page is on its way to another.
 async fn until(page: &Page, js: &str) {
     let wait = async {
-        while eval(page, js).await != json!(true) {
+        let truth = async || page.evaluate(js).await.ok()?.value().cloned();
+        while truth().await != Some(json!(true)) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -660,7 +661,8 @@ async fn your_seat_is_at_the_bottom_and_without_one_a_line_says_so() {
     // The secret has left the address, which is now the link that invites.
     assert_eq!(eval(&page, "location.href").await, json!(nobody));
     let gone = format!("http://{}/table/nowhere", live.addr);
-    let page = open(&live.browser_keeping("other").await, &gone, size).await;
+    let stranger = live.browser_keeping("other").await;
+    let page = open(&stranger, &gone, size).await;
     until(&page, &says("There is no such table.")).await;
 }
 
@@ -1458,7 +1460,8 @@ async fn sit_down(live: &Live, ann: &Browser, bo: &Browser, life: u32) -> (Page,
     until(&mine, "!!document.querySelector('#lobby .invite input')").await;
 
     // The address is the link the button copies, and holds no secret.
-    let keeping = "navigator.clipboard.writeText = async (text) => (window.__copied = text)";
+    let keeping =
+        "(() => { navigator.clipboard.writeText = async (text) => (window.__copied = text); })()";
     eval(&mine, keeping).await;
     tap_on(&mine, "#lobby [data-copy]").await;
     until(&mine, "window.__copied === location.href").await;

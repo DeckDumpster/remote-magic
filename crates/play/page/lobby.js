@@ -103,7 +103,7 @@ function build(join, secret, begin) {
     if (answer.ok) return mine(summary(await answer.json()));
     if (answer.status !== 422) return mine(await answer.text());
     const { wrong } = await answer.json();
-    for (const w of wrong) boxes[w.list].querySelector("ul").insertAdjacentHTML("beforeend", `<li>Line ${w.line}: <code>${esc(w.text)}</code> ${esc(w.reason)}</li>`);
+    for (const w of wrong) boxes[w.list].querySelector("ul").insertAdjacentHTML("beforeend", `<li>Line ${w.line}: <code>${esc(w.text)}</code> — ${esc(w.reason)}</li>`);
     mine("Fix the marked lines and send the deck again.");
   };
 }
