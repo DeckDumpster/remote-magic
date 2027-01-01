@@ -4858,7 +4858,11 @@ async fn one_account_takes_two_seats_and_plays_against_itself() {
     }
     // Neither was sent or drew a card of the other's hand. The decks share no name.
     for (page, theirs) in [(&mine, &theirs), (&theirs, &mine)] {
-        let hidden: Vec<String> = serde_json::from_value(eval(theirs, NAMES_HELD).await).unwrap();
+        let mut hidden: Vec<String> =
+            serde_json::from_value(eval(theirs, NAMES_HELD).await).unwrap();
+        // A land like one played may still be in a hand.
+        hidden.retain(|name| !played.contains(name));
+        assert!(!hidden.is_empty());
         let seen = "window.__frames.join() + document.body.innerHTML";
         let seen = eval(page, seen).await;
         for name in hidden {
