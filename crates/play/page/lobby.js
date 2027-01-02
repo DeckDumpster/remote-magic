@@ -35,27 +35,20 @@ const post = async (url, body) => {
 // What the server says of the caller and of itself.
 const me = () => fetch("/api/me").then((answer) => answer.json()).catch(() => ({}));
 
-// Asks how much life, and starts the table. Someone who came by Play this deck and has a seat at a
-// waiting table goes there instead.
+// Where leaving a waiting table goes, which opens no new one.
+const LEFT = "?left";
+
+// Starts a table and goes to it, leaving nothing for Back to start another from. Someone who came by
+// Play this deck and has a seat at a waiting table goes there instead.
 export async function start() {
+  if (location.search === LEFT) return gone("You left this table.");
   if (sent()) {
     const { table } = await me();
     if (table) return location.replace(table);
   }
-  open(`<h1>Start a table</h1><p>How much life?</p>
-    <div class="row lives"><button type="button" class="go" data-life="20">20</button><button type="button" class="go" data-life="40">40, for Commander</button></div>
-    <p class="refused" role="alert"></p>`);
-  const lives = root.querySelectorAll("[data-life]");
-  const asking = (is) => lives.forEach((b) => (b.disabled = is));
-  lives.forEach((button) => {
-    button.onclick = async () => {
-      asking(true);
-      const answer = await post("/api/tables", { life: Number(button.dataset.life) });
-      if (answer.ok) return location.assign((await answer.json()).join_link);
-      asking(false);
-      $(".refused").textContent = await answer.text();
-    };
-  });
+  const answer = await post("/api/tables", {});
+  if (answer.ok) return location.replace((await answer.json()).join_link);
+  gone(await answer.text());
 }
 
 // At a table's address: takes the seat this browser has here, or a free one, or offers those its
@@ -191,6 +184,11 @@ function whole(join) {
   drawHalves(join);
 }
 
+// The type of each list this page was handed, which holds while the list is unchanged.
+const types = new Map();
+const plain = (list) => list.replace(/\r\n?/g, "\n");
+const typeOf = (list) => types.get(plain(list)) ?? kept().find((deck) => plain(deck.list) === plain(list))?.format;
+
 // Numbers each choice of a deck, so that only the latest one's answers count.
 let choice = 0;
 // The deck of deckdumpster's that the seat is ready with.
@@ -202,12 +200,13 @@ const mark = () => root.querySelectorAll("[data-deck]").forEach((b) => b.setAttr
 // Gives the seat these lists, and says what came of it. Lines that can't be read are marked beside
 // their boxes, which are given the lists first where those did not come from them.
 async function give(join, lists, turn, deck = null) {
+  const [only, more] = lists.filter((list) => list.trim());
   for (const box of boxes()) box.querySelector("ul").innerHTML = "";
   looking = true;
   picked = null;
   mark();
   mine("Looking up the cards…");
-  const answer = await post(`/api/tables/${join}/deck`, { lists });
+  const answer = await post(`/api/tables/${join}/deck`, { lists, format: only && !more ? typeOf(only) : undefined });
   if (turn !== choice) return;
   looking = false;
   if (answer.ok) {
@@ -227,7 +226,9 @@ async function give(join, lists, turn, deck = null) {
 }
 
 // A list that was not typed here.
-function giveList(join, list, turn, deck) {
+function giveList(join, list, turn, format, deck) {
+  // One without a type must not go by what an earlier one of the same list was.
+  types.set(plain(list), format);
   put($(".list"), list);
   return give(join, [list], turn, deck);
 }
@@ -300,7 +301,7 @@ function theirDecks(join, address) {
     if (typeof given?.list === "string") {
       if (given.half === true) return settle(join, picking(halvesAt(join), { id: deck.id, name: deck.name, list: given.list }), turn);
       whole(join);
-      return giveList(join, given.list, turn, deck.id);
+      return giveList(join, given.list, turn, given.format, deck.id);
     }
     looking = false;
     if (given !== null) return mine(unreachable);
@@ -397,7 +398,7 @@ function build(join, begin) {
     if (deck?.half) return settle(join, arriving(halvesAt(join), { name: deck.name, list: deck.list }), ++choice);
     if (deck) {
       whole(join);
-      return giveList(join, deck.list, ++choice);
+      return giveList(join, deck.list, ++choice, deck.format);
     }
     // A reload may have cut short what the halves ask of the seat.
     const halves = halvesAt(join);
@@ -426,7 +427,7 @@ export async function leave() {
   const answer = await post(`/api/tables/${told.table}/leave`, {});
   if (answer.ok) {
     setHalves(told.table, []);
-    return location.replace("/");
+    return location.replace(`/${LEFT}`);
   }
   hint(await answer.text());
 }

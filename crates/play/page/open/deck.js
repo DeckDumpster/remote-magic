@@ -21,7 +21,7 @@ function receive(fragment) {
   if (!name?.trim() || !list?.trim()) return DAMAGED;
   if ([...name].length > MOST.name || [...list].length > MOST.list) return "This deck is too long to keep, so no deck was kept.";
   try {
-    const deck = { name, list, half: given.get("half") === "1" };
+    const deck = { name, list, half: given.get("half") === "1", format: given.get("format") || undefined };
     keep(deck);
     send(deck);
   } catch {

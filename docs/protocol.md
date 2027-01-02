@@ -51,7 +51,8 @@ Another site, such as deckdumpster, sends a player's deck by opening
 
 with both values percent-encoded, as by `encodeURIComponent` (a space is `%20`; a `+` is a plus).
 `&half=1` marks the deck as a half-deck, which is played together with another; without it a deck is
-whole.
+whole. `&format=` gives the deck's type in deckdumpster's word, such as `commander`, `brawl` or
+`standard`, which sets the life of a table its player started; it may be left out.
 The list is what the deck box takes (see "Give a seat its deck"), headings and printings included, such as
 `1 Cloud, Planet's Champion (FIN) 552`. Everything is after the `#`, so no server is sent it with
 the link, and the sender needs no access here.
@@ -59,10 +60,10 @@ the link, and the sender needs no access here.
 The page at `/deck` needs no sign-in. It keeps the deck in the browser and goes on to `/`. The
 browser keeps the last eight, newest first; the same name sent again replaces the earlier one.
 
-The kept deck remembers whether it is a half. The deck just sent is then given to the player's seat;
+The kept deck remembers whether it is a half, and its type. The deck just sent is then given to the player's seat;
 a half is picked there instead, as the first, or as the second where a first is waiting. Where they have one at a waiting table, `/`
-goes to the one they had open last; otherwise it asks how much life, and the deck is given at the table
-that starts, or at a friend's whose link the same tab follows first.
+goes to the one they had open last; otherwise it opens a new table at once, and the deck is given
+there.
 
 The name may be 200 characters and the list 32,000, both after decoding. A longer one, a link
 without a name or a list or with either blank, or one that does not decode, is refused on the page
@@ -76,9 +77,9 @@ given that sign-in, only a list. What deckdumpster answers, which must let this 
 with credentials:
 
 - `GET <address>/api/play/decks`: `{ "player": "Ann" | null, "decks": [{ "id": ..., "name": "...", "commander": "..." | null, "cards": 100, "half": false }] }`
-- `GET <address>/api/play/decks/{id}`: `{ "name": "...", "list": "...", "half": false }`, the list as the deck box takes it
+- `GET <address>/api/play/decks/{id}`: `{ "name": "...", "list": "...", "half": false, "format": "commander" }`, the list as the deck box takes it
 
-`half` marks a half-deck; where it is missing it is `false`. The page gives the seat nothing until two
+`format` is the deck's type, as `&format=` gives it, and may be missing. `half` marks a half-deck; where it is missing it is `false`. The page gives the seat nothing until two
 halves are picked, and then both lists at once. Until then the halves are kept in the browser, for
 that table.
 
@@ -142,10 +143,9 @@ they have a seat at, or `null` where they have a seat at none.
 
 Request:
 ```json
-{ "life": 40 }
+{}
 ```
-`life` is `40` (Commander) or `20`; anything else, or none, is `400 Bad Request`. `name` may be
-given. Without it the seat goes by the account's name, or where there is none by its place:
+`name` may be given. Without it the seat goes by the account's name, or where there is none by its place:
 `"Player 1"`.
 
 Response (`201 Created`):
@@ -159,7 +159,12 @@ Response (`201 Created`):
 }
 ```
 
-Creates a lobby table seated with the creator at seat `0`.
+Creates a lobby table seated with the creator at seat `0`, at 20 life.
+
+The life is set by the deck of the seat that created the table, each time that seat is given or loses
+one, until the game begins: with one list, `commander` is 40, `brawl` 25 and any other `format` 20;
+with no `format`, a deck with a commander is 40 and any other 20. Two lists, or no deck, are 20. No
+other seat's deck changes it. Once that seat is left, the life stays as it was.
 
 ### How long a table waits
 
@@ -258,7 +263,8 @@ number, the one it has where that is free: `Bob 2`. `400 Bad Request` for an emp
 
 For the caller's own seat.
 
-Request: one or two pasted lists, played together as one deck.
+Request: one or two pasted lists, played together as one deck, and `format`, the deck's type, where it is
+known (see "Create a table"). A list that is blank does not count as one.
 ```json
 { "lists": ["Commander\n1 Atraxa, Praetors' Voice\n\nDeck\n99 Forest"] }
 ```

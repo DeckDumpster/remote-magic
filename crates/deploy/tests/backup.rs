@@ -208,6 +208,7 @@ fn not_started(dir: &Path, id: u64) {
             seat: 0,
             name: "Ann".into(),
             person: "someone".into(),
+            starter: false,
             deck: None,
         }],
         open_at: None,

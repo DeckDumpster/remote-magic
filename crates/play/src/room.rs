@@ -326,6 +326,7 @@ impl Room {
                         browsers: person.browser.clone().into_iter().collect(),
                         chosen_name: false,
                         joined,
+                        starter: false,
                         deck: None,
                     },
                 );
@@ -355,19 +356,28 @@ impl Room {
         }
     }
 
-    /// Gives `seat` its deck, or takes it away while another is being looked up.
-    pub fn set_deck(&mut self, seat: Seat, deck: Option<Deck>) -> Result<(), (u16, &'static str)> {
+    /// Gives `seat` its deck, or takes it away while another is being looked up. `life` is what
+    /// that deck starts a table at, which only the starter's does.
+    pub fn set_deck(
+        &mut self,
+        seat: Seat,
+        deck: Option<Deck>,
+        life: i32,
+    ) -> Result<(), (u16, &'static str)> {
         if self.is_started() {
             return Err((409, "the game has already begun"));
         }
         let mut candidate = self.seats.clone();
+        let was = self.life;
         if let Some(s) = candidate.iter_mut().find(|s| s.seat == seat) {
-            if s.deck == deck {
+            let life = if s.starter { life } else { was };
+            if s.deck == deck && life == was {
                 return Ok(());
             }
             s.deck = deck;
+            self.life = life;
         }
-        self.save_seats(candidate)
+        self.save_seats(candidate).inspect_err(|_| self.life = was)
     }
 
     /// Frees `seat` while the table waits. Its connections are let go, and with the last seat the
@@ -410,7 +420,7 @@ impl Room {
 
     /// Drops the seat's deck for a list now being looked up, and numbers that list.
     pub fn new_list(&mut self, seat: Seat) -> Result<u64, (u16, &'static str)> {
-        self.set_deck(seat, None)?;
+        self.set_deck(seat, None, opening::NO_DECK_LIFE)?;
         self.last_list += 1;
         self.lists.insert(seat, self.last_list);
         Ok(self.last_list)

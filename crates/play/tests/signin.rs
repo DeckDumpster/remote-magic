@@ -220,7 +220,7 @@ async fn post(
 /// Every POST there is, for `table`.
 fn posts(table: &str) -> [(String, serde_json::Value); 5] {
     [
-        ("/api/tables".into(), json!({ "name": "Eve", "life": 40 })),
+        ("/api/tables".into(), json!({ "name": "Eve" })),
         (
             format!("/api/tables/{table}/join"),
             json!({ "name": "Eve" }),
@@ -235,7 +235,7 @@ fn posts(table: &str) -> [(String, serde_json::Value); 5] {
 }
 
 async fn create(site: &Site, cookie: &str, name: &str) -> String {
-    let body = json!({ "name": name, "life": 40 });
+    let body = json!({ "name": name });
     let made = post(site.addr, "/api/tables", &[("cookie", cookie)], body).await;
     assert_eq!(made.status, 201, "{}", made.body);
     serde_json::from_str::<CreateTableResp>(&made.body)
@@ -673,7 +673,7 @@ async fn without_sign_in_a_browser_is_a_person_and_other_sites_are_refused() {
         r#"{"deckdumpster":null,"table":null}"#
     );
 
-    let made = post(addr, "/api/tables", &headers, json!({ "life": 40 })).await;
+    let made = post(addr, "/api/tables", &headers, json!({})).await;
     let table: CreateTableResp = serde_json::from_str(&made.body).unwrap();
     let own = format!("http://localhost:{}", addr.port());
     other_sites_are_refused(addr, &own, &who, &table.table).await;

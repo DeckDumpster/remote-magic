@@ -56,6 +56,9 @@ pub struct SeatRecord {
     /// the later the higher.
     #[serde(default)]
     pub joined: u64,
+    /// Whether this seat's player started the table, whose deck sets the life.
+    #[serde(default)]
+    pub starter: bool,
     /// The player's decks as one, once their lists have been read without a mistake.
     #[serde(default)]
     pub deck: Option<Deck>,

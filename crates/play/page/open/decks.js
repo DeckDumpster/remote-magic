@@ -1,4 +1,4 @@
-// The decks this browser was sent, newest first: `[{ name, list, half }]`.
+// The decks this browser was sent, newest first: `[{ name, list, half, format }]`.
 const KEY = "decks";
 const MOST = 8;
 

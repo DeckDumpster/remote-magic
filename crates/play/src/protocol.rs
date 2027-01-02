@@ -27,6 +27,9 @@ pub struct DeckSummary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeckReq {
     pub lists: Vec<String>,
+    /// The deck's type, in deckdumpster's word, where it is known.
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 /// A line of a pasted list that could not become a card.
@@ -50,9 +53,6 @@ pub struct CreateTableReq {
     /// Left out, the seat goes by the account's name, or else by its place.
     #[serde(default)]
     pub name: Option<String>,
-    /// 40 or 20, for every player. Left out it is 0, which is refused.
-    #[serde(default)]
-    pub life: i32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

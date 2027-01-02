@@ -2625,11 +2625,8 @@ async fn call(page: &Page, name: &str) {
     until(page, &holds("#lobby .seats", name)).await;
 }
 
-/// Starts a table at `life` from the page that asks for it, and gives its link once it waits.
-async fn start_table(page: &Page, life: u32) -> String {
-    let asked = format!("#lobby [data-life=\"{life}\"]");
-    until(page, &there(&asked)).await;
-    tap_on(page, &asked).await;
+/// Gives the link of the table `page` has just started, once it waits.
+async fn start_table(page: &Page) -> String {
     until(page, PASTING).await;
     eval(page, "location.href")
         .await
@@ -2638,11 +2635,11 @@ async fn start_table(page: &Page, life: u32) -> String {
         .to_string()
 }
 
-/// Starts a table at `life` in `ann` and seats `bo` at its link, both waiting.
-async fn sit_down(at: SocketAddr, ann: &Browser, bo: &Browser, life: u32) -> (Page, Page) {
+/// Starts a table in `ann` and seats `bo` at its link, both waiting.
+async fn sit_down(at: SocketAddr, ann: &Browser, bo: &Browser) -> (Page, Page) {
     let size = [1440, 800];
     let mine = open(ann, &format!("http://{at}/"), size).await;
-    start_table(&mine, life).await;
+    start_table(&mine).await;
     call(&mine, "Ann").await;
 
     // The address is the link the button copies, and holds no secret.
@@ -2765,7 +2762,7 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     let ann = live.browser().await;
     let bo = live.browser_keeping("other").await;
 
-    let (mine, theirs) = sit_down(live.addr, &ann, &bo, 40).await;
+    let (mine, theirs) = sit_down(live.addr, &ann, &bo).await;
     // No deckdumpster is set, so its part is not there.
     let picking = "document.querySelector('#lobby .pick').checkVisibility()";
     assert_eq!(eval(&mine, picking).await, json!(false));
@@ -2821,7 +2818,7 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     mine.reload().await.unwrap();
     until(&mine, &format!("JSON.stringify({HELD}) === '{held}'")).await;
 
-    let (mine, theirs) = sit_down(live.addr, &ann, &bo, 20).await;
+    let (mine, theirs) = sit_down(live.addr, &ann, &bo).await;
     send_lists(&mine, &packs).await;
     send_lists(&theirs, &packs).await;
     // Two packs of twenty make one deck.
@@ -2845,7 +2842,7 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
         live.browser_keeping("cy").await,
         live.browser_keeping("dee").await,
     ];
-    let (mine, theirs) = sit_down(live.addr, &browsers[0], &browsers[1], 40).await;
+    let (mine, theirs) = sit_down(live.addr, &browsers[0], &browsers[1]).await;
     let link = eval(&mine, "location.href").await;
     let mut pages = vec![mine, theirs];
     for browser in &browsers[2..] {
@@ -2982,7 +2979,7 @@ async fn each_keeps_an_opening_hand_before_turn_1() {
     let live = serve().await;
     let ann = live.browser().await;
     let bo = live.browser_keeping("other").await;
-    let (mine, theirs) = sit_down(live.addr, &ann, &bo, 20).await;
+    let (mine, theirs) = sit_down(live.addr, &ann, &bo).await;
     send_lists(&mine, &[commander]).await;
     send_lists(&theirs, &[commander]).await;
     let pages = [&mine, &theirs];
@@ -5099,7 +5096,7 @@ async fn a_name_changed_at_the_table_and_mid_game_reaches_everyone_and_lasts_res
     let ann = live.browser().await;
     let bo = live.browser_keeping("other").await;
     let proxy = Proxy::before(live.addr).await;
-    let (mine, theirs) = sit_down(proxy.addr, &ann, &bo, 40).await;
+    let (mine, theirs) = sit_down(proxy.addr, &ann, &bo).await;
     let their_list = "#lobby .seats li b";
 
     mine.bring_to_front().await.unwrap();
@@ -5129,7 +5126,7 @@ async fn a_name_changed_at_the_table_and_mid_game_reaches_everyone_and_lasts_res
     send_lists(&theirs, &[packs[1]]).await;
     mine.bring_to_front().await.unwrap();
     send_lists(&mine, &[packs[0]]).await;
-    begin_and_compare(&mine, &theirs, 40, 0).await;
+    begin_and_compare(&mine, &theirs, 20, 0).await;
     let (their_view, line) = ("#opps .who", "#side .line span");
     assert!(texts(&theirs, their_view).await[0].contains("Annie"));
     // The log begins with the game: the rolls and the choice, and no line for the lobby's rename.
@@ -5240,7 +5237,7 @@ async fn a_table_left_is_gone_and_play_this_deck_starts_anew() {
     let bo = live.browser_keeping("other").await;
     let home = format!("http://{}/", live.addr);
     let mine = open(&ann, &home, SIZE).await;
-    let link = start_table(&mine, 40).await;
+    let link = start_table(&mine).await;
     // Another tab at the same seat, and a friend.
     let tab = open(&ann, link.as_str(), SIZE).await;
     until(&tab, &there("[data-settings]")).await;
@@ -5253,31 +5250,31 @@ async fn a_table_left_is_gone_and_play_this_deck_starts_anew() {
     tap_on(&mine, "#pop [data-do=leave]").await;
     until(&mine, &holds("#pop", "Leave the table?")).await;
     tap_on(&mine, "#pop [data-yes]").await;
-    until(&mine, "location.pathname === '/'").await;
-    until(&mine, &there("#lobby [data-life]")).await;
+    until(&mine, &holds("#lobby", "You left this table.")).await;
+    assert_eq!(count(&mine, "#lobby [data-new]").await, 1);
+    let waiting = "fetch('/api/me').then((a) => a.json()).then((me) => me.table)";
+    assert_eq!(eval(&mine, waiting).await, json!(null));
 
     // The other tab says so and takes no seat, and the friend sees it free.
     until(&tab, &holds("#lobby", "You left this table.")).await;
     let one = "document.querySelectorAll('#lobby .seats li').length === 1";
     until(&theirs, one).await;
     assert_eq!(listed(&theirs).await, json!(["Player 2"]));
-    send_deck(&mine, live.addr, "Shocks", "1 Shock").await;
-    assert_eq!(count(&mine, "#lobby [data-life]").await, 2);
-
     // The friend leaves too, and the link says there is nothing there.
     theirs.bring_to_front().await.unwrap();
     settings(&theirs).await;
     tap_on(&theirs, "#pop [data-do=leave]").await;
     tap_on(&theirs, "#pop [data-yes]").await;
-    until(&theirs, "location.pathname === '/'").await;
+    until(&theirs, &holds("#lobby", "You left this table.")).await;
     visit(&theirs, link.as_str()).await;
     until(&theirs, &holds("#lobby", "There is no such table.")).await;
     tap_on(&theirs, "#lobby [data-new]").await;
-    until(&theirs, &there("#lobby [data-life]")).await;
+    until(&theirs, PASTING).await;
 
     // So a new table is where the deck goes.
     mine.bring_to_front().await.unwrap();
-    let new = start_table(&mine, 40).await;
+    send_deck(&mine, live.addr, "Shocks", "1 Shock").await;
+    let new = start_table(&mine).await;
     assert_ne!(new, link);
     until(&mine, &holds("#lobby .mine", "Ready: 1 cards")).await;
 }
@@ -5289,7 +5286,7 @@ async fn a_waiting_table_gone_while_the_connection_was_lost_says_so() {
     let browser = live.browser().await;
     let proxy = Proxy::before(live.addr).await;
     let page = open(&browser, &format!("http://{}/", proxy.addr), SIZE).await;
-    start_table(&page, 40).await;
+    start_table(&page).await;
 
     proxy.set(Wire::Cut);
     until(&page, LOST).await;
@@ -5321,6 +5318,9 @@ fn deck_link(addr: SocketAddr, name: &str, list: &str) -> String {
 
 /// Goes to `url` without waiting for it to load, as `/deck` leaves before it has.
 async fn follow(page: &Page, url: &str) {
+    // `/` is on its way to a new table, unless it says one was left.
+    let settled = "location.pathname !== '/' || !!document.querySelector('#lobby [data-new]')";
+    until(page, settled).await;
     let js = format!(
         "window.__left = true; setTimeout(() => location.assign({}))",
         json!(url)
@@ -5332,8 +5332,8 @@ async fn follow(page: &Page, url: &str) {
 /// Opens a deck's link, and waits to have been taken on to the table.
 async fn send_deck(page: &Page, addr: SocketAddr, name: &str, list: &str) {
     follow(page, &deck_link(addr, name, list)).await;
-    // On to the question of life, or to the table where a seat is waiting.
-    let on = "location.pathname !== '/deck' && !!document.querySelector('#lobby [data-life], #lobby textarea')";
+    // On to a new table, or to the one where a seat is waiting.
+    let on = "location.pathname !== '/deck' && !!document.querySelector('#lobby textarea')";
     until(page, on).await;
 }
 
@@ -5358,16 +5358,17 @@ async fn play_this_deck_makes_a_seat_ready_at_a_new_table_a_friends_or_your_own(
     let mine = open(&ann, &home, SIZE).await;
     let theirs = open(&bo, &home, SIZE).await;
 
-    // With no seat waiting, the one question, and then ready.
+    // With no seat waiting, a new table at once, and ready.
     send_deck(&mine, live.addr, "Vihaan", commander).await;
-    assert_eq!(count(&mine, "#lobby input").await, 0);
-    let link = start_table(&mine, 40).await;
+    let link = start_table(&mine).await;
     until(&mine, &holds("#lobby .mine", "Ready: 100 cards")).await;
     assert_eq!(eval(&mine, &boxed(FIRST)).await, json!(commander));
 
-    // A friend's link followed instead takes the deck to their table.
+    // At a friend's table, a deck sent before waits in the box.
     send_deck(&theirs, live.addr, "Vihaan", commander).await;
     visit(&theirs, &link).await;
+    until(&theirs, PASTING).await;
+    assert_ready(&theirs, "100 cards").await;
     until(&theirs, &holds("#lobby .mine", "Ready: 100 cards")).await;
 
     // With a seat waiting, to that table, with this deck for the one before.
@@ -5377,6 +5378,105 @@ async fn play_this_deck_makes_a_seat_ready_at_a_new_table_a_friends_or_your_own(
     // Once taken, it is not given again.
     mine.reload().await.unwrap();
     until(&mine, &holds("#lobby .mine", "Ready: 2 cards")).await;
+}
+
+/// Waits for `page`'s waiting table to say the game will begin at `life`.
+async fn at_life(page: &Page, life: u32) {
+    let line = "document.querySelector('#lobby .life')?.textContent";
+    until(page, &format!("{line} === '{life} life each.'")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn life_follows_the_type_of_the_starters_deck() {
+    let commander = include_str!("../../deck/tests/lists/commander.txt");
+    let live = serve().await;
+    let ann = live.browser().await;
+    let bo = live.browser_keeping("other").await;
+    let typed = |name: &str, list: &str, format: &str| {
+        format!("{}&format={format}", deck_link(live.addr, name, list))
+    };
+    let send = async |page: &Page, url: String| {
+        follow(page, &url).await;
+        let on = "location.pathname !== '/deck' && !!document.querySelector('#lobby textarea')";
+        until(page, on).await;
+    };
+
+    // Each link opens a table at once, and Back from it does not open another.
+    let mine = open(&ann, &format!("http://{}/healthz", live.addr), SIZE).await;
+    send(&mine, typed("Vihaan", commander, "commander")).await;
+    at_life(&mine, 40).await;
+    let theirs = open(&bo, &format!("http://{}/healthz", live.addr), SIZE).await;
+    send(&theirs, typed("Shocks", "2 Shock", "standard")).await;
+    at_life(&theirs, 20).await;
+    let table = eval(&theirs, "location.href").await;
+    eval(&theirs, "history.back()").await;
+    until(&theirs, "location.pathname === '/healthz'").await;
+    visit(&theirs, table.as_str().unwrap()).await;
+
+    // A later link to the same table changes it, whatever its cards say.
+    mine.bring_to_front().await.unwrap();
+    send(&mine, typed("Brawler", "3 Shock", "brawl")).await;
+    at_life(&mine, 25).await;
+    send_deck(&mine, live.addr, "Untyped", commander).await;
+    at_life(&mine, 40).await;
+    send_deck(&mine, live.addr, "Plain", "4 Shock").await;
+    at_life(&mine, 20).await;
+
+    // A kept deck keeps its type while its list is unchanged.
+    tap_on(&mine, "#lobby .sent li:nth-child(3) [data-put]").await;
+    assert_ready(&mine, "3 cards").await;
+    at_life(&mine, 25).await;
+    paste(&mine, &format!("{FIRST} textarea"), "5 Shock").await;
+    assert_ready(&mine, "5 cards").await;
+    at_life(&mine, 20).await;
+    paste(&mine, &format!("{FIRST} textarea"), commander).await;
+    assert_ready(&mine, "100 cards").await;
+    at_life(&mine, 40).await;
+    // Two lists are two half-decks.
+    send_lists(&mine, &[commander, "1 Shock"]).await;
+    at_life(&mine, 20).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn only_the_starters_deck_sets_the_life_the_game_begins_with() {
+    let dd = deckdumpster::StandIn::start().await;
+    let live = serve_with(Some(dd.address.clone())).await;
+    let ann = live.browser().await;
+    let bo = live.browser_keeping("other").await;
+    sign_in_there(&ann, &dd, "ann").await;
+    sign_in_there(&bo, &dd, "bo").await;
+
+    let mine = open(&ann, &format!("http://{}/", live.addr), SIZE).await;
+    until(&mine, PICKING).await;
+    at_life(&mine, 20).await;
+    let link = eval(&mine, "location.href").await;
+    let theirs = open(&bo, link.as_str().unwrap(), SIZE).await;
+    until(&theirs, PICKING).await;
+
+    // The friend's Commander deck leaves it at 20.
+    tap_on(&theirs, &their_deck(3)).await;
+    until(&theirs, &holds("#lobby .mine", "Ready: 3 cards")).await;
+    at_life(&theirs, 20).await;
+
+    // The starter's sets it, for both, by its type and else by its commander.
+    mine.bring_to_front().await.unwrap();
+    tap_on(&mine, &their_deck(2)).await;
+    for page in [&mine, &theirs] {
+        at_life(page, 25).await;
+    }
+    tap_on(&mine, &their_deck(1)).await;
+    until(&mine, &holds("#lobby .mine", "Ready: 100 cards")).await;
+    for page in [&mine, &theirs] {
+        at_life(page, 40).await;
+    }
+    // The game begins with what the waiting page last showed.
+    tap_on(&mine, "#lobby [data-begin]").await;
+    for seat in [0, 1] {
+        let css = format!(".seat[data-seat=\"{seat}\"] .lifeN");
+        until(&mine, &holds(&css, "40")).await;
+    }
 }
 
 #[tokio::test]
@@ -5389,7 +5489,7 @@ async fn two_packs_sent_one_after_the_other_fill_both_boxes() {
     let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
     send_deck(&page, live.addr, "Goblins", goblins).await;
     send_deck(&page, live.addr, "Soldiers", soldiers).await;
-    start_table(&page, 20).await;
+    start_table(&page).await;
     until(&page, &holds("#lobby .mine", "Ready")).await;
 
     assert_eq!(eval(&page, &boxed(FIRST)).await, json!(soldiers));
@@ -5498,7 +5598,7 @@ async fn one_account_takes_two_seats_and_plays_against_itself() {
 
     let home = format!("http://{}/", proxy.addr);
     let mine = signed_in(&one, &home, &provider, "ann").await;
-    let link = &start_table(&mine, 40).await;
+    let link = &start_table(&mine).await;
     call(&mine, "Ann").await;
 
     // A second browser of the account is asked, and takes a seat of its own.
@@ -5525,7 +5625,7 @@ async fn one_account_takes_two_seats_and_plays_against_itself() {
     let soldiers = include_str!("../../deck/tests/lists/soldiers.txt");
     send_lists(&theirs, &[soldiers]).await;
     mine.bring_to_front().await.unwrap();
-    begin_and_compare(&mine, &theirs, 40, 0).await;
+    begin_and_compare(&mine, &theirs, 20, 0).await;
 
     let pages = [&mine, &theirs];
     let mut played = Vec::new();
@@ -5608,11 +5708,11 @@ async fn one_account_takes_two_seats_and_plays_against_itself() {
     .await;
 
     // Where the account holds one seat of a begun table there is nothing to ask.
-    let (host, guest) = sit_down(proxy.addr, &other, &one, 40).await;
+    let (host, guest) = sit_down(proxy.addr, &other, &one).await;
     send_lists(&host, &[include_str!("../../deck/tests/lists/goblins.txt")]).await;
     send_lists(&guest, &[soldiers]).await;
     host.bring_to_front().await.unwrap();
-    begin_and_compare(&host, &guest, 40, 0).await;
+    begin_and_compare(&host, &guest, 20, 0).await;
     let link = eval(&guest, "location.href").await;
     third.bring_to_front().await.unwrap();
     visit(&third, link.as_str().unwrap()).await;
@@ -5663,7 +5763,7 @@ async fn a_deck_outlasts_signing_in_and_no_request_holds_its_list() {
     let state = url.query_pairs().find(|(name, _)| name == "state").unwrap();
     let back = format!("http://{addr}/auth/callback?code={code}&state={}", state.1);
     visit(&page, &back).await;
-    start_table(&page, 40).await;
+    start_table(&page).await;
     assert_eq!(eval(&page, &boxed(FIRST)).await, json!(list));
 }
 
@@ -5678,7 +5778,7 @@ async fn the_last_eight_decks_are_kept_and_a_name_is_only_text() {
         send_deck(&page, live.addr, &format!("Deck {n}"), "1 Shock").await;
     }
     send_deck(&page, live.addr, html, "1 Shock").await;
-    let link = start_table(&page, 40).await;
+    let link = start_table(&page).await;
 
     // The ninth drops the oldest.
     let names = json!([
@@ -5743,11 +5843,12 @@ async fn a_deck_sent_in_another_tab_appears_at_the_waiting_table() {
     let browser = live.browser().await;
     let home = format!("http://{}/", live.addr);
     let waiting = open(&browser, &home, SIZE).await;
-    start_table(&waiting, 40).await;
+    start_table(&waiting).await;
     assert_eq!(eval(&waiting, NAMED).await, json!([]));
     eval(&waiting, "window.__same = true").await;
 
-    let other = open(&browser, &home, SIZE).await;
+    // Not at `/`, which would start a table of its own.
+    let other = open(&browser, &format!("{home}healthz"), SIZE).await;
     send_deck(&other, live.addr, "Shocks", "1 Shock").await;
     until(&waiting, &format!("{NAMED}.join() === 'Shocks'")).await;
     // The tab that was sent it has made the seat ready, which this one hears.
@@ -5764,7 +5865,7 @@ async fn a_removed_deck_stays_removed() {
     let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
     send_deck(&page, live.addr, "Old", "1 Shock").await;
     send_deck(&page, live.addr, "New", "2 Shock").await;
-    start_table(&page, 40).await;
+    start_table(&page).await;
 
     tap_on(&page, "#lobby [aria-label=\"Remove Old\"]").await;
     until(&page, &format!("{NAMED}.join() === 'New'")).await;
@@ -5797,12 +5898,8 @@ async fn a_friends_link_is_one_click_from_ready_with_a_deck_of_ones_own() {
     sign_in_there(&ann, &dd, "ann").await;
     sign_in_there(&bo, &dd, "bo").await;
 
-    // Starting asks how much life and nothing else, with neither chosen.
+    // Starting asks nothing.
     let mine = open(&ann, &format!("http://{}/", live.addr), SIZE).await;
-    until(&mine, &there("#lobby [data-life]")).await;
-    assert_eq!(count(&mine, "#lobby [data-life]").await, 2);
-    assert_eq!(count(&mine, "#lobby input").await, 0);
-    tap_on(&mine, "#lobby [data-life=\"40\"]").await;
     until(&mine, PICKING).await;
     let link = eval(&mine, "location.href").await;
     // Pasting is out of the way.
@@ -5898,8 +5995,6 @@ async fn signing_in_to_deckdumpster_brings_the_decks_without_a_reload() {
     let live = serve_with(Some(dd.address.clone())).await;
     let host = live.browser_keeping("other").await;
     let mine = open(&host, &format!("http://{}/", live.addr), SIZE).await;
-    until(&mine, &there("#lobby [data-life]")).await;
-    tap_on(&mine, "#lobby [data-life=\"20\"]").await;
     until(&mine, &there("#lobby .invite input")).await;
     let link = eval(&mine, "location.href").await;
 
@@ -5950,8 +6045,6 @@ async fn without_decks_from_deckdumpster_a_line_says_why_and_pasting_works() {
             sign_in_there(&browser, &dd, who).await;
         }
         let page = open(&browser, &format!("http://{}/", live.addr), SIZE).await;
-        until(&page, &there("#lobby [data-life]")).await;
-        tap_on(&page, "#lobby [data-life=\"20\"]").await;
         until(&page, &holds("#lobby .said", line)).await;
         tap_on(&page, "#lobby summary").await;
         paste(&page, &format!("{FIRST} textarea"), "1 Shock").await;
@@ -5996,8 +6089,6 @@ async fn two_halves_are_one_deck_and_one_is_none() {
     sign_in_there(&ann, &dd, "jo").await;
     sign_in_there(&bo, &dd, "bo").await;
     let mine = open(&ann, &format!("http://{}/", live.addr), SIZE).await;
-    until(&mine, &there("#lobby [data-life]")).await;
-    tap_on(&mine, "#lobby [data-life=\"20\"]").await;
     until(&mine, PICKING).await;
     assert_eq!(count(&mine, "#lobby .theirs em").await, 3);
 
@@ -6076,14 +6167,14 @@ async fn halves_sent_by_link_are_joined_by_another_link_a_kept_one_or_a_paste() 
     let half = |name: &str, list: &str| format!("{}&half=1", deck_link(live.addr, name, list));
     let send_half = async |page: &Page, name: &str, list: &str| {
         follow(page, &half(name, list)).await;
-        let on = "location.pathname !== '/deck' && !!document.querySelector('#lobby [data-life], #lobby textarea')";
+        let on = "location.pathname !== '/deck' && !!document.querySelector('#lobby textarea')";
         until(page, on).await;
     };
 
     // With none waiting it is the first, and there is nothing to be surprised with.
     let page = open(&browser, &home, SIZE).await;
     send_half(&page, "Goblins", goblins).await;
-    start_table(&page, 20).await;
+    start_table(&page).await;
     picked(&page, &["Goblins"], 0).await;
     assert!(
         text(&page, "#lobby .halves")
@@ -6097,7 +6188,8 @@ async fn halves_sent_by_link_are_joined_by_another_link_a_kept_one_or_a_paste() 
     picked(&page, &["Goblins"], 0).await;
 
     // With one waiting, a link opened in another tab brings the second.
-    let other = open(&browser, &home, SIZE).await;
+    // Not at `/`, which would start a table of its own.
+    let other = open(&browser, &format!("{home}healthz"), SIZE).await;
     send_half(&other, "Soldiers", soldiers).await;
     picked(&other, &["Goblins", "Soldiers"], 1).await;
     page.bring_to_front().await.unwrap();
