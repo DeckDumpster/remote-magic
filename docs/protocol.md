@@ -325,11 +325,11 @@ fact, known to all, says who was chosen, who has kept and how many mulligans eac
 Each seat answers with `"mulligan"` or `"keep"`, and may take a mulligan after keeping, which is then
 to be done again. Turn 1 begins, and the fact is gone, when every seat still in has kept: the seat
 chosen is active, or if it is out, the next still in. While the hands are kept, only those two, a
-`rename`, an `out`, and putting back a `rename` or an `out` are taken; anything else is refused
-`keep_first`, and `keep` or `mulligan` from a seat that is out `out_of_game`. Putting back the `out`
-that began the game brings the player back and leaves the game begun. Neither `keep` nor
-`mulligan` can be put back: asking to, also while the hands are kept, is refused as for any line in
-`stays`. Once the game has begun both are refused `game_begun`.
+`rename`, an `out` and an `undo` are taken; anything else is refused `keep_first`, and `keep` or
+`mulligan` from a seat that is out `out_of_game`. An `undo` puts back a `rename` or an `out`; putting
+back the `out` that began the game brings the player back and leaves the game begun. Neither `keep`
+nor `mulligan` can be put back: asking to, also while the hands are kept, is refused as for any line
+in `stays`. Once the game has begun both are refused `game_begun`.
 
 Response (`200 OK`):
 ```json

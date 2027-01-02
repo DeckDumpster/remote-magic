@@ -6053,7 +6053,11 @@ async fn two_halves_are_one_deck_and_one_is_none() {
     let chooser = if first == 0 { &mine } else { &theirs };
     chooser.bring_to_front().await.unwrap();
     tap_on(chooser, "#opening button").await;
-    mine.bring_to_front().await.unwrap();
+    for page in [&theirs, &mine] {
+        page.bring_to_front().await.unwrap();
+        until(page, &there(KEEP)).await;
+        tap_on(page, KEEP).await;
+    }
     until(&mine, "document.querySelectorAll('#hand .hc').length === 7").await;
     assert_eq!(pile_count(&mine, "library", 0).await, 33);
 }

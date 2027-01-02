@@ -411,27 +411,30 @@ impl Table {
             ..Did::default()
         };
         let result: Result<(), Refusal> = (|| {
-            // The line an undo is of, by name.
-            let undoes = match &action {
-                Action::Undo(undo) => self.lines.get(undo.line as usize).and_then(|l| {
-                    let What::Event(e) = &l.what else { return None };
-                    Some(e.name.as_str())
-                }),
-                _ => None,
-            };
             // A name is not the game's, so it changes, and is put back, before the game begins.
-            let of_a_name = matches!(action, Action::Rename(_)) || undoes == Some("rename");
+            let of_a_name = match &action {
+                Action::Rename(_) => true,
+                Action::Undo(undo) => self
+                    .lines
+                    .get(undo.line as usize)
+                    .is_some_and(|l| matches!(&l.what, What::Event(e) if e.name == "rename")),
+                _ => false,
+            };
             if first::waiting(&after) && !of_a_name && !matches!(action, Action::First(_)) {
                 return Err(Refusal::ChooseFirst);
             }
-            // While the hands are kept, a player can be taken out and put back as well.
-            let of_a_player =
-                matches!(action, Action::Player(PlayerChange::Out { .. })) || undoes == Some("out");
-            // Asked to put back a hand's own line, it says why that one stays, which lets the Undo
-            // key go on past it.
-            let of_a_hand = matches!(action, Action::Keep | Action::Mulligan | Action::First(_))
-                || matches!(undoes, Some("keep" | "mulligan" | "first_player"));
-            if first::keeping(&after) && !of_a_name && !of_a_player && !of_a_hand {
+            // While the hands are kept, a player can be taken out as well. Any line so far can be
+            // asked to be put back: a name or a player is, and the others say why they stay, which
+            // lets the Undo key go on past them.
+            let of_the_hands = matches!(
+                action,
+                Action::Keep
+                    | Action::Mulligan
+                    | Action::First(_)
+                    | Action::Undo(_)
+                    | Action::Player(PlayerChange::Out { .. })
+            );
+            if first::keeping(&after) && !of_a_name && !of_the_hands {
                 return Err(Refusal::KeepFirst);
             }
             match action {

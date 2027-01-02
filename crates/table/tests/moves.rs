@@ -2751,10 +2751,11 @@ fn turn_1_begins_when_the_last_player_keeps() {
         Action::NextTurn,
         Action::Look(Look { count: Some(1) }),
         Action::Player(PlayerChange::Life { seat: 0, delta: -1 }),
-        put_back(1),
     ] {
         assert_eq!(table.act(0, action), Err(Refusal::KeepFirst));
     }
+    // A roll stays, and says so itself.
+    assert_eq!(table.act(0, put_back(1)), Err(Refusal::NothingMoved));
     assert_eq!(table.act(0, Action::First(0)), Err(Refusal::AlreadyChosen));
 
     table.act(0, Action::Mulligan).unwrap();
@@ -2836,7 +2837,13 @@ fn a_player_taken_out_holds_nobody_up_and_comes_back_to_the_same_hand() {
     );
     assert_eq!(table.act(2, Action::Keep), Err(Refusal::OutOfGame));
     assert_eq!(table.act(2, Action::Mulligan), Err(Refusal::OutOfGame));
-    table.act(0, put_back(taken)).unwrap();
+    let back = table.act(0, put_back(taken)).unwrap()[0].seq;
+    assert_eq!(hand(&table, 2), held);
+    assert_eq!(kept(&table), choice);
+    // That can be put back too, and again.
+    let out_again = table.act(0, put_back(back)).unwrap()[0].seq;
+    assert!(table.state().players[&2].out);
+    table.act(0, put_back(out_again)).unwrap();
     assert_eq!(hand(&table, 2), held);
     assert_eq!(kept(&table), choice);
 
