@@ -406,7 +406,10 @@ fn account_routes() -> Vec<Route> {
         ("/api/tables/{join_id}/join", post(join_table)),
         ("/api/tables/{join_id}/leave", post(leave_table)),
         ("/api/tables/{join_id}/name", post(offer_name)),
-        ("/api/tables/{join_id}/deck", post(set_deck)),
+        (
+            "/api/tables/{join_id}/deck",
+            post(set_deck).delete(drop_deck),
+        ),
         ("/api/tables/{join_id}/begin", post(begin_table)),
         ("/api/tables/{join_id}/ws", get(ws_table)),
     ]
@@ -719,6 +722,24 @@ async fn set_deck(
     }
     match room.set_deck(seat, Some(deck)) {
         Ok(()) => Json(summary).into_response(),
+        Err(refused) => refusal(refused),
+    }
+}
+
+/// Takes the caller's deck back from their seat, along with any list still being looked up.
+async fn drop_deck(
+    AxumState(server): AxumState<Server>,
+    AxumPath(join_id): AxumPath<String>,
+    person: Person,
+) -> Response {
+    let Some(mut room) = server.lock_room(&join_id).await else {
+        return (StatusCode::NOT_FOUND, "no such table").into_response();
+    };
+    let Some(seat) = room.seat_of(&person) else {
+        return no_seat();
+    };
+    match room.new_list(seat) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(refused) => refusal(refused),
     }
 }

@@ -2839,6 +2839,16 @@ async fn only_the_last_list_a_seat_sent_makes_it_ready() {
         let kept: DeckSummary = serde_json::from_str(&body).unwrap();
         assert_eq!(kept.cards, 0);
 
+        // A deck is taken back.
+        let taken = http_agent()
+            .delete(&format!("{base}/api/tables/{}/deck", ann.table))
+            .header("cookie", &cookie("ck-ann"))
+            .call()
+            .unwrap();
+        assert_eq!(taken.status().as_u16(), 204);
+        assert!(!ready());
+        assert_eq!(send(&[""]).0, 200);
+
         // A list with a mistake takes the good one before it away.
         assert!(ready());
         assert_eq!(send(&["not a card line"]).0, 422);

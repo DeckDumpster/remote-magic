@@ -49,3 +49,7 @@ Asked for in issue #61; the mock-up does not show it.
 - **A finger held still on a card shows it large**, after a little under half a second, with the lines pointing shows: on a board, on the stack, on top of a pile and in your hand, also when the card is selected. Lifting closes it and does nothing else. Moving before then is a drag.
 - **The browser keeps its hands off the table.** No long-press menu, text selection, magnifier, scrolling or zooming starts there.
 - A mouse, a trackpad and a hovering pen are as before.
+
+Asked for in issue #67; the mock-up does not show it.
+
+- **A half-deck asks for the other half.** A half is labelled so in the list. With one picked, the list shows only the other halves, and under the box are **First half**, with its name and ✕, and **Second half**, with **Pick another, or Surprise me**. The seat is ready only with both, and the ready line names them; another may be clicked to replace the second. ✕ takes either out, and with none picked the whole list is back. **Surprise me** picks the second at random from the other halves, and with none a line says so. Where no deckdumpster is set, the halves are picked under **Your decks**, and the first one's list stands in the first deck box, to paste the second beside it.

@@ -89,6 +89,13 @@ fn listed(id: u32, name: &str, commander: Option<&str>) -> Value {
     json!({ "id": id, "name": name, "commander": commander, "cards": 100 })
 }
 
+/// A half-deck, as listed by a deckdumpster that marks them.
+fn half(id: u32, name: &str) -> Value {
+    let mut deck = listed(id, name, None);
+    deck["half"] = json!(true);
+    deck
+}
+
 async fn decks(headers: HeaderMap) -> Response {
     answer(&headers, |who| {
         let (player, decks) = match who {
@@ -103,6 +110,14 @@ async fn decks(headers: HeaderMap) -> Response {
                 (Some("Ann of Dumpster"), decks)
             }
             "bo" => (Some("Bo"), vec![listed(3, "Three Shocks", None)]),
+            "jo" => {
+                let mut whole = listed(23, "Whole", None);
+                whole["half"] = json!(false);
+                let halves = [(20, "Goblins"), (21, "Soldiers"), (22, "Shock")];
+                let mut decks: Vec<_> = halves.map(|(id, name)| half(id, name)).into();
+                decks.push(whole);
+                (None, decks)
+            }
             _ => (None, Vec::new()),
         };
         Json(json!({ "player": player, "decks": decks })).into_response()
@@ -116,8 +131,16 @@ async fn deck(Path(id): Path<u32>, headers: HeaderMap) -> Response {
             2 => "2 Shock",
             3 => "3 Shock",
             4 => BAD,
+            20 => include_str!("../../../deck/tests/lists/goblins.txt"),
+            21 => include_str!("../../../deck/tests/lists/soldiers.txt"),
+            22 => "1 Shock",
+            23 => "2 Shock",
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
-        Json(json!({ "name": "A deck", "list": list })).into_response()
+        let mut deck = json!({ "name": "A deck", "list": list });
+        if id >= 20 {
+            deck["half"] = json!(id != 23);
+        }
+        Json(deck).into_response()
     })
 }
