@@ -14,20 +14,22 @@ use std::time::Duration;
 
 use chromiumoxide::cdp::browser_protocol::emulation::{
     MediaFeature, SetDeviceMetricsOverrideParams, SetEmulatedMediaParams,
+    SetTouchEmulationEnabledParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
-    MouseButton,
+    DispatchTouchEventParams, DispatchTouchEventType, MouseButton, TouchPoint,
 };
 use chromiumoxide::cdp::browser_protocol::network::{EventRequestWillBeSent, SetCookieParams};
 use chromiumoxide::layout::Point;
+use chromiumoxide::types::{Command as CdpCommand, Method, MethodId};
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use dumpster_kit_oidc::testing::{FakeProvider, TokenSpec};
 use futures_util::StreamExt;
 use play::{BROWSER_COOKIE, Config, Server, SignIn, StartedTable, parse_listen_addr};
 use record::ZoneKind::{Battlefield, Command, Exile, Graveyard, Hand, Library};
 use record::{Fact, Known, Link, ObjectId, Seat, State, Target};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use support::{add, attach, dealt, fact, players};
 use table::player::COMMANDER_TAX;
@@ -5667,5 +5669,219 @@ async fn without_decks_from_deckdumpster_a_line_says_why_and_pasting_works() {
         tap_on(&page, "#lobby [data-use]").await;
         until(&page, &holds("#lobby .mine", "Ready: 1 cards")).await;
         assert_eq!(count(&page, "#lobby [data-deck]").await, 0, "case {n}");
+    }
+}
+
+/// An iPad held sideways.
+const IPAD: [u32; 2] = [1180, 746];
+
+/// The last finger lifting, or the browser taking the touch. Chrome wants the empty list, which
+/// chromiumoxide leaves out of its own message.
+#[derive(Debug, Serialize)]
+struct NoFingers {
+    r#type: &'static str,
+    #[serde(rename = "touchPoints")]
+    fingers: [(); 0],
+}
+
+impl Method for NoFingers {
+    fn identifier(&self) -> MethodId {
+        DispatchTouchEventParams::IDENTIFIER.into()
+    }
+}
+
+impl CdpCommand for NoFingers {
+    type Response = Value;
+}
+
+/// One change to the fingers on the screen: `fingers` are all those down after it.
+async fn touch(page: &Page, kind: DispatchTouchEventType, fingers: &[Point]) {
+    if fingers.is_empty() {
+        let none = NoFingers {
+            r#type: if kind == DispatchTouchEventType::TouchCancel {
+                "touchCancel"
+            } else {
+                "touchEnd"
+            },
+            fingers: [],
+        };
+        page.execute(none).await.unwrap();
+        return;
+    }
+    let points = fingers.iter().enumerate().map(|(n, at)| {
+        let mut finger = TouchPoint::new(at.x, at.y);
+        finger.id = Some(n as f64);
+        finger
+    });
+    let event = DispatchTouchEventParams::new(kind, points.collect());
+    page.execute(event).await.unwrap();
+}
+
+async fn finger_down(page: &Page, at: Point) {
+    touch(page, DispatchTouchEventType::TouchStart, &[at]).await;
+}
+
+async fn finger_to(page: &Page, at: Point) {
+    touch(page, DispatchTouchEventType::TouchMove, &[at]).await;
+}
+
+async fn finger_up(page: &Page) {
+    touch(page, DispatchTouchEventType::TouchEnd, &[]).await;
+}
+
+async fn finger_drag(page: &Page, from: Point, to: Point) {
+    finger_down(page, from).await;
+    finger_to(page, by(from, (to.x - from.x) / 2.0, (to.y - from.y) / 2.0)).await;
+    finger_to(page, to).await;
+    finger_up(page).await;
+}
+
+/// A page on an iPad. A press is never long enough to be a hold until the test says so.
+async fn ipad(browser: &Browser, url: impl Into<Address>) -> Page {
+    let page = browser.new_page("about:blank").await.unwrap();
+    let screen = SetDeviceMetricsOverrideParams::new(IPAD[0], IPAD[1], 1.0, false);
+    page.execute(screen).await.unwrap();
+    page.execute(SetTouchEmulationEnabledParams::new(true))
+        .await
+        .unwrap();
+    visit(&page, url).await;
+    until(&page, DRAWN).await;
+    eval(&page, "window.hold = 3600000").await;
+    page
+}
+
+fn in_hand(name: &str) -> String {
+    format!("#hand .slot:has([aria-label=\"{name}\"])")
+}
+
+/// Nothing is picked up, lit or faded.
+const PUT_DOWN: &str = "!document.querySelector('.ghost, .over, .target, body.dragging') && document.querySelector('#box').hidden && [...document.querySelectorAll('#table [data-ids]')].every((e) => !e.style.opacity && !e.parentElement.style.opacity)";
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_finger_drags_cards_from_the_hand_and_a_cancelled_touch_changes_nothing() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let other = live.browser_keeping("other").await;
+    let table = live.table(dealt(2, false));
+    let theirs = seated(&other, live.url(&table, 1)).await;
+    let page = ipad(&browser, live.url(&table, 0)).await;
+    let greaves = "Lightning Greaves";
+    let grave = "#me [data-pile=\"graveyard:0\"]";
+    let buried = format!("+document.querySelector(`{grave} b`).textContent");
+    let held = count(&page, "#hand .hc").await;
+
+    // The browser takes the touch back in the middle of a drag, and of a box.
+    for from in [in_hand(greaves), card("Sol Ring")] {
+        let from = centre(&page, &from).await;
+        let to = bare(&page, "#me .field").await;
+        finger_down(&page, from).await;
+        finger_to(&page, to).await;
+        until(&page, &there(".ghost")).await;
+        touch(&page, DispatchTouchEventType::TouchCancel, &[]).await;
+        until(&page, PUT_DOWN).await;
+    }
+    let empty = bare(&page, "#me .field").await;
+    finger_down(&page, empty).await;
+    finger_to(&page, by(empty, 60.0, 30.0)).await;
+    until(&page, "!document.querySelector('#box').hidden").await;
+    touch(&page, DispatchTouchEventType::TouchCancel, &[]).await;
+    until(&page, PUT_DOWN).await;
+    assert_eq!(count(&page, "#hand .hc").await, held);
+    assert_eq!(count(&page, ".tile.sel").await, 0);
+
+    // The next drag works, and a second finger put down on the way is nothing.
+    let from = centre(&page, &in_hand(greaves)).await;
+    let to = bare(&page, "#me .field").await;
+    finger_down(&page, from).await;
+    finger_to(&page, to).await;
+    until(&page, &there(".ghost")).await;
+    let second = centre(&page, &card("Sol Ring")).await;
+    touch(&page, DispatchTouchEventType::TouchStart, &[to, second]).await;
+    finger_to(&page, to).await;
+    assert_eq!(count(&page, ".ghost").await, 1);
+    finger_up(&page).await;
+    until(&page, &there(&card(greaves))).await;
+    let across = format!("#opps .tile[aria-label=\"{greaves}\"]");
+    until(&theirs, &there(&across)).await;
+
+    // To a pile.
+    let from = centre(&page, &in_hand("Boros Charm")).await;
+    finger_drag(&page, from, centre(&page, &format!("{grave} .img")).await).await;
+    until(&page, &format!("{buried} === 1")).await;
+
+    // Along the board.
+    let before = places(&page).await;
+    let ring = ids(&page, &card("Sol Ring")).await.remove(0);
+    let from = centre(&page, &card("Sol Ring")).await;
+    finger_drag(&page, from, by(from, 40.0, -30.0)).await;
+    until(&page, STILL).await;
+    let after = places(&page).await;
+    moved(&before, &after, &ring, [40.0, -30.0]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_finger_held_on_a_card_shows_it_large_and_a_tap_opens_its_menu() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = dealt(2, false);
+    add(&mut state, 0, Graveyard, "Big Score");
+    let table = live.table(state);
+    let page = ipad(&browser, live.url(&table, 0)).await;
+    let words = shown("#peek");
+    let closed = format!("{words} === ''");
+    let buttons = async || count(&page, "#bar button").await;
+
+    // A short tap opens the menu.
+    let ring = card("Sol Ring");
+    let at = centre(&page, &ring).await;
+    finger_down(&page, at).await;
+    finger_up(&page).await;
+    until(&page, "!!document.querySelector('#bar button')").await;
+    let menu = buttons().await;
+
+    // Held, a card that is picked and has its menu open shows too, and stays picked.
+    eval(&page, "delete window.hold").await;
+    finger_down(&page, at).await;
+    until(&page, &format!("{words}.includes('Sol Ring')")).await;
+    // Once it is open the finger may wander, and nothing is dragged.
+    finger_to(&page, by(at, 80.0, -60.0)).await;
+    assert_eq!(count(&page, ".ghost").await, 0);
+    assert_eq!(count(&page, "#peek:not([hidden])").await, 1);
+    // The browser's long press opens no card menu.
+    let long = format!(
+        "document.querySelector(`{ring}`).dispatchEvent(new PointerEvent('contextmenu', {{ bubbles: true, cancelable: true, pointerType: 'touch' }}))"
+    );
+    assert_eq!(eval(&page, &long).await, json!(false));
+    assert_eq!(count(&page, "#pop:not([hidden])").await, 0);
+    finger_up(&page).await;
+    until(&page, &closed).await;
+    assert_eq!(buttons().await, menu);
+    press(&page, "Escape").await;
+    assert_eq!(buttons().await, 0);
+
+    // A cancelled touch closes it.
+    finger_down(&page, centre(&page, &ring).await).await;
+    until(&page, &format!("{words}.includes('Sol Ring')")).await;
+    touch(&page, DispatchTouchEventType::TouchCancel, &[]).await;
+    until(&page, &closed).await;
+
+    // In play, in hand and on top of a pile, lifting does nothing but close it.
+    eval(&page, "window.hold = 0").await;
+    for (css, name) in [
+        (ring.clone(), "Sol Ring"),
+        (in_hand("Boros Charm"), "Boros Charm"),
+        ("#me [data-pile=\"graveyard:0\"] .img".into(), "Big Score"),
+    ] {
+        let at = centre(&page, &css).await;
+        finger_down(&page, at).await;
+        until(&page, &format!("{words}.includes(`{name}`)")).await;
+        finger_up(&page).await;
+        until(&page, &closed).await;
+        assert_eq!(buttons().await, 0, "{name}");
+        assert_eq!(count(&page, "#pop:not([hidden])").await, 0, "{name}");
+        assert_eq!(count(&page, "dialog[open]").await, 0, "{name}");
+        assert_eq!(count(&page, ".tile.sel").await, 0, "{name}");
     }
 }

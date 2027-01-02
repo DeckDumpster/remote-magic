@@ -1,6 +1,6 @@
 // The mouse: a click opens a card's menu or spreads its pile, shift-click taps, Cmd-click or a box
 // picks several, and a drag moves a card between zones, along a board or onto a creature. While
-// something is being aimed, a click on a card says which.
+// something is being aimed, a click on a card says which. A finger does what the mouse does.
 import { face } from "../card.js";
 import { spots } from "../field.js";
 import * as motion from "../motion.js";
@@ -11,6 +11,7 @@ import { hit } from "./combat.js";
 import { at as menuAt, choose } from "./menu.js";
 
 const $ = (q) => document.querySelector(q), $$ = (q) => [...document.querySelectorAll(q)];
+export const SLOP = 6; // how far a press moves before it is a drag
 const PEEK = 62; // the height kept at the bottom for the hand
 const WIDE = 1.12;
 const table = $("#table"), box = $("#box"), pop = $("#pop");
@@ -47,13 +48,14 @@ const targetAt = (x, y) => document.elementFromPoint(x, y)?.closest(".tile.targe
 const clearOver = () => $$(".over").forEach((e) => e.classList.remove("over"));
 
 table.addEventListener("pointerdown", (e) => {
-  if (e.button || !ui.view || e.target.closest("button,.pile")) return;
+  // A second finger is not another hand.
+  if (!e.isPrimary || e.button || !ui.view || e.target.closest("button,.pile")) return;
   pop.hidden = true;
   const el = e.target.closest(".tile,.sc") ?? e.target.closest(".slot")?.firstElementChild;
   if (el?.dataset.ids) {
     const all = idsOf(el), picked = all.some((i) => ui.sel.has(i)), r = el.getBoundingClientRect();
-    held = { el, all, ids: picked ? [...ui.sel] : [all.at(-1)], one: !picked, alone: e.altKey, grab: [e.clientX - r.x - r.width / 2, e.clientY - r.y - r.height / 2], w0: el.matches(".tile") ? el.offsetWidth : 0, x: e.clientX, y: e.clientY, shift: e.shiftKey, add: e.metaKey || e.ctrlKey };
-  } else if (e.target.closest(".field")) held = { x: e.clientX, y: e.clientY };
+    held = { pointer: e.pointerId, el, all, ids: picked ? [...ui.sel] : [all.at(-1)], one: !picked, alone: e.altKey, grab: [e.clientX - r.x - r.width / 2, e.clientY - r.y - r.height / 2], w0: el.matches(".tile") ? el.offsetWidth : 0, x: e.clientX, y: e.clientY, shift: e.shiftKey, add: e.metaKey || e.ctrlKey };
+  } else if (e.target.closest(".field")) held = { pointer: e.pointerId, x: e.clientX, y: e.clientY };
 });
 
 // The card under the pointer while it is dragged: as it lies on a board, or as it is held in a hand.
@@ -69,8 +71,8 @@ function ghost(look) {
 }
 
 addEventListener("pointermove", (e) => {
-  if (!held) return;
-  if (!held.going && Math.hypot(e.clientX - held.x, e.clientY - held.y) < 6) return;
+  if (e.pointerId !== held?.pointer) return;
+  if (!held.going && Math.hypot(e.clientX - held.x, e.clientY - held.y) < SLOP) return;
   held.going = true;
   if (!held.ids) {
     const left = Math.min(held.x, e.clientX), top = Math.min(held.y, e.clientY);
@@ -203,21 +205,30 @@ function click(h) {
   redraw();
 }
 
-addEventListener("pointerup", (e) => {
+// Puts down whatever is held and leaves the table as it was. Says what was held.
+export function putDown() {
   const h = held;
   held = null;
-  if (!h) return;
-  // Look before the menu comes back, or it catches the card.
+  if (!h) return h;
   h.ghost?.remove();
-  const target = h.going && h.ids ? targetAt(e.clientX, e.clientY) : null;
-  const spot = h.going && h.ids ? dropAt(e.clientX, e.clientY) : null;
   document.body.classList.remove("dragging");
   $$(".target").forEach((t) => t.classList.remove("target"));
   clearOver();
   if (h.el) h.el.style.opacity = "";
+  box.hidden = true;
+  return h;
+}
+// The browser has taken the touch for itself.
+addEventListener("pointercancel", (e) => e.pointerId === held?.pointer && putDown());
+
+addEventListener("pointerup", (e) => {
+  if (e.pointerId !== held?.pointer) return;
+  // Look before the menu comes back, or it catches the card.
+  const dragged = held.going && held.ids, b = box.getBoundingClientRect();
+  const target = dragged ? targetAt(e.clientX, e.clientY) : null;
+  const spot = dragged ? dropAt(e.clientX, e.clientY) : null;
+  const h = putDown();
   if (h.going && !h.ids) {
-    const b = box.getBoundingClientRect();
-    box.hidden = true;
     shut();
     menuAt.card = null;
     const inside = $$(".field .tile").filter((t) => {
