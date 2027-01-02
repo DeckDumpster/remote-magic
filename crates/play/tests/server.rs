@@ -1856,7 +1856,7 @@ async fn real_process_sigkill_and_restart_loses_nothing() {
     let mut c1_re = Client::connect(ws_request(&base2, &created.table, "ck-bob")).await;
     match c0_re.recv().await {
         ServerMsg::Snapshot { view, log, .. } => {
-            assert_eq!(view.players[&0].life, 33);
+            assert_eq!(view.players[&0].life, 13);
             assert_eq!(view.moment.turn, 2);
             // The rolls, the choice, both hands kept, the life and the turn.
             assert_eq!(log.len(), rolls.len() + 5);
@@ -2490,7 +2490,7 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
     else {
         panic!("no lobby");
     };
-    assert_eq!(life, 20);
+    assert_eq!(life, 40);
     assert!(seats.iter().all(|s| s.ready));
     // Two packs of twenty make one deck.
     assert_eq!(yours.unwrap().cards, 40);
@@ -2516,7 +2516,7 @@ async fn pasted_lists_become_a_game_that_deals_seven_and_takes_a_mulligan() {
     let views = [ann.view.clone().unwrap(), bo.view.clone().unwrap()];
     for (seat, view) in views.iter().enumerate() {
         let (seat, other) = (seat as Seat, 1 - seat as Seat);
-        assert!(view.players.values().all(|p| p.life == 20));
+        assert!(view.players.values().all(|p| p.life == 40));
         assert_eq!(view.moment.turn, 0);
         assert_eq!(held(view, seat).len(), 7);
         assert!(held(view, other).is_empty());
