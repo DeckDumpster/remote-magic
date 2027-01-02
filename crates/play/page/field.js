@@ -10,7 +10,7 @@ export const spots = new Map();
 
 // Identical lands and tokens share one place. A face-down card never piles.
 const pilable = (c) => (c.token || c.land) && !c.down && !c.worn.length && !c.blocking && !c.blocked;
-const likeness = (c) => JSON.stringify([c.at, c.name, c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.marks, c.typeKeys, c.note, c.base, c.target, c.token]);
+const likeness = (c) => JSON.stringify([c.at, c.name, c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.markKeys, c.typeKeys, c.note, c.base, c.target, c.token]);
 
 // This seat's cards on the battlefield as [key, html]. `mine` is the board of the one looking: every
 // other is turned to face them, so that its front row is nearest the middle.
@@ -30,7 +30,7 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan, whe
   const peek = (n) => Math.min(0.13, 0.3 / (n || 1)), units = (g) => 1 + peek(g[0].worn.length) * g[0].worn.length;
   const front = groups.filter(big), lands = groups.filter((g) => g[0].land && !big(g)), rest = groups.filter((g) => !big(g) && !g[0].land);
   // The sides are kept clear for what stands there: your portrait, the piles and the turn.
-  const [fl, fr] = mine ? [130, 140] : [10, 10], [bl, br] = mine || W >= 1000 ? [150, 262] : [10, 10], FW = W - fl - fr, BW = W - bl - br;
+  const [fl, fr] = mine ? [130, 140] : [W >= 1000 ? 140 : 10, 10], [bl, br] = mine || W >= 1000 ? [150, 262] : [10, 10], FW = W - fl - fr, BW = W - bl - br;
   // Rows of one kind, as even as they can be.
   const rows = (gs, w, room) => {
     if (!gs.length) return [];
@@ -126,18 +126,26 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan, whe
   }
 
   const spare = Math.max(0, H - p.tall), fh = p.w / WIDE, sh = p.s / WIDE;
+  // Where a row `total` wide starts: in the middle of the board, moved aside only as far as what
+  // stands at the sides of its `room` makes it.
+  const ends = (total, x0, room) => [x0, x0 + room - total].sort((a, b) => a - b);
+  const starts = (total, x0, room) => {
+    const [low, high] = ends(total, x0, room);
+    return Math.max(low, Math.min(high, (W - total) / 2));
+  };
   const line = (gs, w, cy, x0, room) => {
     const gap = w * 0.1, wide = (g) => (g ? units(g) * w : w * 0.25), total = gs.reduce((n, g) => n + wide(g) + gap, -gap);
-    let x = x0 + (room - total) / 2;
+    const [low, high] = ends(total, x0, room), start = starts(total, x0, room);
+    let x = start;
     const xs = gs.map((g) => {
       const middle = x + w / 2;
       x += wide(g) + gap;
       return middle;
     });
     // A row with blockers shifts towards their attackers, as far as it has room.
-    const met = gs.filter((g) => foes.includes(g)), slack = Math.max(0, (room - total) / 2);
+    const met = gs.filter((g) => foes.includes(g));
     const off = met.length ? met.reduce((n, g) => n + to(g) - xs[gs.indexOf(g)], 0) / met.length : 0;
-    const shift = Math.max(-slack, Math.min(slack, off));
+    const shift = Math.max(low - start, Math.min(high - start, off));
     gs.forEach((g, n) => g && put(g, xs[n] + shift, cy, w));
   };
   const edge = (v) => (mine ? v : H - v); // measured from the middle of the table
@@ -145,7 +153,8 @@ export function field(seat, cards, W, H, { mine, portraits, names, sel, fan, whe
   if (foes.length && p.a.length) {
     const len = p.a[0].length, free = front.filter((g) => !foes.includes(g));
     const head = [...foes.slice(0, len), ...free.splice(0, Math.max(0, len - foes.length))];
-    const places = head.map((_, n) => fl + FW / 2 + (n - (head.length - 1) / 2) * p.w * 1.1), order = Array(head.length);
+    const step = p.w * 1.1, first = starts(head.length * step, fl, FW) + step / 2;
+    const places = head.map((_, n) => first + n * step), order = Array(head.length);
     const met = head.filter((g) => foes.includes(g)).sort((a, b) => to(a) - to(b));
     for (const g of met) {
       const [nearest] = places.map((_, n) => n).filter((n) => !order[n]).sort((a, b) => Math.abs(places[a] - to(g)) - Math.abs(places[b] - to(g)));

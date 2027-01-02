@@ -822,7 +822,7 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                     }
                 }
                 1 => {
-                    let names = ["Flying", "Haste", DOES_NOT_UNTAP, "goaded"];
+                    let names = ["Flying", "Haste", DOES_NOT_UNTAP, "goaded", "Goaded"];
                     Change::Mark {
                         name: names[dice.under(names.len())].into(),
                         until_end_of_turn: dice.chance(2),

@@ -339,6 +339,45 @@ fn card_changes_zones_and_whole_refusal() {
 }
 
 #[test]
+fn a_marker_in_other_capitals_is_the_same_one() {
+    let mut start = game(2);
+    let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");
+    let mut table = Table::new(start, 1).unwrap();
+    let give = |name: &str, until_end_of_turn| {
+        let name = name.into();
+        change(
+            &[bear],
+            Change::Mark {
+                name,
+                until_end_of_turn,
+            },
+        )
+    };
+    let take = |name: &str| change(&[bear], Change::Unmark { name: name.into() });
+    let marks = |table: &Table| -> Vec<(String, String)> {
+        let map = cards::markers(&table.state().objects[&bear]);
+        map.into_iter().collect()
+    };
+    let one = |name: &str, long: &str| vec![(name.to_string(), long.to_string())];
+
+    let first = act(&mut table, 0, give("Protection from red", true));
+    let kept = act(&mut table, 1, give("protection from RED", false));
+    assert_eq!(marks(&table), one("Protection from red", "lasting"));
+    assert_eq!(table.can_undo(0, first, None), Err(Refusal::ChangedAgain));
+
+    let off = act(&mut table, 0, take("PROTECTION FROM RED"));
+    assert!(marks(&table).is_empty());
+    // Given again in other capitals it is still the one that was taken off.
+    let again = act(&mut table, 1, give("protection from red", false));
+    assert_eq!(table.can_undo(0, off, None), Err(Refusal::ChangedAgain));
+    undo(&mut table, 1, again, None);
+    undo(&mut table, 0, off, None);
+    assert_eq!(marks(&table), one("Protection from red", "lasting"));
+    undo(&mut table, 1, kept, None);
+    assert_eq!(marks(&table), one("Protection from red", "turn"));
+}
+
+#[test]
 fn markers_replace_duration_and_clear_on_next_turn() {
     let mut start = game(2);
     let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");

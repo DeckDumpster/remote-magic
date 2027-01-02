@@ -155,8 +155,8 @@ impl Changed {
         // Against the cards in the pile both times, as places shift when others come and go.
         let both = |id: &&ObjectId| before.pile.contains(id) && after.pile.contains(id);
 
-        let bm = cards::markers(b);
-        let am = cards::markers(a);
+        let bm = cards::folded_markers(b);
+        let am = cards::folded_markers(a);
         let mut markers = BTreeSet::new();
         let mut eot_markers = BTreeSet::new();
         for k in bm.keys().chain(am.keys()) {
@@ -164,8 +164,8 @@ impl Changed {
             let av = am.get(k);
             if bv != av {
                 markers.insert(k.clone());
-                if bv.is_some_and(|v| v == UNTIL_END_OF_TURN)
-                    || av.is_some_and(|v| v == UNTIL_END_OF_TURN)
+                if bv.is_some_and(|(_, v)| v == UNTIL_END_OF_TURN)
+                    || av.is_some_and(|(_, v)| v == UNTIL_END_OF_TURN)
                 {
                     eot_markers.insert(k.clone());
                 }
@@ -1044,19 +1044,15 @@ impl Plan<'_> {
             }
 
             if !changed.markers.is_empty() {
-                let bm = cards::markers(b);
+                let bm = cards::folded_markers(b);
                 let mut om = cards::markers(o);
                 for k in &changed.markers {
                     if best_effort && since.markers.contains(k) {
                         continue;
                     }
-                    match bm.get(k) {
-                        Some(v) => {
-                            om.insert(k.clone(), v.clone());
-                        }
-                        None => {
-                            om.remove(k);
-                        }
+                    cards::take_marker(&mut om, k);
+                    if let Some((name, long)) = bm.get(k) {
+                        om.insert(name.clone(), long.clone());
                     }
                 }
                 cards::write_markers(o, om);

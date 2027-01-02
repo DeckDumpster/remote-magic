@@ -15,6 +15,9 @@ export const ICON = Object.fromEntries(Object.entries({
   "Doesn't untap": "M6 11V8a6 6 0 0 1 12 0v3M4 11h16v10H4ZM12 15v3", fresh: "M12 12a2 2 0 1 1 3 1c-1 3-7 3-8-1-1-6 8-9 12-4 4 8-5 15-13 11",
 }).map(([k, d]) => [k, svg(d)]));
 
+// What a player can give a card by picture: any other name is shown as words.
+export const MARKS = Object.keys(ICON).filter((name) => name !== "fresh");
+
 export const TIPS = {
   Flying: "Only creatures with flying or reach can block it", "First strike": "Deals its combat damage first", "Double strike": "Deals combat damage first, and again with the others", Trample: "Damage beyond what its blockers need goes through to the player",
   Deathtouch: "Any damage it deals to a creature destroys it", Lifelink: "Its damage also gains its controller that much life", Menace: "Takes two or more creatures to block", Vigilance: "Attacks without tapping", Haste: "Can attack and tap the turn it arrives",
