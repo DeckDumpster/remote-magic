@@ -31,7 +31,8 @@ function deck({ seat, cards, list }) {
   const table = mine ? `<button type="button" class="go" data-table data-key="table"${busy ? " disabled" : ""}>Take it to the table</button>` : "";
   return `<section class="panel deckc" data-deck="${seat}" style="--p:var(--p${seat})"><h2>${mine ? "Your deck" : `${esc(name(seat))}’s deck`} · ${cards} cards</h2>
     ${packs.map((p) => `<button type="button" data-pack="${p.id}" data-key="pack:${p.id}">${esc(p.name)}</button>`).join("")}
-    <div class="row">${lifeBox}${table}<button type="button" data-copy-list="${seat}" data-key="copy:${seat}">Copy the list</button></div>
+    ${lifeBox}
+    <div class="row">${table}<button type="button" data-copy-list="${seat}" data-key="copy:${seat}">Copy the list</button></div>
     ${mine && said ? `<p class="said" role="status">${esc(said)}</p>` : ""}</section>`;
 }
 
