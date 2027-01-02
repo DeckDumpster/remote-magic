@@ -5812,7 +5812,7 @@ async fn halves_sent_by_link_are_joined_by_another_link_a_kept_one_or_a_paste() 
     send_half(&page, "Shock", "1 Shock").await;
     picked(&page, &["Shock"], 0).await;
     // Only the other halves are listed, and a kept one is the second.
-    let listed = "[...document.querySelectorAll('#lobby .sent [data-put]')].map((b) => b.firstChild.textContent)";
+    let listed = "[...document.querySelectorAll('#lobby .sent [data-put]')].map((b) => b.firstChild.textContent.trim())";
     assert_eq!(eval(&page, listed).await, json!(["Soldiers", "Goblins"]));
     tap_on(&page, "#lobby .sent li:nth-child(2) [data-put]").await;
     picked(&page, &["Shock", "Goblins"], 1).await;
