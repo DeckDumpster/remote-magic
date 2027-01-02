@@ -5395,8 +5395,7 @@ async fn life_follows_the_type_of_the_starters_deck() {
     };
     let send = async |page: &Page, url: String| {
         follow(page, &url).await;
-        let on =
-            "location.pathname !== '/deck' && !!document.querySelector('#lobby textarea')";
+        let on = "location.pathname !== '/deck' && !!document.querySelector('#lobby textarea')";
         until(page, on).await;
     };
 
