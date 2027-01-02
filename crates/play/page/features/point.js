@@ -18,7 +18,7 @@ const within = (n, most) => Math.max(8, Math.min(n, most));
 // reaches the cards in hand too, and those picked or whose menu is open.
 function what(target, finger = false) {
   const view = ui.view, tile = target?.closest(".tile, .sc") ?? (finger ? target?.closest(".slot")?.firstElementChild : null), stack = target?.closest(".pile"), portrait = target?.closest(".face");
-  if (!view || document.body.classList.contains("dragging") || (!finger && !document.querySelector("#pop").hidden) || document.querySelector("dialog[open]")) return null;
+  if (!view || document.body.matches(".dragging, :has(.ghost)") || (!finger && !document.querySelector("#pop").hidden) || document.querySelector("dialog[open]")) return null;
   if (tile) {
     // Nor over the cards being picked from, where it would cover the menu.
     const covers = ui.sel.size && tile.dataset.ids.split(",").some((i) => ui.sel.has(Number(i)) || ui.fan.has(Number(i)));
