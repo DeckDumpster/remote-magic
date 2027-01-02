@@ -174,11 +174,17 @@ async fn cubes(headers: HeaderMap) -> Response {
     })
 }
 
-/// A card of a pack, whose picture is named for it and is nowhere to be had.
+/// A card of a pack: the first saved card whose type begins with `kind`. Its picture is named for
+/// its place in the pack and is nowhere to be had.
 fn card(pack: u64, name: &str, rarity: &str, kind: &str, copies: u32) -> Value {
+    let saved: Vec<Value> =
+        serde_json::from_str(include_str!("../../../deck/tests/answers.json")).unwrap();
+    let is = |c: &&Value| c["type_line"].as_str().is_some_and(|t| t.starts_with(kind));
+    let card = saved.iter().find(is).unwrap();
     json!({
         "printing": format!("{pack}-{name}"), "finish": "nonfoil", "count": copies,
-        "deal": copies, "name": format!("{name} {pack}"), "set": "isd", "number": "1",
+        "deal": copies, "name": card["name"], "set": card["set"],
+        "number": card["collector_number"],
         "rarity": rarity, "type": kind, "cost": "{W}", "value": 1, "colors": ["W"],
         "picture": format!("https://cards.example/normal/{pack}-{name}.jpg"), "back": null,
     })

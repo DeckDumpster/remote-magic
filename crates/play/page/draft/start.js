@@ -1,7 +1,7 @@
 // The drafts under way, and starting one from a cube of the caller's in deckdumpster.
 import { esc } from "../text.js";
 import { hint } from "../hint.js";
-import { app, art, ask, chip, LONG, put, say, turns } from "./common.js";
+import { app, art, ask, chip, LONG, player, put, say, turns } from "./common.js";
 
 const KEY = "draft";
 const FIRST = { seats: 2, laid: 5, by: "random", how: "order", order: "snake" };
@@ -23,8 +23,8 @@ const read = new Map();
 let address = null;
 
 const EACH = 2;
-// How many packs the settings lay out of `cube`: a number it does not have is all of them.
-const laid = (cube) => (set.laid !== null && set.laid <= cube.packs ? set.laid : null);
+// How many packs the settings lay out of `cube`: all of them, as null, unless it has more.
+const laid = (cube) => (set.laid !== null && set.laid < cube.packs ? set.laid : null);
 const chosen = () => cubes?.find((c) => c.id === set.cube) ?? cubes?.[0];
 
 // Why these settings can't give everyone two packs of `cube`.
@@ -69,11 +69,11 @@ function form() {
     return `<p class="said" role="status">${esc(without)}</p>${signIn ? `<div class="row"><button type="button" class="go" data-signin data-key="signin">Sign in to deckdumpster</button></div>` : ""}`;
   }
   const cube = chosen(), out = laid(cube), no = wrong(cube);
-  const numbers = [5, 7, 9].filter((n) => n <= cube.packs).map((n) => [n, n]);
+  const numbers = [5, 7, 9].filter((n) => n < cube.packs).map((n) => [n, n]);
   return `<div class="cubes">${cubes.map((c) => cover(c, c === cube)).join("")}</div>
     <div class="set"><span>Players</span>${seg("seats", set.seats, [[2, "2"], [3, "3"], [4, "4"]])}
       <span>Packs laid out</span>${seg("laid", out, [...numbers, [null, `All ${cube.packs}`]])}
-      ${out === null || out === cube.packs ? "" : `<span>Which ones</span>${seg("by", set.by, [["random", "At random"], ["host", "I choose them"]])}`}
+      ${out === null ? "" : `<span>Which ones</span>${seg("by", set.by, [["random", "At random"], ["host", "I choose them"]])}`}
       <span>Taken</span>${seg("how", set.how, [["order", "In turns"], ["first", "Whoever’s first"], ["dealt", "Dealt at random"]])}
       ${set.how === "order" ? `<span>Turns go</span><div class="row">${seg("order", set.order, [["snake", "Snake"], ["turns", "Round and round"]])}<div class="order">${turns(set.order, set.seats).map((s) => chip(s, ["1st", "2nd", "3rd", "4th"][s])).join("")}</div></div>` : ""}</div>
     ${no ? `<p class="refused" role="alert">${esc(no)}</p>` : ""}
@@ -138,7 +138,7 @@ async function begin() {
     hint(full === null ? SIGNED_OUT : UNREACHABLE);
     return readCubes();
   }
-  const answer = await ask("/api/drafts", { cube: full, settings });
+  const answer = await ask("/api/drafts", { cube: full, settings, name: await player() });
   if (answer.ok) {
     localStorage.setItem(KEY, JSON.stringify({ ...set, cube: cube.id }));
     return location.assign(`/draft/${(await answer.json()).draft}`);

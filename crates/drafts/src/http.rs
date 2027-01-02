@@ -28,6 +28,7 @@ pub fn router() -> Router<Drafts> {
         .route("/api/drafts/{draft}/leave", post(leave))
         .route("/api/drafts/{draft}/free", post(free))
         .route("/api/drafts/{draft}/move", post(play))
+        .route("/api/drafts/{draft}/again", post(again))
         .route("/api/drafts/{draft}/ws", get(socket))
 }
 
@@ -207,6 +208,36 @@ async fn play(
         Ok(Json(room.seen(seat)).into_response())
     });
     played.unwrap_or_else(refusal)
+}
+
+/// Starts a finished draft again, once: asked again, it answers with the same new one.
+async fn again(State(drafts): State<Drafts>, Path(id): Path<String>, caller: Caller) -> Response {
+    let host = &drafts.inner.host;
+    let (new, seed, now) = (host.token(), host.seed(), host.now());
+    let mut held = drafts.lock();
+    let mut start = || -> Result<Response, Refused> {
+        let old = held.rooms.get(&id).ok_or_else(no_draft)?;
+        let file = old.again(new.clone(), &caller, seed, now)?;
+        let next = old
+            .file
+            .next
+            .clone()
+            .filter(|next| held.rooms.contains_key(next));
+        let next = match next {
+            Some(next) => next,
+            None => {
+                let number = held.next;
+                saved::write(&drafts.inner.dir, number, &file)
+                    .map_err(|_| (500, "could not save the draft".to_string()))?;
+                held.next += 1;
+                held.rooms.insert(new.clone(), Room::new(number, file));
+                room(&mut held, &id)?.lead_to(&drafts.inner.dir, new.clone(), now)?;
+                new.clone()
+            }
+        };
+        Ok(Json(serde_json::json!({ "draft": next })).into_response())
+    };
+    start().unwrap_or_else(refusal)
 }
 
 async fn socket(

@@ -22,6 +22,9 @@ pub struct File {
     pub cube: Cube,
     pub seats: Vec<SeatRecord>,
     pub draft: Draft,
+    /// The id of the draft the host started again from this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// The rules' state, of whichever kind of draft it is.

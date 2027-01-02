@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use draft::Seat;
 pub use http::router;
 use room::Room;
 
@@ -37,6 +38,25 @@ pub struct Caller {
     pub browser: Option<String>,
     /// The account's name.
     pub name: Option<String>,
+}
+
+/// A finished draft, as a table is opened from it.
+#[derive(Clone, Debug)]
+pub struct Finished {
+    /// The caller's seat.
+    pub you: Seat,
+    /// In seat order.
+    pub players: Vec<Drafter>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Drafter {
+    pub seat: Seat,
+    pub name: String,
+    /// Who holds the seat, as for a table.
+    pub person: String,
+    /// Their deck, as a deck box takes it.
+    pub list: String,
 }
 
 #[derive(Clone)]
@@ -114,6 +134,21 @@ impl Drafts {
     /// How many drafts are held.
     pub fn count(&self) -> usize {
         self.lock().rooms.len()
+    }
+
+    /// The draft `id` for `caller`, once it is over; else the status and what a person is told.
+    pub fn finished(&self, id: &str, caller: &Caller) -> Result<Finished, (u16, String)> {
+        let held = self.lock();
+        match held.rooms.get(id) {
+            Some(room) => room.finished(caller),
+            None => Err((404, "no such draft".to_string())),
+        }
+    }
+
+    /// How many drafts wait for a move by the account or browser `key`.
+    pub fn waiting_for(&self, key: &str) -> usize {
+        let held = self.lock();
+        held.rooms.values().filter(|r| r.waits_for(key)).count()
     }
 
     /// Pings each connection that is due, lets go of those silent too long, and deletes the drafts

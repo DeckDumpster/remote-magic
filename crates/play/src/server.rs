@@ -18,7 +18,7 @@ use axum::routing::{MethodRouter, any, get, post};
 use axum::{Json, Router};
 use deck::{Deck, Scryfall};
 use drafts::names::{place_name, seat_name};
-use drafts::{Caller, Drafts};
+use drafts::{Caller, Drafts, Finished};
 use dumpster_kit_oidc::Oidc;
 use futures_util::{SinkExt, StreamExt};
 use record::{Seat, State};
@@ -31,14 +31,15 @@ use tokio::task::JoinSet;
 use crate::identity::{self, Own, Person, SignIn};
 use crate::opening;
 use crate::protocol::{
-    BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq, JoinTableReq,
-    JoinTableResp, MeResp, NameReq, RemoveSeatReq, TableInfoResp, WrongLine, WrongLines,
+    BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq, DraftTableOpen,
+    DraftTableReq, DraftTableResp, JoinTableReq, JoinTableResp, MeResp, NameReq, RemoveSeatReq,
+    TableInfoResp, WrongLine, WrongLines,
 };
 use crate::room::{Connected, Room, record_header, recover_game};
 use crate::seed::SeedSource;
 use crate::store::{
-    DiskHooks, Journal, NoopHooks, SeatRecord, SeatsFile, clean_tmp_files, commander_life,
-    scan_dir, write_seats,
+    DiskHooks, FromDraft, Journal, Kept, NoopHooks, SeatRecord, SeatsFile, clean_tmp_files,
+    commander_life, scan_dir, write_seats,
 };
 
 // `FILES`: every file in `page/`, by name.
@@ -163,6 +164,8 @@ struct ServerInner {
     next_join: AtomicU64,
     /// `None` where drafting is off.
     drafts: Option<Drafts>,
+    /// Held while a draft's table is opened, so that two asking at once get one.
+    opening: AsyncMutex<()>,
 }
 
 /// The server's clock and chance, as the drafts have them.
@@ -251,6 +254,7 @@ impl Server {
                 deckdumpster: config.deckdumpster,
                 next_join: AtomicU64::new(next_join),
                 drafts,
+                opening: AsyncMutex::new(()),
             }),
         };
         Ok((server, report))
@@ -287,6 +291,7 @@ impl Server {
             seats,
             open_at: None,
             removed: Vec::new(),
+            draft: None,
         };
         write_seats(&self.inner.dir, &sf).map_err(|e| e.to_string())?;
         let journal = Journal::create(&self.inner.dir, id, table.lines(), self.inner.hooks.clone())
@@ -326,6 +331,9 @@ impl Server {
         let routes = routes.with_state(self.clone());
         let routes = match &self.inner.drafts {
             Some(drafts) => {
+                let table = get(draft_table_open).post(take_to_table);
+                let tables = Router::new().route("/api/drafts/{draft}/table", table);
+                let routes = routes.merge(tables.with_state(self.clone()));
                 let drafting = drafts::router().with_state(drafts.clone());
                 routes.merge(drafting.layer(middleware::map_request(as_caller)))
             }
@@ -461,6 +469,33 @@ impl Server {
         (!room.is_gone()).then_some(room)
     }
 
+    fn keep(&self, room: Room) {
+        self.inner
+            .tables
+            .lock()
+            .unwrap()
+            .insert(room.join_id.clone(), Arc::new(AsyncMutex::new(room)));
+    }
+
+    /// The table of the draft `draft` that waits for its game, locked.
+    async fn draft_table(&self, draft: &str) -> Option<OwnedMutexGuard<Room>> {
+        let rooms: Vec<_> = self
+            .inner
+            .tables
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        for room in rooms {
+            let room = room.lock_owned().await;
+            if room.waiting_for_draft() == Some(draft) {
+                return Some(room);
+            }
+        }
+        None
+    }
+
     fn forget(&self, join_id: &str) {
         self.inner.tables.lock().unwrap().remove(join_id);
     }
@@ -515,13 +550,18 @@ fn mounted(routes: Vec<Route>) -> Router<Server> {
 /// Tells the drafts who is asking.
 async fn as_caller(mut req: Request) -> Request {
     if let Some(person) = req.extensions().get::<Person>().cloned() {
-        req.extensions_mut().insert(Caller {
-            key: person.key,
-            browser: person.browser,
-            name: person.name,
-        });
+        req.extensions_mut().insert(caller(person));
     }
     req
+}
+
+/// `person`, as the drafts know who is asking.
+fn caller(person: Person) -> Caller {
+    Caller {
+        key: person.key,
+        browser: person.browser,
+        name: person.name,
+    }
 }
 
 /// Says that an answer is not to be kept by anyone, unless it says what may be: only a file of the
@@ -556,6 +596,11 @@ async fn me(AxumState(server): AxumState<Server>, person: Person) -> Json<MeResp
     Json(MeResp {
         deckdumpster: server.inner.deckdumpster.clone(),
         table: server.waiting_table(&person.key).await,
+        drafts: server
+            .inner
+            .drafts
+            .as_ref()
+            .map(|drafts| drafts.waiting_for(&person.key)),
     })
 }
 
@@ -642,6 +687,7 @@ async fn create_table(
         seats: vec![seat_rec],
         open_at: Some(server.inner.clock.now().as_secs()),
         removed: Vec::new(),
+        draft: None,
     };
     if write_seats(&server.inner.dir, &sf).is_err() {
         return (
@@ -652,12 +698,7 @@ async fn create_table(
     }
     let room = Room::new_lobby(server.inner.dir.clone(), sf, server.inner.hooks.clone());
     let seats = room.public_seats();
-    server
-        .inner
-        .tables
-        .lock()
-        .unwrap()
-        .insert(join_id.clone(), Arc::new(AsyncMutex::new(room)));
+    server.keep(room);
 
     let resp = CreateTableResp {
         join_link: format!("/table/{join_id}"),
@@ -874,18 +915,7 @@ fn read_lists(scryfall: &Scryfall, lists: &[String]) -> Result<Deck, Box<Respons
                     reason: l.reason,
                 }));
             }
-            Err(error) => {
-                let status = match error {
-                    deck::Error::Scryfall(_) => StatusCode::BAD_GATEWAY,
-                    _ => StatusCode::INTERNAL_SERVER_ERROR,
-                };
-                eprintln!("play: reading a deck: {error}");
-                let said = match status {
-                    StatusCode::BAD_GATEWAY => "Scryfall can't be reached. Try again.",
-                    _ => "could not keep the cards",
-                };
-                return Err(Box::new((status, said).into_response()));
-            }
+            Err(error) => return Err(Box::new(no_lookup(&error))),
         }
     }
     if wrong.is_empty() {
@@ -895,6 +925,148 @@ fn read_lists(scryfall: &Scryfall, lists: &[String]) -> Result<Deck, Box<Respons
     Err(Box::new(
         (StatusCode::UNPROCESSABLE_ENTITY, body).into_response(),
     ))
+}
+
+/// The answer where the cards could not be looked up or kept.
+fn no_lookup(error: &deck::Error) -> Response {
+    eprintln!("play: reading a deck: {error}");
+    match error {
+        deck::Error::Scryfall(_) => (
+            StatusCode::BAD_GATEWAY,
+            "Scryfall can't be reached. Try again.",
+        ),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not keep the cards",
+        ),
+    }
+    .into_response()
+}
+
+/// The draft `draft` as `person` may take it to a table.
+fn finished(server: &Server, draft: &str, person: &Person) -> Result<Finished, Box<Response>> {
+    let Some(drafts) = &server.inner.drafts else {
+        return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
+    };
+    let caller = caller(person.clone());
+    drafts.finished(draft, &caller).map_err(|(code, said)| {
+        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::CONFLICT);
+        Box::new((status, said).into_response())
+    })
+}
+
+async fn draft_table_open(
+    AxumState(server): AxumState<Server>,
+    AxumPath(draft): AxumPath<String>,
+    person: Person,
+) -> Response {
+    if let Err(refused) = finished(&server, &draft, &person) {
+        return *refused;
+    }
+    let open = server.draft_table(&draft).await.is_some();
+    Json(DraftTableOpen { open }).into_response()
+}
+
+/// Seats the caller, with the deck they drafted, at the draft's table, which is opened if none
+/// waits for its game.
+async fn take_to_table(
+    AxumState(server): AxumState<Server>,
+    AxumPath(draft): AxumPath<String>,
+    person: Person,
+    Json(req): Json<DraftTableReq>,
+) -> Response {
+    let finished = match finished(&server, &draft, &person) {
+        Ok(finished) => finished,
+        Err(refused) => return *refused,
+    };
+    // Only opening a table needs the lock, and looks again once it has it, so that two asking at
+    // once get one.
+    let mut waiting = server.draft_table(&draft).await;
+    let _opening = match waiting {
+        Some(_) => None,
+        None => {
+            let lock = server.inner.opening.lock().await;
+            waiting = server.draft_table(&draft).await;
+            Some(lock)
+        }
+    };
+    let now = server.inner.clock.now();
+    let joined = server.next_join();
+    let join_id = match waiting {
+        Some(mut room) => {
+            if let Err(refused) = room.take_drafted(finished.you, &person, joined, now) {
+                return refusal(refused);
+            }
+            room.join_id.clone()
+        }
+        None => {
+            // A life counts only here, where it opens a table.
+            let life = req.life.unwrap_or(opening::NO_DECK_LIFE);
+            if !(1..=999).contains(&life) {
+                return (StatusCode::BAD_REQUEST, "choose a life from 1 to 999").into_response();
+            }
+            let mut room = match open_draft_table(&server, &draft, &finished, life).await {
+                Ok(room) => room,
+                Err(refused) => return *refused,
+            };
+            // Kept only once its first seat is saved, so that a failure leaves no table behind.
+            if let Err(refused) = room.take_drafted(finished.you, &person, joined, now) {
+                return refusal(refused);
+            }
+            let join_id = room.join_id.clone();
+            server.keep(room);
+            join_id
+        }
+    };
+    let join_link = format!("/table/{join_id}");
+    Json(DraftTableResp { join_link }).into_response()
+}
+
+/// A new table for the draft's players, with every deck looked up and no seat taken yet.
+async fn open_draft_table(
+    server: &Server,
+    draft: &str,
+    finished: &Finished,
+    life: i32,
+) -> Result<Room, Box<Response>> {
+    let scryfall = server.inner.scryfall.clone();
+    let players = finished.players.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let kept = players.into_iter().map(|p| {
+            let deck = scryfall.deck(&p.list)?;
+            Ok(Kept {
+                seat: p.seat,
+                name: p.name,
+                person: p.person,
+                deck,
+            })
+        });
+        kept.collect::<Result<Vec<_>, deck::Error>>()
+    });
+    let players = match read.await {
+        Ok(Ok(players)) => players,
+        Ok(Err(deck::Error::List(lines))) => {
+            let lines: Vec<_> = lines.into_iter().map(|l| l.text).collect();
+            let said = format!("These cards can't be looked up: {}", lines.join(", "));
+            return Err(Box::new((StatusCode::BAD_GATEWAY, said).into_response()));
+        }
+        Ok(Err(error)) => return Err(Box::new(no_lookup(&error))),
+        Err(_) => return Err(Box::new(StatusCode::INTERNAL_SERVER_ERROR.into_response())),
+    };
+    let sf = SeatsFile {
+        id: server.inner.next_game_id.fetch_add(1, Ordering::SeqCst),
+        join_id: server.next_token(16),
+        life,
+        seats: Vec::new(),
+        open_at: Some(server.inner.clock.now().as_secs()),
+        removed: Vec::new(),
+        draft: Some(FromDraft {
+            id: draft.to_string(),
+            players,
+        }),
+    };
+    let hooks = server.inner.hooks.clone();
+    Ok(Room::new_lobby(server.inner.dir.clone(), sf, hooks))
 }
 
 fn no_seat() -> Response {

@@ -19,8 +19,8 @@ use crate::identity::Person;
 use crate::opening;
 use crate::protocol::{EndedBy, LogEntry, SeatPublic, ServerMsg, ViewDelta, refusal_code};
 use crate::store::{
-    self, DiskHooks, EndStep, Journal, RemovedBrowser, SeatRecord, SeatsFile, finish_ending,
-    write_seats,
+    self, DiskHooks, EndStep, FromDraft, Journal, Kept, RemovedBrowser, SeatRecord, SeatsFile,
+    finish_ending, write_seats,
 };
 
 pub type ClientId = u64;
@@ -87,6 +87,8 @@ pub struct Room {
     gone: bool,
     /// Browsers whose seats were removed while the table waited.
     removed: Vec<RemovedBrowser>,
+    /// The draft the table was opened from, if it was.
+    draft: Option<FromDraft>,
     hooks: Arc<dyn DiskHooks>,
 }
 
@@ -124,6 +126,7 @@ impl Room {
             open_at: file.open_at,
             gone: false,
             removed: file.removed,
+            draft: file.draft,
             hooks,
         }
     }
@@ -150,6 +153,7 @@ impl Room {
             open_at: file.open_at,
             gone: false,
             removed: file.removed,
+            draft: file.draft,
             hooks,
         }
     }
@@ -323,34 +327,30 @@ impl Room {
                 if self.seats.len() >= 4 {
                     return Err((409, "the table is full"));
                 }
-                let mut seat: Seat = 0;
-                while self.seats.iter().any(|s| s.seat == seat) {
-                    seat += 1;
+                let kept = self.draft.iter().flat_map(|d| &d.players);
+                let free = |seat: Seat| self.seats.iter().all(|s| s.seat != seat);
+                let theirs = kept
+                    .clone()
+                    .find(|k| k.person == person.key && free(k.seat));
+                if let Some(theirs) = theirs {
+                    let seat = theirs.seat;
+                    self.sit(&mut candidate, theirs, person, joined);
+                    seat
+                } else {
+                    // A seat kept for a draft's player is nobody else's.
+                    let open = |seat: &Seat| free(*seat) && kept.clone().all(|k| k.seat != *seat);
+                    let Some(seat) = (0..4).find(open) else {
+                        return Err((409, "the table's seats are kept for the draft's players"));
+                    };
+                    let given = name.is_some();
+                    let mut name = name.unwrap_or_else(|| place_name(seat));
+                    // One account's seats are told apart by a number.
+                    if !held.is_empty() && (given || self.goes_by(&name, seat)) {
+                        name = self.numbered(&name, 2, seat);
+                    }
+                    self.insert_seat(&mut candidate, seat, name, person, joined);
+                    seat
                 }
-                let given = name.is_some();
-                let mut name = name.unwrap_or_else(|| place_name(seat));
-                // One account's seats are told apart by a number.
-                if !held.is_empty() && (given || self.goes_by(&name, seat)) {
-                    name = self.numbered(&name, 2, seat);
-                }
-                // The seats stay in their order, which is the order of turns.
-                let seated = self.seats.iter().map(|s| s.seated).max().unwrap_or(0) + 1;
-                let at = candidate.partition_point(|s| s.seat < seat);
-                candidate.insert(
-                    at,
-                    SeatRecord {
-                        seat,
-                        name,
-                        person: person.key.clone(),
-                        browsers: person.browser.clone().into_iter().collect(),
-                        chosen_name: false,
-                        joined,
-                        starter: false,
-                        seated,
-                        deck: None,
-                    },
-                );
-                seat
             }
         };
         let mut removed = self.removed.clone();
@@ -361,6 +361,99 @@ impl Room {
         self.removed = removed;
         self.broadcast_lobby();
         Ok(seat)
+    }
+
+    /// Puts a new seat among `seats`, which stay in their order, the order of turns.
+    fn insert_seat(
+        &self,
+        seats: &mut Vec<SeatRecord>,
+        seat: Seat,
+        name: String,
+        person: &Person,
+        joined: u64,
+    ) {
+        let seated = self.seats.iter().map(|s| s.seated).max().unwrap_or(0) + 1;
+        let at = seats.partition_point(|s| s.seat < seat);
+        seats.insert(
+            at,
+            SeatRecord {
+                seat,
+                name,
+                person: person.key.clone(),
+                browsers: person.browser.clone().into_iter().collect(),
+                chosen_name: false,
+                joined,
+                // No seat's deck sets the life of a draft's table, nor of one joined.
+                starter: false,
+                seated,
+                deck: None,
+            },
+        );
+    }
+
+    /// Puts a draft's player in the seat `kept` for them, with their deck.
+    fn sit(&self, seats: &mut Vec<SeatRecord>, kept: &Kept, person: &Person, joined: u64) {
+        let mut name = kept.name.clone();
+        if self.goes_by(&name, kept.seat) {
+            name = self.numbered(&name, 2, kept.seat);
+        }
+        self.insert_seat(seats, kept.seat, name, person, joined);
+        if let Some(s) = seats.iter_mut().find(|s| s.seat == kept.seat) {
+            s.deck = Some(kept.deck.clone());
+        }
+    }
+
+    /// The draft the table was opened from, while it waits for its game.
+    pub fn waiting_for_draft(&self) -> Option<&str> {
+        let waiting = !self.gone && !self.is_started();
+        self.draft
+            .as_ref()
+            .filter(|_| waiting)
+            .map(|d| d.id.as_str())
+    }
+
+    /// Seats a draft's player in the seat kept for their seat `drafted` of the draft, with the deck
+    /// they drafted there, taking this browser out of any other seat.
+    pub(crate) fn take_drafted(
+        &mut self,
+        drafted: Seat,
+        person: &Person,
+        joined: u64,
+        now: Duration,
+    ) -> Result<(), (u16, &'static str)> {
+        let kept = self.draft.iter().flat_map(|d| &d.players);
+        let Some(kept) = kept
+            .into_iter()
+            .find(|k| k.seat == drafted && k.person == person.key)
+        else {
+            return Err((403, "you have no seat in this draft"));
+        };
+        let mut seats = self.seats.clone();
+        for s in seats.iter_mut().filter(|s| s.seat != drafted) {
+            s.browsers.retain(|b| person.browser.as_ref() != Some(b));
+        }
+        match seats.iter_mut().find(|s| s.seat == drafted) {
+            Some(s) if s.person != person.key => return Err((409, "that seat is taken")),
+            Some(s) => {
+                s.deck = Some(kept.deck.clone());
+                if let Some(browser) = &person.browser
+                    && !s.browsers.contains(browser)
+                {
+                    s.browsers.push(browser.clone());
+                }
+            }
+            None => self.sit(&mut seats, kept, person, joined),
+        }
+        let mut removed = self.removed.clone();
+        removed.retain(|r| !(r.person == person.key && r.browser == person.browser));
+        self.open_at = Some(now.as_secs());
+        self.write_file(seats.clone(), removed.clone())?;
+        self.seats = seats;
+        self.removed = removed;
+        // A list still being looked up must not replace the drafted deck.
+        self.lists.remove(&drafted);
+        self.broadcast_lobby();
+        Ok(())
     }
 
     /// Whether a seat other than `seat` goes by `name`.
@@ -496,6 +589,7 @@ impl Room {
             seats,
             open_at: self.open_at,
             removed,
+            draft: self.draft.clone(),
         };
         write_seats(&self.dir, &sf).map_err(|_| (500, "could not save the table"))
     }

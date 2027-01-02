@@ -21,6 +21,7 @@ Two to four friends draft from one person's deckdumpster cube, together or whene
 ## Starting, joining, building, playing
 
 - The host picks a cube, a draft and the number of players, and gets a link. Friends sign in as for a table and take a seat. The draft starts when its seats are full, except a quick draft, which starts for each person as they join. The host can free a seat that has made no move.
+- A player has one name throughout: the one deckdumpster gives them, as a table does, or else their account's.
 - **Drafts under way** lists the caller's, and whose move each waits for.
 - After a card draft each player cuts to 40 cards or more, with basic lands worked out from the costs until they change them. Pack drafts skip this.
 - **Take it to the table:** the first to press it opens a table, and the others' buttons lead to the same one, each with their own deck. After that game has begun, pressing it opens another.

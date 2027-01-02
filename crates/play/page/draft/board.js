@@ -1,7 +1,8 @@
 // One draft: joining it, its board of packs, and the connection that keeps both up to date.
 import { esc } from "../text.js";
 import { hint } from "../hint.js";
-import { app, art_of, ask, chip, put, say } from "./common.js";
+import { app, art_of, ask, chip, player, put, say } from "./common.js";
+import { decks, forget, pressed } from "./done.js";
 
 const dlg = document.querySelector("#pack"), question = document.querySelector("#ask");
 const EACH = 2;
@@ -14,6 +15,8 @@ const today = () => window.today?.() ?? Date.now();
 let id, view = null, socket = null, heard = 0;
 // The packs the host has marked to lay out, and the pack that is open.
 let marked = new Set(), opened = null;
+// Whether the finished draft's decks are shown, not its board.
+let seeing = false;
 
 const url = (what = "") => `/api/drafts/${id}${what}`;
 const name = (seat) => (seat === view.you ? "You" : view.seats.find((s) => s.seat === seat)?.name ?? `Player ${seat + 1}`);
@@ -28,6 +31,7 @@ const mayVacate = (seat) => !view.over && !has(seat).length;
 // Says why there is no draft here, and the way to another.
 function gone(line) {
   view = null;
+  forget();
   dlg.close();
   question.close();
   say("");
@@ -81,6 +85,15 @@ function tile(pack) {
 }
 
 function draw() {
+  if (seeing && view.over) decks(view, draw, name);
+  else board();
+  if (!dlg.open) return;
+  // The pack that is open may not have been laid out after all.
+  if (view.packs.some((p) => p.id === opened)) foot();
+  else dlg.close();
+}
+
+function board() {
   const [text, mine] = line();
   const order = view.turns.map((s, i) => chip(s, name(s), i < view.taken.length ? "done" : i === view.taken.length && full() && !choosing() ? "now" : "")).join("");
   const last = view.settings.how === "dealt" || view.over ? null : view.taken.at(-1);
@@ -90,15 +103,11 @@ function draw() {
   const link = location.origin + location.pathname;
   put(app, `<nav><a href="/draft" data-key="back">All drafts</a></nav>
     <div class="top"><p class="turn ${mine ? "me" : ""}" role="status">${esc(text)}</p><div class="order grow">${order}</div>
-      ${lay ? `<p>${more ? `${more} more` : "That’s all of them"}. Open a pack to see its cards.</p><button type="button" class="go" data-lay-out data-key="lay"${more ? " disabled" : ""}>Lay them out</button>` : `<p>${esc(took)}</p>`}</div>
+      ${lay ? `<p>${more ? `${more} more` : "That’s all of them"}. Open a pack to see its cards.</p><button type="button" class="go" data-lay-out data-key="lay"${more ? " disabled" : ""}>Lay them out</button>` : `<p>${esc(took)}</p>`}${view.over ? `<button type="button" class="go big" data-see data-key="see">See the decks</button>` : ""}</div>
     ${soon()}
     ${full() || view.over ? "" : `<div class="invite"><input readonly aria-label="Link to this draft" data-key="link" value="${esc(link)}"><button type="button" data-copy data-key="copy">Copy link</button></div>`}
     <div class="seats">${Array.from({ length: view.players }, (_, s) => seatBox(s)).join("")}</div>
     <div class="board">${view.packs.map(tile).join("")}</div>`);
-  if (!dlg.open) return;
-  // The pack that is open may not have been laid out after all.
-  if (view.packs.some((p) => p.id === opened)) foot();
-  else dlg.close();
 }
 
 // What can be done with the open pack.
@@ -164,6 +173,10 @@ function clicks() {
     if (!button || !view) return;
     const d = button.dataset;
     if (d.pack) open(view.packs.find((p) => p.id === Number(d.pack)));
+    if (d.see !== undefined) {
+      seeing = true;
+      draw();
+    } else if (seeing) pressed(button);
     if (d.copy !== undefined) navigator.clipboard.writeText(app.querySelector(".invite input").value).then(() => (button.textContent = "Copied"), () => app.querySelector(".invite input").select());
     if (d.layOut !== undefined) move({ lay: [...marked] });
     if (d.leave !== undefined) confirm("Leave this draft?", view.seats.length === 1 ? "The draft is deleted." : "Your seat is free for someone else.", "Leave", leave);
@@ -238,7 +251,7 @@ function enter(told) {
 }
 
 async function take(body) {
-  const answer = await ask(url("/join"), body);
+  const answer = await ask(url("/join"), { ...body, name: await player() });
   if (answer.status === 404) return gone("There is no such draft.");
   if (!answer.ok) return gone(await answer.text());
   enter(await answer.json());

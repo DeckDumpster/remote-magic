@@ -5949,7 +5949,12 @@ async fn signed_in(browser: &Browser, url: &str, provider: &FakeProvider, who: &
     };
     let requests = sent.lock().unwrap().clone();
     approve(&page, at, provider, &requests, spec).await;
-    until(&page, &format!("location.href === `{url}`")).await;
+    // The start page goes on to a table at once, perhaps before it is seen at its own address.
+    let onward = match url.strip_suffix('/') {
+        Some(site) => format!(" || location.href.startsWith(`{site}/table/`)"),
+        None => String::new(),
+    };
+    until(&page, &format!("location.href === `{url}`{onward}")).await;
     page
 }
 

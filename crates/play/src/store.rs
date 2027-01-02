@@ -37,6 +37,26 @@ pub struct SeatsFile {
     /// down hears that it was removed rather than that it left.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<RemovedBrowser>,
+    /// The draft the table was opened from, if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<FromDraft>,
+}
+
+/// A table opened from a finished draft: a seat is kept for each of its players.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromDraft {
+    pub id: String,
+    pub players: Vec<Kept>,
+}
+
+/// A seat kept for a draft's player, and the deck they drafted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub seat: Seat,
+    pub name: String,
+    /// As [`SeatRecord::person`].
+    pub person: String,
+    pub deck: Deck,
 }
 
 /// One browser whose seat was removed from a waiting table.

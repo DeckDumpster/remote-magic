@@ -22,6 +22,17 @@ export async function ask(url, body) {
   return answer;
 }
 
+// The name deckdumpster knows the caller by, which a table gives their seat, or none where it does
+// not say: the account's name then stands.
+export async function player() {
+  try {
+    const { deckdumpster } = await (await ask("/api/me")).json();
+    if (!deckdumpster) return;
+    const answer = await fetch(`${deckdumpster}/api/play/decks`, { credentials: "include", signal: AbortSignal.timeout(5000) });
+    if (answer.ok) return (await answer.json()).player?.trim() || undefined;
+  } catch {}
+}
+
 // Puts `html` in `into`, keeping the keyboard where it was: elements are known by `data-key`.
 export function put(into, html) {
   if (into.painted === html) return;

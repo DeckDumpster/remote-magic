@@ -118,6 +118,28 @@ pub struct MeResp {
     pub deckdumpster: Option<String>,
     /// The link of the waiting table the caller had open last, if they have a seat at any.
     pub table: Option<String>,
+    /// How many drafts wait for the caller's move; left out where there is no drafting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafts: Option<usize>,
+}
+
+/// Taking a finished draft to the table.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DraftTableReq {
+    /// The life every player starts with, where this opens a new table.
+    #[serde(default)]
+    pub life: Option<i32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DraftTableResp {
+    pub join_link: String,
+}
+
+/// Whether a table opened from the draft is waiting for its game.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DraftTableOpen {
+    pub open: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

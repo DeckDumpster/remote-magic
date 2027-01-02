@@ -20,12 +20,21 @@ export const close = () => {
   root.hidden = true;
 };
 
+// The way to drafting under the panel, with how many drafts wait, where there is drafting.
+function drafting({ drafts }) {
+  const panel = root.querySelector(".panel");
+  if (drafts === undefined || !panel || panel.querySelector(".drafting")) return;
+  const waiting = drafts ? ` <b>${drafts} ${drafts === 1 ? "draft waits" : "drafts wait"} for you</b>` : "";
+  panel.insertAdjacentHTML("beforeend", `<p class="drafting"><a href="/draft">Drafts</a>${waiting}</p>`);
+}
+
 // Says in a line why there is no table here, and offers another.
 export function gone(line) {
   if (told) setHalves(told.table, []);
   document.querySelector("#pop").hidden = true;
   open(`<p role="alert">${esc(line)}</p><div class="row"><button type="button" class="go" data-new>Start a new table</button></div>`);
   $("[data-new]").onclick = () => location.assign("/");
+  me().then(drafting);
 }
 
 // Posts `body`, and gives back the answer, or one that says the server could not be reached. A
@@ -402,7 +411,9 @@ function build(join, begin) {
     whole(join);
     give(join, lists, ++choice);
   };
-  me().then(({ deckdumpster }) => {
+  me().then((told) => {
+    const { deckdumpster } = told;
+    drafting(told);
     $(".choose").hidden = false;
     if (deckdumpster) theirDecks(join, deckdumpster);
     else ourDecks(join);
