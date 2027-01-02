@@ -303,9 +303,10 @@ impl Truth {
                 }
                 None => self.names(seat, frame, &[], &none),
             },
-            ServerMsg::Ended { .. } | ServerMsg::Away { .. } | ServerMsg::Ping => {
-                self.names(seat, frame, &[], &none)
-            }
+            ServerMsg::Ended { .. }
+            | ServerMsg::Away { .. }
+            | ServerMsg::Removed
+            | ServerMsg::Ping => self.names(seat, frame, &[], &none),
         }
     }
 

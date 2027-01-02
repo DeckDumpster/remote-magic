@@ -194,7 +194,9 @@ Response (`200 OK`):
 ```
 
 `you` is the caller's own seat, or `null`. `held` lists the seats the caller's account holds while
-this browser has none of them, such as `[0, 2]`, and is otherwise empty. The page asks which to go
+this browser has none of them, such as `[0, 2]`, and is otherwise empty. `removed` is `true`
+(omitted when `false`) when `you` is `null` and this browser's seat was removed while the table
+waited, cleared again if the browser takes a seat. The page asks which to go
 back to, or whether to take another while there is room; where there is no room and the account
 holds one seat, it goes back to it unasked. The names are those the seats go by now. Returns
 `404 Not Found` if the table does not exist, and `410 Gone` if it has ended while this server has
@@ -245,6 +247,26 @@ Another seat of the same account is kept; every browser that showed the one left
 The other seats keep their numbers, and are sent `lobby`. The last seat to leave takes the table
 with it. Response: `204 No Content`. `403 Forbidden` without a seat here, `404 Not Found`, `409
 Conflict` once the game has begun.
+
+### Remove a player from a waiting table
+
+`POST /api/tables/{join_id}/remove`
+
+Request:
+```json
+{ "seat": 1 }
+```
+
+Only the seat that started the table—or, once it leaves, the seat that has sat there longest (on a
+table saved before seats kept their order, the lowest-numbered seat)—may remove another seat while
+the table waits, including another seat of the same account. Reloading or reconnecting does not
+change how long a seat has sat, and a starter who leaves and sits down again does not get the right
+back. Frees the named seat with its name and deck, drops any list being looked up for it, sends
+`removed` to its open connections before closing them, remembers its browsers so a disconnected page
+learns it was removed on reconnect, and sends `lobby` to the remaining seats. There is no ban:
+opening the link again lets the removed player take a free seat. Response: `204 No Content`.
+`400 Bad Request` for the caller's own seat, `403 Forbidden` without a seat here or from a seat that
+may not remove, `404 Not Found` for no such table or seat, `409 Conflict` once the game has begun.
 
 ### Offer a seat a name
 
@@ -447,8 +469,9 @@ for 15. A page that has heard nothing for 15 seconds takes its connection as los
 a second later, asking `GET /api/tables/{join_id}` first: `410` means the game has ended, and says who ended it; `404` that the server does
 not have the table. For a game the page says so while it goes on trying, as a damaged one may be
 repaired; a table that was still waiting is gone, so the page says so, offers a new one and stops.
-An answer whose `you` is `null` means the seat was left, which the page says, and it stops. What was
-sent and not answered is not sent again; the `snapshot` on return shows whether it counted.
+An answer whose `you` is `null` means the seat was left—or removed, when `removed` is `true`—which
+the page says, and it stops. What was sent and not answered is not sent again; the `snapshot` on
+return shows whether it counted.
 
 ### Server -> Client
 
@@ -466,8 +489,9 @@ The seats with no connection at all. Sent to a connection to a running game afte
 and to every connection when the list changes.
 
 #### `lobby`
-Sent on connect before the game starts and broadcast whenever a player joins or a seat's deck
-changes. `yours` is the receiving seat's own deck, as the deck endpoint answers it, or `null`.
+Sent on connect before the game starts and broadcast whenever a player joins, leaves, is removed,
+or a seat's deck changes. `yours` is the receiving seat's own deck, as the deck endpoint answers
+it, or `null`. `can_remove` is `true` only for the seat that may remove other seats.
 ```json
 {
   "type": "lobby",
@@ -475,9 +499,17 @@ changes. `yours` is the receiving seat's own deck, as the deck endpoint answers 
   "life": 40,
   "you": 0,
   "yours": null,
+  "can_remove": true,
   "seats": [{ "seat": 0, "name": "Alice", "ready": false }, { "seat": 1, "name": "Bob", "ready": false }],
   "started": false
 }
+```
+
+#### `removed`
+Sent to every open connection of a seat that was removed from a waiting table, before the server
+closes them.
+```json
+{ "type": "removed" }
 ```
 
 #### `snapshot`

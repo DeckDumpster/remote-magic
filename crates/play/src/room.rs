@@ -18,7 +18,8 @@ use crate::identity::Person;
 use crate::opening;
 use crate::protocol::{EndedBy, LogEntry, SeatPublic, ServerMsg, ViewDelta, refusal_code};
 use crate::store::{
-    self, DiskHooks, EndStep, Journal, SeatRecord, SeatsFile, finish_ending, write_seats,
+    self, DiskHooks, EndStep, Journal, RemovedBrowser, SeatRecord, SeatsFile, finish_ending,
+    write_seats,
 };
 
 pub type ClientId = u64;
@@ -83,6 +84,8 @@ pub struct Room {
     open_at: Option<u64>,
     /// Whether the table is no more: left by all, or not opened for too long.
     gone: bool,
+    /// Browsers whose seats were removed while the table waited.
+    removed: Vec<RemovedBrowser>,
     hooks: Arc<dyn DiskHooks>,
 }
 
@@ -124,6 +127,7 @@ impl Room {
             last_list: 0,
             open_at: file.open_at,
             gone: false,
+            removed: file.removed,
             hooks,
         }
     }
@@ -149,6 +153,7 @@ impl Room {
             last_list: 0,
             open_at: file.open_at,
             gone: false,
+            removed: file.removed,
             hooks,
         }
     }
@@ -229,6 +234,23 @@ impl Room {
     pub fn seats_held(&self, key: &str) -> Vec<Seat> {
         let held = self.seats.iter().filter(|s| s.person == key);
         held.map(|s| s.seat).collect()
+    }
+
+    /// The seat that may remove others while the table waits: whoever started it, or else the one
+    /// that has sat longest. On a table saved before seats kept their order, all have `seated == 0`,
+    /// so the lowest-numbered seat is chosen.
+    pub fn remover(&self) -> Option<Seat> {
+        self.seats
+            .iter()
+            .min_by_key(|s| (s.seated, s.seat))
+            .map(|s| s.seat)
+    }
+
+    /// Whether this browser's seat was removed while the table waited.
+    pub(crate) fn was_removed(&self, person: &Person) -> bool {
+        self.removed
+            .iter()
+            .any(|r| r.person == person.key && r.browser == person.browser)
     }
 
     /// Gives `seat` the name another site knows its player by, unless they have changed it
@@ -316,6 +338,7 @@ impl Room {
                     name = self.numbered(&name, 2, seat);
                 }
                 // The seats stay in their order, which is the order of turns.
+                let seated = self.seats.iter().map(|s| s.seated).max().unwrap_or(0) + 1;
                 let at = candidate.partition_point(|s| s.seat < seat);
                 candidate.insert(
                     at,
@@ -327,14 +350,20 @@ impl Room {
                         chosen_name: false,
                         joined,
                         starter: false,
+                        seated,
                         deck: None,
                     },
                 );
                 seat
             }
         };
+        let mut removed = self.removed.clone();
+        removed.retain(|r| !(r.person == person.key && r.browser == person.browser));
         self.open_at = Some(now.as_secs());
-        self.save_seats(candidate)?;
+        self.write_file(candidate.clone(), removed.clone())?;
+        self.seats = candidate;
+        self.removed = removed;
+        self.broadcast_lobby();
         Ok(seat)
     }
 
@@ -400,6 +429,42 @@ impl Room {
         Ok(())
     }
 
+    /// Frees another player's seat while the table waits, on the starter's word. Its connections
+    /// are told and let go, and its browsers are remembered so a disconnected page learns it was
+    /// removed rather than that it left.
+    pub fn remove_seat(&mut self, by: Seat, target: Seat) -> Result<(), (u16, &'static str)> {
+        if self.is_started() {
+            return Err((409, "the game has already begun"));
+        }
+        if self.remover() != Some(by) {
+            return Err((403, "you can't remove players from this table"));
+        }
+        if target == by {
+            return Err((400, "you can't remove yourself"));
+        }
+        let Some(taken) = self.seats.iter().find(|s| s.seat == target) else {
+            return Err((404, "no such seat"));
+        };
+        let mut seats = self.seats.clone();
+        seats.retain(|s| s.seat != target);
+        let mut removed = self.removed.clone();
+        for browser in browsers_of(taken) {
+            if !removed.contains(&browser) {
+                removed.push(browser);
+            }
+        }
+        self.write_file(seats.clone(), removed.clone())?;
+        self.seats = seats;
+        self.removed = removed;
+        self.lists.remove(&target);
+        for client in self.clients.values().filter(|c| c.seat == target) {
+            send_msg(&client.tx, &ServerMsg::Removed);
+        }
+        self.clients.retain(|_, c| c.seat != target);
+        self.broadcast_lobby();
+        Ok(())
+    }
+
     fn remove(&mut self) -> Result<(), (u16, &'static str)> {
         if store::remove_seats(&self.dir, self.id).is_err() {
             return Err((500, "could not save the table"));
@@ -430,15 +495,24 @@ impl Room {
         self.lists.get(&seat) == Some(&number)
     }
 
-    fn write(&self, seats: Vec<SeatRecord>) -> Result<(), (u16, &'static str)> {
+    fn write_file(
+        &self,
+        seats: Vec<SeatRecord>,
+        removed: Vec<RemovedBrowser>,
+    ) -> Result<(), (u16, &'static str)> {
         let sf = SeatsFile {
             id: self.id,
             join_id: self.join_id.clone(),
             life: self.life,
             seats,
             open_at: self.open_at,
+            removed,
         };
         write_seats(&self.dir, &sf).map_err(|_| (500, "could not save the table"))
+    }
+
+    fn write(&self, seats: Vec<SeatRecord>) -> Result<(), (u16, &'static str)> {
+        self.write_file(seats, self.removed.clone())
     }
 
     fn save_seats(&mut self, seats: Vec<SeatRecord>) -> Result<(), (u16, &'static str)> {
@@ -476,6 +550,7 @@ impl Room {
             life: self.life,
             you,
             yours: mine.and_then(|s| s.deck.as_ref()).map(opening::summary),
+            can_remove: self.remover() == Some(you),
             seats: self.public_seats(),
             started: false,
         }
@@ -1172,6 +1247,23 @@ fn snapshot_for(table: &Table, seat: Seat) -> ServerMsg {
 fn send_msg(tx: &mpsc::UnboundedSender<String>, msg: &ServerMsg) {
     if let Ok(json) = serde_json::to_string(msg) {
         let _ = tx.send(json);
+    }
+}
+
+fn browsers_of(seat: &SeatRecord) -> Vec<RemovedBrowser> {
+    if seat.browsers.is_empty() {
+        vec![RemovedBrowser {
+            person: seat.person.clone(),
+            browser: None,
+        }]
+    } else {
+        seat.browsers
+            .iter()
+            .map(|browser| RemovedBrowser {
+                person: seat.person.clone(),
+                browser: Some(browser.clone()),
+            })
+            .collect()
     }
 }
 

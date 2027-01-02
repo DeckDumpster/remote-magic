@@ -205,6 +205,7 @@ fn not_started(dir: &Path, id: u64) {
             browsers: Vec::new(),
             chosen_name: false,
             joined: 0,
+            seated: 1,
             seat: 0,
             name: "Ann".into(),
             person: "someone".into(),
@@ -212,6 +213,7 @@ fn not_started(dir: &Path, id: u64) {
             deck: None,
         }],
         open_at: None,
+        removed: Vec::new(),
     };
     store::write_seats(dir, &seats).unwrap();
 }

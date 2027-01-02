@@ -5299,6 +5299,254 @@ async fn a_waiting_table_gone_while_the_connection_was_lost_says_so() {
     until(&page, "document.querySelector('#line').hidden").await;
 }
 
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_starter_removes_an_unready_seat_and_begins_and_the_removed_page_stays_out() {
+    let packs = [
+        include_str!("../../deck/tests/lists/goblins.txt"),
+        include_str!("../../deck/tests/lists/soldiers.txt"),
+    ];
+    let live = serve().await;
+    let ann_b = live.browser().await;
+    let bo_b = live.browser_keeping("bo").await;
+    let cy_b = live.browser_keeping("cy").await;
+    let home = format!("http://{}/", live.addr);
+
+    let ann = open(&ann_b, &home, SIZE).await;
+    let link = start_table(&ann).await;
+    call(&ann, "Ann").await;
+    let bo = open(&bo_b, link.as_str(), SIZE).await;
+    until(&bo, PASTING).await;
+    call(&bo, "Bo").await;
+    let cy = open(&cy_b, link.as_str(), SIZE).await;
+    until(&cy, PASTING).await;
+    call(&cy, "Cy").await;
+
+    until(
+        &ann,
+        "document.querySelectorAll('#lobby .seats li').length === 3",
+    )
+    .await;
+    send_lists(&ann, &[packs[0]]).await;
+    cy.bring_to_front().await.unwrap();
+    send_lists(&cy, &[packs[1]]).await;
+
+    // Bo has no deck, so Begin stays off. Only the starter sees Remove, beside every other seat.
+    ann.bring_to_front().await.unwrap();
+    assert_eq!(
+        eval(
+            &ann,
+            "document.querySelector('#lobby [data-begin]').disabled"
+        )
+        .await,
+        json!(true)
+    );
+    assert_eq!(count(&ann, "#lobby [data-kick]").await, 2);
+    assert_eq!(count(&ann, "#lobby [data-kick=\"0\"]").await, 0);
+    assert_eq!(count(&bo, "#lobby [data-kick]").await, 0);
+    assert_eq!(count(&cy, "#lobby [data-kick]").await, 0);
+
+    // A non-starter cannot call remove directly either.
+    let call_remove = "fetch(location.pathname.replace('/table/', '/api/tables/') + '/remove', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seat: 1 }) }).then((a) => a.status)";
+    assert_eq!(eval(&cy, call_remove).await, json!(403));
+
+    // Removing asks once; cancelling leaves the seat in place.
+    tap_on(&ann, "#lobby [data-kick=\"1\"]").await;
+    until(&ann, &holds("#pop", "Remove Bo?")).await;
+    tap_on(&ann, "#pop [data-no]").await;
+    until(&ann, "document.querySelector('#pop').hidden").await;
+    assert_eq!(count(&ann, "#lobby .seats li").await, 3);
+
+    // Confirming takes Bo's seat away at once and enables Begin; Bo sees so and stays out.
+    tap_on(&ann, "#lobby [data-kick=\"1\"]").await;
+    until(&ann, &holds("#pop", "Remove Bo?")).await;
+    tap_on(&ann, "#pop [data-yes]").await;
+    for page in [&ann, &cy] {
+        until(
+            page,
+            "document.querySelectorAll('#lobby .seats li').length === 2",
+        )
+        .await;
+    }
+    until(
+        &ann,
+        "!document.querySelector('#lobby [data-begin]').disabled",
+    )
+    .await;
+    until(&bo, &holds("#lobby", "You were removed from this table.")).await;
+    until(&bo, "document.querySelector('#line').hidden").await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(
+        text(&bo, "#lobby")
+            .await
+            .contains("You were removed from this table.")
+    );
+    assert_eq!(count(&ann, "#lobby .seats li").await, 2);
+
+    // Opening the link again takes a free seat (no ban).
+    bo.bring_to_front().await.unwrap();
+    visit(&bo, link.as_str()).await;
+    until(&bo, PASTING).await;
+    until(
+        &ann,
+        "document.querySelectorAll('#lobby .seats li').length === 3",
+    )
+    .await;
+    assert_eq!(
+        eval(
+            &ann,
+            "document.querySelector('#lobby [data-begin]').disabled"
+        )
+        .await,
+        json!(true)
+    );
+
+    // Removing again and beginning the game with the two ready seats.
+    ann.bring_to_front().await.unwrap();
+    tap_on(&ann, "#lobby [data-kick=\"1\"]").await;
+    until(&ann, &there("#pop [data-yes]")).await;
+    tap_on(&ann, "#pop [data-yes]").await;
+    until(&bo, &holds("#lobby", "You were removed from this table.")).await;
+    begin_and_compare(&ann, &cy, 20, 0).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_disconnected_page_hears_whether_it_was_removed_or_left() {
+    let live = serve().await;
+    let proxy = Proxy::before(live.addr).await;
+    let ann_b = live.browser().await;
+    let bo_b = live.browser_keeping("bo").await;
+    let cy_b = live.browser_keeping("cy").await;
+
+    let ann = open(&ann_b, &format!("http://{}/", live.addr), SIZE).await;
+    let direct_link = start_table(&ann).await;
+    call(&ann, "Ann").await;
+    let proxy_link = direct_link.replace(&live.addr.to_string(), &proxy.addr.to_string());
+
+    let bo = open(&bo_b, proxy_link.as_str(), SIZE).await;
+    until(&bo, PASTING).await;
+    call(&bo, "Bo").await;
+    let cy_lost = open(&cy_b, proxy_link.as_str(), SIZE).await;
+    until(&cy_lost, PASTING).await;
+    call(&cy_lost, "Cy").await;
+    // A second tab of Cy's that stays connected directly so Cy can leave while tab 1 is offline.
+    let cy_tab = open(&cy_b, direct_link.as_str(), SIZE).await;
+    until(&cy_tab, &there("[data-settings]")).await;
+    until(
+        &ann,
+        "document.querySelectorAll('#lobby .seats li').length === 3",
+    )
+    .await;
+
+    proxy.set(Wire::Cut);
+    until(&bo, LOST).await;
+    until(&cy_lost, LOST).await;
+
+    // While offline, Bo is removed by Ann and Cy leaves via tab 2.
+    ann.bring_to_front().await.unwrap();
+    tap_on(&ann, "#lobby [data-kick=\"1\"]").await;
+    until(&ann, &there("#pop [data-yes]")).await;
+    tap_on(&ann, "#pop [data-yes]").await;
+    until(
+        &ann,
+        "document.querySelectorAll('#lobby .seats li').length === 2",
+    )
+    .await;
+
+    cy_tab.bring_to_front().await.unwrap();
+    settings(&cy_tab).await;
+    tap_on(&cy_tab, "#pop [data-do=leave]").await;
+    tap_on(&cy_tab, "#pop [data-yes]").await;
+    until(&cy_tab, "location.pathname === '/'").await;
+
+    proxy.set(Wire::Carries);
+    until(&bo, &holds("#lobby", "You were removed from this table.")).await;
+    assert!(!text(&bo, "#lobby").await.contains("You left this table."));
+    until(&cy_lost, &holds("#lobby", "You left this table.")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn when_the_starter_leaves_the_longest_seated_player_can_remove_by_touch() {
+    let live = serve().await;
+    let ann_b = live.browser().await;
+    let bo_b = live.browser_keeping("bo").await;
+    let cy_b = live.browser_keeping("cy").await;
+    let home = format!("http://{}/", live.addr);
+
+    let ann = open(&ann_b, &home, SIZE).await;
+    let link = start_table(&ann).await;
+    call(&ann, "Ann").await;
+
+    // Bo joins on a touch screen (iPad) before Cy.
+    let bo = bo_b.new_page("about:blank").await.unwrap();
+    bo.execute(SetDeviceMetricsOverrideParams::new(
+        IPAD[0], IPAD[1], 1.0, false,
+    ))
+    .await
+    .unwrap();
+    bo.execute(SetTouchEmulationEnabledParams::new(true))
+        .await
+        .unwrap();
+    visit(&bo, link.as_str()).await;
+    until(&bo, PASTING).await;
+    call(&bo, "Bo").await;
+
+    let cy = open(&cy_b, link.as_str(), SIZE).await;
+    until(&cy, PASTING).await;
+    call(&cy, "Cy").await;
+    until(
+        &ann,
+        "document.querySelectorAll('#lobby .seats li').length === 3",
+    )
+    .await;
+
+    // Reloading does not reset how long Bo has sat at the table.
+    bo.reload().await.unwrap();
+    until(&bo, PASTING).await;
+    assert_eq!(count(&bo, "#lobby [data-kick]").await, 0);
+    assert_eq!(count(&cy, "#lobby [data-kick]").await, 0);
+
+    // Starter Ann leaves -> Bo (sat longest) gets the control; Cy does not.
+    ann.bring_to_front().await.unwrap();
+    settings(&ann).await;
+    tap_on(&ann, "#pop [data-do=leave]").await;
+    tap_on(&ann, "#pop [data-yes]").await;
+    until(&ann, "location.pathname === '/'").await;
+    until(&bo, &there("#lobby [data-kick=\"2\"]")).await;
+    assert_eq!(count(&bo, "#lobby [data-kick]").await, 1);
+    assert_eq!(count(&cy, "#lobby [data-kick]").await, 0);
+
+    // Ann sits down again -> does not get the control back.
+    visit(&ann, link.as_str()).await;
+    until(&ann, PASTING).await;
+    until(
+        &bo,
+        "document.querySelectorAll('#lobby .seats li').length === 3",
+    )
+    .await;
+    assert_eq!(count(&ann, "#lobby [data-kick]").await, 0);
+    assert_eq!(count(&bo, "#lobby [data-kick]").await, 2);
+
+    // Bo removes Cy by touch tap (and confirms by touch tap).
+    bo.bring_to_front().await.unwrap();
+    let kick = centre(&bo, "#lobby [data-kick=\"2\"]").await;
+    finger_down(&bo, kick).await;
+    finger_up(&bo).await;
+    until(&bo, &holds("#pop", "Remove Cy?")).await;
+    let yes = centre(&bo, "#pop [data-yes]").await;
+    finger_down(&bo, yes).await;
+    finger_up(&bo).await;
+
+    until(&cy, &holds("#lobby", "You were removed from this table.")).await;
+    until(
+        &bo,
+        "document.querySelectorAll('#lobby .seats li').length === 2",
+    )
+    .await;
+}
+
 const SECOND: &str = "#lobby .list:nth-child(2)";
 const NAMED: &str =
     "[...document.querySelectorAll('#lobby .sent [data-put]')].map((b) => b.textContent)";
@@ -5613,6 +5861,9 @@ async fn one_account_takes_two_seats_and_plays_against_itself() {
     until(&mine, &holds("#lobby .seats", "Ann 2")).await;
     assert_eq!(texts(&mine, seats).await, ["Ann (you)", "Ann 2"]);
     assert_eq!(texts(&theirs, seats).await, ["Ann", "Ann 2 (you)"]);
+    // Starter sees Remove beside their own account's second seat; the second seat does not.
+    assert_eq!(count(&mine, "#lobby [data-kick]").await, 1);
+    assert_eq!(count(&theirs, "#lobby [data-kick]").await, 0);
 
     let third = signed_in(&three, link, &provider, "ann").await;
     until(&third, &there("#lobby [data-seat]")).await;

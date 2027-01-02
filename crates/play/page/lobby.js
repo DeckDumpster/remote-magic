@@ -1,4 +1,5 @@
 // Before the game: starting a table, joining one, and getting ready at it.
+import { openPop } from "./features/menu.js";
 import { arriving, halvesAt, others, picking, same, setHalves } from "./halves.js";
 import { hint } from "./hint.js";
 import { forget, kept, sent, spent } from "./open/decks.js";
@@ -11,10 +12,14 @@ const open = (html) => {
   root.innerHTML = `<div class="panel">${html}</div>`;
   root.hidden = false;
 };
-export const close = () => (root.hidden = true);
+export const close = () => {
+  if (!root.hidden && document.querySelector("#pop [data-kick-yes]")) document.querySelector("#pop").hidden = true;
+  root.hidden = true;
+};
 
 // Says in a line why there is no table here, and offers another.
 export function gone(line) {
+  if (told) setHalves(told.table, []);
   document.querySelector("#pop").hidden = true;
   open(`<p role="alert">${esc(line)}</p><div class="row"><button type="button" class="go" data-new>Start a new table</button></div>`);
   $("[data-new]").onclick = () => location.assign("/");
@@ -370,6 +375,12 @@ function build(join, begin) {
     );
   $("[data-second]").onclick = secondBox;
   $("[data-begin]").onclick = begin;
+  $(".seats").onclick = (event) => {
+    const button = event.target.closest("[data-kick]");
+    if (!button || !told?.can_remove) return;
+    const seat = told.seats.find((s) => s.seat === Number(button.dataset.kick));
+    if (seat) confirmRemove(button, seat);
+  };
   yourDecks(join);
   offer();
   // Another tab has been sent a deck, has removed one, or has picked a half.
@@ -432,13 +443,48 @@ export async function leave() {
   hint(await answer.text());
 }
 
+// Removes another player's seat from the waiting table.
+async function remove(seat) {
+  const answer = await post(`/api/tables/${told.table}/remove`, { seat });
+  if (!answer.ok) hint(await answer.text());
+}
+
+// Asks once before removing `seat`.
+function confirmRemove(button, seat) {
+  const r = button.getBoundingClientRect();
+  openPop(
+    `<h4>Remove ${esc(seat.name)}?</h4><div class="row"><em>Their seat is free for someone else.</em><button type="button" class="go" data-yes data-kick-yes="${seat.seat}">Remove</button><button type="button" data-no>Cancel</button></div>`,
+    [r.left, r.bottom + 6],
+    (click, close) => {
+      const chosen = click.target.closest("button");
+      if (!chosen) return;
+      close();
+      if (chosen.dataset.yes !== undefined) remove(seat.seat);
+    },
+  );
+}
+
 export function waiting(message, join, begin) {
   if (!told) build(join, begin);
   const before = told?.yours;
   told = message;
-  const { seats, life, you, yours } = message;
+  const { seats, life, you, yours, can_remove } = message;
   $(".life").textContent = `${life} life each.`;
-  $(".seats").innerHTML = seats.map((s) => `<li style="--p:${PLAYER[s.seat]}"><div><b>${esc(s.name)}${s.seat === you ? " (you)" : ""}</b>${s.seat === you ? ` <button type="button" data-settings>Settings</button>` : ""}</div><span class="${s.ready ? "ready" : ""}">${s.ready ? "Ready" : "Not ready"}</span></li>`).join("");
+  $(".seats").innerHTML = seats
+    .map((s) => {
+      const control =
+        s.seat === you
+          ? ` <button type="button" data-settings>Settings</button>`
+          : can_remove
+            ? ` <button type="button" data-kick="${s.seat}" aria-label="Remove ${esc(s.name)}">Remove</button>`
+            : "";
+      return `<li style="--p:${PLAYER[s.seat]}"><div><b>${esc(s.name)}${s.seat === you ? " (you)" : ""}</b>${control}</div><span class="${s.ready ? "ready" : ""}">${s.ready ? "Ready" : "Not ready"}</span></li>`;
+    })
+    .join("");
+  const asking = document.querySelector("#pop [data-kick-yes]");
+  if (asking && (!can_remove || !seats.some((s) => s.seat === Number(asking.dataset.kickYes)))) {
+    document.querySelector("#pop").hidden = true;
+  }
   $("[data-begin]").disabled = seats.length < 2 || !seats.every((s) => s.ready);
   // A failed sending has said why, which another player's news must not write over.
   if (!looking && (yours || before)) mine(yours ? summary(join, yours) : "");

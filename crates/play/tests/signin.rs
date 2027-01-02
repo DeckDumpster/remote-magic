@@ -218,7 +218,7 @@ async fn post(
 }
 
 /// Every POST there is, for `table`.
-fn posts(table: &str) -> [(String, serde_json::Value); 5] {
+fn posts(table: &str) -> [(String, serde_json::Value); 6] {
     [
         ("/api/tables".into(), json!({ "name": "Eve" })),
         (
@@ -231,6 +231,7 @@ fn posts(table: &str) -> [(String, serde_json::Value); 5] {
         ),
         (format!("/api/tables/{table}/begin"), json!({})),
         (format!("/api/tables/{table}/leave"), json!({})),
+        (format!("/api/tables/{table}/remove"), json!({ "seat": 1 })),
     ]
 }
 
@@ -374,7 +375,7 @@ async fn a_seat_is_its_accounts_alone_and_lasts_a_restart() {
     let told = info(&site, &cy, &table).await;
     assert_eq!((told.you, told.held), (None, vec![]));
     assert!(matches!(site.socket(&table, &headers).await, Err(403)));
-    let refused = [409, 403, 403, 403];
+    let refused = [409, 403, 403, 403, 403];
     for ((path, body), status) in posts(&table).into_iter().skip(1).zip(refused) {
         let answer = post(site.addr, &path, &headers, body).await;
         assert_eq!(answer.status, status, "{path}");
@@ -792,4 +793,86 @@ async fn a_further_seat_called_by_its_place_is_numbered_from_2_when_it_is_named(
     let named = post(site.addr, &path, &headers, json!({ "name": "Dee" })).await;
     assert_eq!(named.status, 204, "{}", named.body);
     assert_eq!(info(&site, &bo, &table).await.seats[2].name, "Dee 2");
+}
+
+#[tokio::test]
+async fn removing_belongs_to_the_starting_seat_not_its_account() {
+    let dir = TempDir::new().unwrap();
+    let site = Site::start(dir.path()).await;
+    let ann = site.sign_in("ann").await;
+    let bo = site.sign_in("bo").await;
+    let ann_second = site.sign_in("ann").await;
+    let table = create(&site, &ann, "Ann").await;
+    assert_eq!(seat(&site, &bo, &table, json!({ "name": "Bo" })).await, 1);
+    assert_eq!(seat(&site, &ann_second, &table, json!({})).await, 2);
+
+    // A second seat of the same account does not have the right to remove.
+    let mut second_ws = site
+        .socket(&table, &[("cookie", &ann_second)])
+        .await
+        .ok()
+        .unwrap();
+    assert!(matches!(
+        second_ws.hear().await.0,
+        ServerMsg::Lobby {
+            you: 2,
+            can_remove: false,
+            ..
+        }
+    ));
+    let remove = format!("/api/tables/{table}/remove");
+    let refused = post(
+        site.addr,
+        &remove,
+        &[("cookie", &ann_second)],
+        json!({ "seat": 1 }),
+    )
+    .await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+
+    // The starter can remove their own account's other seat; only that browser is marked removed.
+    let ok = post(
+        site.addr,
+        &remove,
+        &[("cookie", &ann)],
+        json!({ "seat": 2 }),
+    )
+    .await;
+    assert_eq!(ok.status, 204, "{}", ok.body);
+    assert!(matches!(second_ws.hear().await.0, ServerMsg::Removed));
+    let second_info = info(&site, &ann_second, &table).await;
+    assert_eq!(
+        (second_info.you, second_info.held, second_info.removed),
+        (None, vec![0], true)
+    );
+    let starter_info = info(&site, &ann, &table).await;
+    assert_eq!((starter_info.you, starter_info.removed), (Some(0), false));
+
+    // Starter leaves and sits down again: Bo keeps the right.
+    let left = post(
+        site.addr,
+        &format!("/api/tables/{table}/leave"),
+        &[("cookie", &ann)],
+        json!({}),
+    )
+    .await;
+    assert_eq!(left.status, 204, "{}", left.body);
+    assert_eq!(seat(&site, &ann, &table, json!({})).await, 0);
+    assert_eq!(
+        post(
+            site.addr,
+            &remove,
+            &[("cookie", &ann)],
+            json!({ "seat": 1 }),
+        )
+        .await
+        .status,
+        403
+    );
+    assert_eq!(
+        post(site.addr, &remove, &[("cookie", &bo)], json!({ "seat": 0 }),)
+            .await
+            .status,
+        204
+    );
 }

@@ -32,6 +32,18 @@ pub struct SeatsFile {
     /// waiting is let go by.
     #[serde(default)]
     pub open_at: Option<u64>,
+    /// Browsers whose seats were removed while the table waited, so a page whose connection was
+    /// down hears that it was removed rather than that it left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<RemovedBrowser>,
+}
+
+/// One browser whose seat was removed from a waiting table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedBrowser {
+    pub person: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
 }
 
 pub fn commander_life() -> i32 {
@@ -59,6 +71,11 @@ pub struct SeatRecord {
     /// Whether this seat's player started the table, whose deck sets the life.
     #[serde(default)]
     pub starter: bool,
+    /// In what order the seats still at this table were taken, from 1, never changed on reload or
+    /// reconnect. The lowest (and on a table saved before this, the lowest seat number) may remove
+    /// other seats while the table waits.
+    #[serde(default)]
+    pub seated: u64,
     /// The player's decks as one, once their lists have been read without a mistake.
     #[serde(default)]
     pub deck: Option<Deck>,

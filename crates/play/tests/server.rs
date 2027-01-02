@@ -442,6 +442,27 @@ fn leave_via_http(base: &str, join_id: &str, token: &str) -> u16 {
     resp.status().as_u16()
 }
 
+fn remove_via_http(base: &str, join_id: &str, token: &str, seat: Seat) -> u16 {
+    let body = serde_json::json!({ "seat": seat }).to_string();
+    let resp = http_agent()
+        .post(&format!("{base}/api/tables/{join_id}/remove"))
+        .header("cookie", &cookie(token))
+        .header("content-type", "application/json")
+        .send(&body)
+        .unwrap();
+    resp.status().as_u16()
+}
+
+fn info_via_http(base: &str, join_id: &str, token: &str) -> TableInfoResp {
+    let mut resp = http_agent()
+        .get(&format!("{base}/api/tables/{join_id}"))
+        .header("cookie", &cookie(token))
+        .call()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    serde_json::from_str(&resp.body_mut().read_to_string().unwrap()).unwrap()
+}
+
 /// The link of the waiting table the browser holding `token` is sent to.
 fn waiting_via_http(base: &str, token: &str) -> Option<String> {
     let mut resp = http_agent()
@@ -3309,4 +3330,277 @@ async fn a_table_saved_before_they_were_timed_has_its_hour_from_the_first_start(
     assert_eq!(start(1_000_000 + 3599), 1);
     assert_eq!(start(1_000_000 + 3600), 0);
     assert!(!store::seats_path(dir.path(), 1).exists());
+}
+
+#[tokio::test]
+async fn starter_removes_seats_and_leaving_hands_the_right_to_the_longest_seated() {
+    let dir = TempDir::new().unwrap();
+    let config = || Config {
+        dir: dir.path().to_path_buf(),
+        ..Config::default()
+    };
+    let (live, _) = LiveServer::start(config()).await;
+    let base = format!("http://{}", live.addr);
+    let table = {
+        let base = base.clone();
+        tokio::task::spawn_blocking(move || {
+            let table = waiting_table(&base, "ck-ann");
+            assert_eq!(join_via_http(&base, &table, "ck-bo", "Bo").0, 200);
+            assert_eq!(join_via_http(&base, &table, "ck-cy", "Cy").0, 200);
+            table
+        })
+        .await
+        .unwrap()
+    };
+
+    let mut ann = Client::connect(live.ws_url(&table, "ck-ann")).await;
+    assert!(matches!(
+        ann.recv().await,
+        ServerMsg::Lobby {
+            you: 0,
+            can_remove: true,
+            ..
+        }
+    ));
+    let mut bo = Client::connect(live.ws_url(&table, "ck-bo")).await;
+    assert!(matches!(
+        bo.recv().await,
+        ServerMsg::Lobby {
+            you: 1,
+            can_remove: false,
+            ..
+        }
+    ));
+    let mut cy = Client::connect(live.ws_url(&table, "ck-cy")).await;
+    assert!(matches!(
+        cy.recv().await,
+        ServerMsg::Lobby {
+            you: 2,
+            can_remove: false,
+            ..
+        }
+    ));
+
+    // Only the starter may remove another seated player.
+    let (at, join) = (base.clone(), table.clone());
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(remove_via_http(&at, &join, "ck-stranger", 1), 403);
+        assert_eq!(remove_via_http(&at, &join, "ck-bo", 2), 403);
+        assert_eq!(remove_via_http(&at, &join, "ck-cy", 1), 403);
+        assert_eq!(remove_via_http(&at, &join, "ck-ann", 0), 400);
+        assert_eq!(remove_via_http(&at, &join, "ck-ann", 3), 404);
+        assert_eq!(remove_via_http(&at, &join, "ck-ann", 1), 204);
+        let info = info_via_http(&at, &join, "ck-bo");
+        assert_eq!((info.you, info.removed), (None, true));
+        assert_eq!(waiting_via_http(&at, "ck-bo"), None);
+    })
+    .await
+    .unwrap();
+
+    // The removed seat's connection hears `removed` and closes; others see the seat gone.
+    assert!(matches!(bo.recv().await, ServerMsg::Removed));
+    let closed = async {
+        while let Some(Ok(frame)) = bo.ws.next().await {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("removed seat connection stayed open");
+    for (client, expected_can) in [(&mut ann, true), (&mut cy, false)] {
+        let ServerMsg::Lobby {
+            seats, can_remove, ..
+        } = client.recv().await
+        else {
+            panic!("expected lobby");
+        };
+        assert_eq!((seats.len(), can_remove), (2, expected_can));
+    }
+
+    // Bo opens the link again and takes the free seat 1; `removed` is cleared, and Cy has sat
+    // longer than Bo even after Cy reconnects (which renews Cy's `joined`).
+    let (at, join) = (base.clone(), table.clone());
+    tokio::task::spawn_blocking(move || {
+        let (status, body) = join_via_http(&at, &join, "ck-bo", "Bo");
+        assert_eq!(status, 200, "{body}");
+        let joined: JoinTableResp = serde_json::from_str(&body).unwrap();
+        assert_eq!(joined.seat, 1);
+        let info = info_via_http(&at, &join, "ck-bo");
+        assert_eq!((info.you, info.removed), (Some(1), false));
+    })
+    .await
+    .unwrap();
+    let mut bo = Client::connect(live.ws_url(&table, "ck-bo")).await;
+    assert!(matches!(
+        bo.recv().await,
+        ServerMsg::Lobby {
+            you: 1,
+            can_remove: false,
+            ..
+        }
+    ));
+    cy.close().await;
+    let mut cy = Client::connect(live.ws_url(&table, "ck-cy")).await;
+    assert!(matches!(
+        cy.recv().await,
+        ServerMsg::Lobby {
+            you: 2,
+            can_remove: false,
+            ..
+        }
+    ));
+
+    // Starter Ann leaves -> Cy (sat longest) gets the right; Ann rejoining does not get it back.
+    let (at, join) = (base.clone(), table.clone());
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(leave_via_http(&at, &join, "ck-ann"), 204);
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        cy.recv().await,
+        ServerMsg::Lobby {
+            you: 2,
+            can_remove: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        bo.recv().await,
+        ServerMsg::Lobby {
+            you: 1,
+            can_remove: false,
+            ..
+        }
+    ));
+    let (at, join) = (base.clone(), table.clone());
+    tokio::task::spawn_blocking(move || {
+        let (status, body) = join_via_http(&at, &join, "ck-ann", "Ann");
+        assert_eq!(status, 200, "{body}");
+        let joined: JoinTableResp = serde_json::from_str(&body).unwrap();
+        assert_eq!(joined.seat, 0);
+        assert_eq!(remove_via_http(&at, &join, "ck-ann", 1), 403);
+        assert_eq!(remove_via_http(&at, &join, "ck-bo", 0), 403);
+    })
+    .await
+    .unwrap();
+
+    // Who can remove survives a server restart.
+    live.stop();
+    let (live, report) = LiveServer::start(config()).await;
+    assert_eq!(report.loaded_tables, 1);
+    let base = format!("http://{}", live.addr);
+    let mut cy = Client::connect(live.ws_url(&table, "ck-cy")).await;
+    assert!(matches!(
+        cy.recv().await,
+        ServerMsg::Lobby {
+            you: 2,
+            can_remove: true,
+            ..
+        }
+    ));
+    let mut ann = Client::connect(live.ws_url(&table, "ck-ann")).await;
+    assert!(matches!(
+        ann.recv().await,
+        ServerMsg::Lobby {
+            you: 0,
+            can_remove: false,
+            ..
+        }
+    ));
+    let (at, join) = (base.clone(), table.clone());
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(remove_via_http(&at, &join, "ck-ann", 1), 403);
+        assert_eq!(remove_via_http(&at, &join, "ck-cy", 0), 204);
+    })
+    .await
+    .unwrap();
+    assert!(matches!(ann.recv().await, ServerMsg::Removed));
+
+    // Once the game has begun, removing is refused with 409.
+    ready(&base, &table, &["ck-bo".into(), "ck-cy".into()]).await;
+    let (at, join) = (base.clone(), table.clone());
+    tokio::task::spawn_blocking(move || {
+        let resp = http_agent()
+            .post(&format!("{at}/api/tables/{join}/begin"))
+            .header("cookie", &cookie("ck-cy"))
+            .send_empty()
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(remove_via_http(&at, &join, "ck-cy", 0), 409);
+    })
+    .await
+    .unwrap();
+    live.stop();
+}
+
+#[tokio::test]
+async fn a_waiting_table_saved_before_seat_order_lets_the_lowest_seat_remove() {
+    let dir = TempDir::new().unwrap();
+    let hash = |token: &str| {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(token.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let old = serde_json::json!({
+        "id": 1,
+        "join_id": "legacy",
+        "seats": [
+            { "seat": 1, "name": "Bo", "person": hash("ck-bo") },
+            { "seat": 2, "name": "Cy", "person": hash("ck-cy") }
+        ]
+    });
+    std::fs::write(store::seats_path(dir.path(), 1), old.to_string()).unwrap();
+
+    let (live, report) = LiveServer::start(Config {
+        dir: dir.path().to_path_buf(),
+        ..Config::default()
+    })
+    .await;
+    assert_eq!(report.loaded_tables, 1);
+    let base = format!("http://{}", live.addr);
+
+    let mut bo = Client::connect(live.ws_url("legacy", "ck-bo")).await;
+    assert!(matches!(
+        bo.recv().await,
+        ServerMsg::Lobby {
+            you: 1,
+            can_remove: true,
+            ..
+        }
+    ));
+    let mut cy = Client::connect(live.ws_url("legacy", "ck-cy")).await;
+    assert!(matches!(
+        cy.recv().await,
+        ServerMsg::Lobby {
+            you: 2,
+            can_remove: false,
+            ..
+        }
+    ));
+
+    // A newcomer taking free seat 0 still does not displace seat 1.
+    tokio::task::spawn_blocking(move || {
+        let (status, body) = join_via_http(&base, "legacy", "ck-ann", "Ann");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(remove_via_http(&base, "legacy", "ck-ann", 2), 403);
+        assert_eq!(remove_via_http(&base, "legacy", "ck-cy", 0), 403);
+        assert_eq!(remove_via_http(&base, "legacy", "ck-bo", 2), 204);
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        cy.recv().await,
+        ServerMsg::Lobby {
+            you: 2,
+            can_remove: false,
+            ..
+        }
+    ));
+    assert!(matches!(cy.recv().await, ServerMsg::Removed));
+    live.stop();
 }
