@@ -5820,6 +5820,12 @@ async fn halves_sent_by_link_are_joined_by_another_link_a_kept_one_or_a_paste() 
     // Or it is pasted beside the first, which alone is not sent.
     take_out(&page, 1).await;
     picked(&page, &["Shock"], 0).await;
+    // The button waits while the seat's deck is taken back.
+    until(
+        &page,
+        "!document.querySelector('#lobby [data-use]').disabled",
+    )
+    .await;
     tap_on(&page, "#lobby [data-use]").await;
     let wanted = "Paste the second half";
     until(&page, &holds("#lobby .mine", wanted)).await;
