@@ -57,6 +57,7 @@ pub(crate) fn stop(
         place,
         tapped: false,
         face_down: false,
+        other: false,
     };
     let kept = match last {
         Last::Battlefield => Some(ZoneKind::Battlefield),

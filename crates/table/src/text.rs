@@ -2,6 +2,7 @@
 //! words for an old line never change. A card the seat does not know is "a card"; no id is given,
 //! and no place in a library but its top and bottom.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use record::{Event, Object, ObjectId, Player, Seat, Seq, State, Target, What, ZoneKind};
@@ -11,7 +12,7 @@ use crate::first;
 use crate::forget::Lost;
 use crate::moves::{PRINTED, stack_of};
 use crate::undo::MOVED;
-use crate::{CARDS, LOST, SHOWN, Table, player, read, sees};
+use crate::{CARDS, LOST, SHOWN, Table, player, point, read, sees};
 
 impl Table {
     /// Line `seq` for `seat`. None for a line that is not an event, or a seat there is not.
@@ -220,6 +221,7 @@ impl Words<'_> {
                 format!("{who} blocked {target} with {}", self.names(&cards))
             }
             "unblock" => format!("{who} took {} out of the block", self.names(&cards)),
+            "withdraw" => format!("{who} took {} out of the attack", self.names(&cards)),
             "end_combat" => format!("{who} ended combat"),
             "point" => {
                 let at = match self.event.to.first() {
@@ -227,9 +229,23 @@ impl Words<'_> {
                     Some(Target::Object(id)) => self.names(&[(*id, Some(*id))]),
                     None => "nothing".into(),
                 };
-                format!("{who} pointed {} at {at}", self.names(&cards))
+                let names = self.names(&cards);
+                let targets = |state| {
+                    let links = self.first(state, &cards).map(|o| o.links.iter());
+                    links.map_or(0, |all| all.filter(|l| l.name == point::TARGETS).count())
+                };
+                match targets(&self.after).cmp(&targets(&self.before)) {
+                    Ordering::Greater => format!("{who} targeted {at} with {names}"),
+                    Ordering::Less => format!("{who} stopped targeting {at} with {names}"),
+                    Ordering::Equal => format!("{who} pointed {names} at {at}"),
+                }
             }
             "token" => format!("{who} made tokens: {}", self.names(&cards)),
+            "ability" => format!(
+                "{who} put an ability of {} on the stack",
+                self.names(&cards)
+            ),
+            "copy_spell" => format!("{who} put a copy of {} on the stack", self.names(&cards)),
             "copy" => format!("{who} made copies: {}", self.names(&cards)),
             "emblem" => format!("{who} made emblems: {}", self.names(&cards)),
             "life" => {
@@ -487,6 +503,8 @@ impl Words<'_> {
         let o = after.filter(known).or(before.filter(known))?;
         let name = match o.facts.get(PRINTED) {
             Some(printed) if o.name().is_empty() => printed.value["name"].as_str()?,
+            // Of a card with two spells, the one it is now; a copy or an ability has its own name.
+            _ if o.kind != "card" || cards::back_face(o) && cards::one_sided(o) => &o.looks.name,
             _ => o.name(),
         };
         (!name.is_empty()).then(|| name.to_string())

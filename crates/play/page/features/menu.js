@@ -97,6 +97,16 @@ pop.addEventListener("keydown", (event) => {
 // A counter's name, its number, and a step each way.
 export const stepper = (what, label, n, more = "") => `<span class="stepper">${esc(label)} <b>${n}</b><button data-do="${what}" data-v="-1" ${more} aria-label="${esc(label)} down">−</button><button data-do="${what}" data-v="1" ${more} aria-label="${esc(label)} up">+</button></span>`;
 
+const ready = (c) => c.marks.some(([name]) => name === play.PREPARED);
+
+// Plays a card, asking which of its two spells or sides first, where it has two to choose from. One waiting in exile
+// after its adventure is cast as itself, and a prepared creature's spell is never cast from the card.
+export function playing(id, at, spot) {
+  const { second, name, down } = play.card(id), zone = ui.view.objects[id].zone;
+  if (!second || down || second.kind === "prepare" || (zone === "exile" && second.kind === "adventure")) return play.play(id, at);
+  choose("Play it as", [[name, () => play.play(id, at)], [second.name, () => play.play(id, at, false, true)]], spot);
+}
+
 // What a card's menu offers, in order: each says whether it shows and what it does.
 const button = (name, label, key = "", more = "") => `<button data-do="${name}" ${more}>${esc(label)}${key ? `<kbd>${key}</kbd>` : ""}</button>`;
 menu.push(
@@ -106,7 +116,17 @@ menu.push(
     run: () => (ui.sel = new Set(ui.fan)),
     keeps: true,
   },
-  { name: "play", offer: ({ held }) => held && button("play", "Play", "", `class="go"`), run: ({ ids }) => play.play(ids[0]) },
+  { name: "play", offer: ({ held }) => held && button("play", "Play", "", `class="go"`), run: ({ ids }, event) => playing(ids[0], undefined, [event.clientX, event.clientY]) },
+  {
+    name: "prepared",
+    offer: ({ ids, out }) => {
+      const c = out && ids.length === 1 && play.card(ids[0]);
+      if (c?.second?.kind !== "prepare") return;
+      return ready(c) ? button("prepared", `Cast ${c.second.name}`, "", `class="go"`) : button("prepared", "Prepare");
+    },
+    run: ({ ids }) => (ready(play.card(ids[0])) ? play.copySpell(ids[0], true) : play.mark(ids, play.PREPARED, false)),
+  },
+  { name: "ability", offer: ({ ids }) => ids.length === 1 && button("ability", "Ability", "I"), run: ({ ids }) => play.ability(ids[0]) },
   { name: "tap", offer: ({ ids, out }) => out && button("tap", ids.some((id) => !play.card(id).tapped) ? "Tap" : "Untap", "T"), run: ({ ids }) => play.tap(ids) },
   { name: "counter", offer: ({ out }) => out && button("counter", "Counter", "+"), run: ({ ids }) => play.count(ids, 1), keeps: true },
   { name: "graveyard", offer: () => button("graveyard", "Graveyard", "G"), run: ({ ids }) => play.move(ids, "graveyard") },
@@ -189,7 +209,7 @@ bar.addEventListener("click", (event) => {
   const chosen = event.target.closest("[data-do]");
   if (!chosen) return;
   const m = menu.find((m) => m.name === chosen.dataset.do);
-  m.run(context());
+  m.run(context(), event);
   if (!m.keeps) shut();
   redraw();
 });

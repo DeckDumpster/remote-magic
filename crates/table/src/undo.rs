@@ -1547,6 +1547,7 @@ mod tests {
             place: Place::Top,
             tapped: false,
             face_down: false,
+            other: false,
         };
         let from = Source::Top { seat: 0, count: 1 };
         table.act(0, Action::Move(Move { from, to })).unwrap();

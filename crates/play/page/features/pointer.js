@@ -9,7 +9,7 @@ import * as play from "../play.js";
 import { redraw, shut, ui } from "../table.js";
 import { tile } from "../tile.js";
 import { hit } from "./combat.js";
-import { at as menuAt, choose } from "./menu.js";
+import { at as menuAt, choose, playing } from "./menu.js";
 
 const $ = (q) => document.querySelector(q), $$ = (q) => [...document.querySelectorAll(q)];
 export const SLOP = 6; // how far a press moves before it is a drag
@@ -189,7 +189,7 @@ function drop(h, e, spot, target) {
   if (spot.zone === "library") return choose("Into the library", [["Top", into("top")], ["Bottom", into("bottom")]], [e.clientX, e.clientY]);
   const at = spot.zone === "battlefield" && play.arranged(spot.seat) ? spotOn(h, e, spot) : undefined;
   letGo(ids);
-  if (spot.zone === "battlefield" && spot.seat === you && ids.length === 1 && from === "hand") return play.play(ids[0], at);
+  if (spot.zone === "battlefield" && spot.seat === you && ids.length === 1 && from === "hand") return playing(ids[0], at, [e.clientX, e.clientY]);
   play.move(ids, spot.zone, { seat: spot.seat, at });
 }
 
@@ -276,10 +276,10 @@ let first;
 table.addEventListener("mousedown", (e) => {
   if (e.detail < 2) first = e.target.closest(".slot")?.firstElementChild?.dataset.ids;
 });
-table.addEventListener("dblclick", () => {
+table.addEventListener("dblclick", (e) => {
   if (!ui.view?.objects[first]) return;
   shut();
-  play.play(Number(first));
+  playing(Number(first), undefined, [e.clientX, e.clientY]);
 });
 
 addEventListener("click", (e) => {

@@ -39,6 +39,9 @@ export function backs(view, seat) {
 // The card a pile shows: an emblem does not hide what else lies there.
 export const topOf = (cards) => cards.findLast((c) => !c?.emblem) ?? cards.at(-1);
 
+// Whether a card in exile waits there after its adventure to be cast.
+export const castable = (c) => Boolean(c?.marks.some(([name]) => name === "On an adventure"));
+
 export function piles(view, seat) {
   const taxes = Object.values(view.players[seat].facts?.commander_tax?.value ?? {});
   const one = (zone, label) => {
@@ -47,7 +50,8 @@ export function piles(view, seat) {
     // Emblems alone have no picture and no back.
     const look = !cards.length || top?.emblem ? "" : shows ? picture(top.art) : "background:var(--back)";
     const tax = zone === "command" && taxes.length ? `<em>tax ${taxes.join(", ")}</em>` : "";
-    return `<div class="pile ${cards.length ? "" : "none"}" data-pile="${zone}:${seat}" aria-label="${esc(who(view, seat))}: ${label}, ${cards.length}"><div class="img" style="${look}"></div><b>${cards.length}</b>${tax}<span>${label}</span></div>`;
+    const waits = zone === "exile" ? cards.filter(castable).length : 0, cast = waits ? `<em class="waits">${waits} to cast</em>` : "";
+    return `<div class="pile ${cards.length ? "" : "none"}" data-pile="${zone}:${seat}" aria-label="${esc(who(view, seat))}: ${label}, ${cards.length}"><div class="img" style="${look}"></div><b>${cards.length}</b>${tax}${cast}<span>${label}</span></div>`;
   };
   return one("command", "command") + one("graveyard", "grave") + one("exile", "exile") + one("library", "library");
 }

@@ -13,7 +13,16 @@ const say = (text) => {
   line.hidden = !text;
 };
 
+// A phone held sideways is too short for the table, and narrower than it: there the table is laid out on a page this
+// wide, drawn smaller to fit.
+const PHONE = 600, TALL = 520;
+const fit = () => {
+  const [short, long] = [screen.width, screen.height].sort((a, b) => a - b);
+  if (short < PHONE) document.querySelector("meta[name=viewport]").content = `width=${Math.max(1000, Math.round((TALL * long) / short))}`;
+};
+
 const show = (view, news) => {
+  if (!ui.view) fit();
   lobby.close();
   draw(view, news);
 };

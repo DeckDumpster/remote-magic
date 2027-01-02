@@ -40,7 +40,7 @@ function effects(c) {
   const named = c.marks.filter(([name]) => !MARKS.includes(name));
   if (!named.length) return "";
   const lasts = named.map(([name, long]) => `${name}: ${long === "turn" ? "until end of turn" : "until taken off"}`);
-  const words = named.map(([name, long]) => `<span ${long === "turn" ? `class="brief"` : ""}>${esc(name)}</span>`);
+  const words = named.map(([name, long]) => `<span ${name === "Prepared" ? `class="ready"` : long === "turn" ? `class="brief"` : ""}>${esc(name)}</span>`);
   return `<div class="effects" ${tip(named.map(([name]) => name).join(", "), lasts.join(". "))}>${words.join(" · ")}</div>`;
 }
 

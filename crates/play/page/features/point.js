@@ -24,7 +24,7 @@ function what(target, finger = false) {
     const covers = ui.sel.size && tile.dataset.ids.split(",").some((i) => ui.sel.has(Number(i)) || ui.fan.has(Number(i)));
     if (!finger && (covers || target.closest("[data-tip]"))) return null;
     const c = read(view, tile.dataset.ids.split(",").at(-1));
-    return { key: `card ${c.id}`, el: tile, card: face(c), lines: story(view, c) };
+    return { key: `card ${c.id}`, el: tile, card: face(c), other: c.otherFull, lines: story(view, c) };
   }
   if (stack) {
     const [zone, seat] = stack.dataset.pile.split(":"), cards = pile(view, zone, Number(seat));
@@ -56,10 +56,10 @@ function tip(e) {
   hint.style.top = `${above > 4 ? above : r.bottom + 9}px`;
 }
 
-function open({ el, card, lines }) {
-  paint(peek, `${card ? `<div class="full">${card}</div>` : ""}${lines ? `<ul>${lines}</ul>` : ""}`);
+function open({ el, card, other, lines }) {
+  paint(peek, `${card ? `<div class="sides"><div class="full">${card}</div>${other ? `<div class="full"><img src="${esc(other)}" alt="The other side" draggable="false"></div>` : ""}</div>` : ""}${lines ? `<ul>${lines}</ul>` : ""}`);
   peek.hidden = false;
-  const r = el.getBoundingClientRect(), left = r.right + 266 < innerWidth ? r.right + 14 : r.left - 266;
+  const r = el.getBoundingClientRect(), w = peek.offsetWidth + 14, left = r.right + w < innerWidth ? r.right + 14 : r.left - w;
   peek.style.left = `${Math.max(8, left)}px`;
   peek.style.top = `${within(r.top - 60, innerHeight - peek.offsetHeight - 8)}px`;
 }

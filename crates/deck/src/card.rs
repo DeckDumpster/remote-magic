@@ -27,6 +27,17 @@ pub struct Card {
     pub makes: Vec<String>,
     /// The face on the back, of a card with a picture on each side.
     pub back_face: Option<Side>,
+    /// The second spell of a card that can be cast as either of two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<Second>,
+}
+
+/// A card's second spell, and what kind of card has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Second {
+    /// `adventure`, `omen`, `prepare`, `split`, `aftermath` or `modal`.
+    pub kind: String,
+    pub side: Side,
 }
 
 /// What a card's other side says of itself.
@@ -45,6 +56,8 @@ pub(crate) struct Answer {
     pub id: String,
     pub oracle_id: Option<String>,
     flavor_name: Option<String>,
+    #[serde(default)]
+    layout: String,
     #[serde(flatten)]
     whole: Face,
     #[serde(default)]
@@ -127,6 +140,7 @@ impl Answer {
         Card {
             oracle: self.oracle_id.clone().unwrap_or_else(|| self.id.clone()),
             back_face,
+            second: self.second(),
             name: c.name.clone(),
             type_line: c
                 .type_line
@@ -157,6 +171,21 @@ impl Answer {
     }
 }
 
+impl Answer {
+    fn second(&self) -> Option<Second> {
+        let side = self.card_faces.get(1).map(Face::side)?;
+        let kind = match self.layout.as_str() {
+            // An omen is laid out as an adventure is.
+            "adventure" if side.type_line.contains("Omen") => "omen",
+            "adventure" | "omen" | "prepare" | "split" | "aftermath" => &self.layout,
+            "modal_dfc" => "modal",
+            _ => return None,
+        };
+        let kind = kind.into();
+        Some(Second { kind, side })
+    }
+}
+
 impl Face {
     fn side(&self) -> Side {
         let pt = self.power.clone();
@@ -165,7 +194,12 @@ impl Face {
             type_line: self.type_line.clone().unwrap_or_default(),
             cost: self.mana_cost.clone().unwrap_or_default(),
             pt: pt.map(|p| [p, self.toughness.clone().unwrap_or_default()]),
-            colors: self.colors.clone().unwrap_or_default(),
+            colors: self.colors.clone().unwrap_or_else(|| {
+                // Two spells on one side have only their costs to go by.
+                let cost = self.mana_cost.as_deref().unwrap_or_default();
+                let found = "WUBRG".chars().filter(|c| cost.contains(*c));
+                found.map(String::from).collect()
+            }),
         }
     }
 }

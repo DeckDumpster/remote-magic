@@ -1,13 +1,13 @@
 // Casting: the large cast card with Point at and Done, casting from the command zone, a graveyard or
 // exile, and casting face down.
-import { face, pile } from "../card.js";
+import { face, pile, who } from "../card.js";
 import { drawn, menu } from "../lists.js";
 import { paint } from "../paint.js";
 import * as play from "../play.js";
 import { ui } from "../table.js";
-import { esc } from "../text.js";
+import { esc, picture } from "../text.js";
 import { aim } from "./combat.js";
-import { choose } from "./menu.js";
+import { choose, playing } from "./menu.js";
 
 const $ = (q) => document.querySelector(q);
 
@@ -20,12 +20,12 @@ menu.splice(menu.findIndex((m) => m.name === "play") + 1, 0, {
 // From the command zone a commander's tax is offered first, and declining it still casts.
 function cast(id) {
   const c = play.card(id);
-  if (!c.commander || ui.view.objects[id].zone !== "command") return play.play(id);
+  if (!c.commander || ui.view.objects[id].zone !== "command") return playing(id, undefined, at);
   choose(
     `Raise ${c.name}'s tax by 2?`,
     [
-      ["Raise it", () => (play.raiseTax(id), play.play(id))],
-      ["Leave it", () => play.play(id)],
+      ["Raise it", () => (play.raiseTax(id), playing(id, undefined, at))],
+      ["Leave it", () => playing(id, undefined, at)],
     ],
     at,
   );
@@ -45,27 +45,45 @@ addEventListener("click", (event) => {
   choose("Cast from your command zone", cards.map((c) => [c.name, () => cast(c.id)]), at);
 });
 
-const DONE = [
-  ["Exile", "exile"],
-  ["Hand", "hand"],
+const AWAY = [
+  ["To graveyard", "graveyard"],
+  ["To exile", "exile"],
+  ["To hand", "hand"],
   ["Library top", "library", "top"],
   ["Library bottom", "library", "bottom"],
 ];
 addEventListener("click", (event) => {
   const of = (name) => event.target.closest(`[data-${name}]`)?.dataset[name];
-  if (of("pointer")) aim("point", [Number(of("pointer"))], "Click what you mean.");
-  else if (of("resolve")) play.move([Number(of("resolve"))], "graveyard");
+  if (of("untarget")) {
+    const { id, to } = JSON.parse(of("untarget"));
+    play.point(id, to);
+  } else if (of("pointer")) aim("point", [Number(of("pointer"))], "Click a target.");
+  else if (of("resolve")) play.resolve(Number(of("resolve")));
   else if (of("otherwise")) {
-    const id = Number(of("otherwise"));
-    choose("Done, and put it in", DONE.map(([label, zone, place]) => [label, () => play.move([id], zone, { place })]), [event.clientX, event.clientY]);
+    const id = Number(of("otherwise")), c = play.card(id);
+    const away = c.ability || c.copied ? [] : AWAY.map(([label, zone, place]) => [label, () => play.move([id], zone, { place })]);
+    const copy = c.ability ? [] : [["Copy it", () => play.copySpell(id)]];
+    choose(c.name, [["Onto the battlefield", () => play.move([id], "battlefield")], ...away, ...copy].slice(c.ability ? 1 : 0), [event.clientX, event.clientY]);
   }
 });
+
+// The targets something on the stack has, each to be taken off with a click.
+const targets = (c) => {
+  const name = (to) => (to.player === undefined ? play.card(to.object).name : who(ui.view, to.player));
+  const chips = c.targets.filter((to) => to.player !== undefined || ui.view.objects[to.object]);
+  return chips.length ? `<div class="targets">${chips.map((to) => `<button data-untarget="${esc(JSON.stringify({ id: c.id, to }))}" aria-label="Stop targeting ${esc(name(to))}">${esc(name(to))} ×</button>`).join("")}</div>` : "";
+};
+const DONE = { adventure: "Done: exile", omen: "Done: shuffle in" };
 
 drawn.push(() => {
   const stack = $("#stack"), cards = Object.entries(ui.view.objects).filter(([, o]) => o.zone === "stack").sort(([, a], [, b]) => a.place - b.place);
   stack.style.top = `${$("#me section").offsetTop}px`;
   paint(stack, cards.map(([id]) => {
     const c = play.card(id), [x, y] = ui.aside.get(c.id) ?? [0, 0];
-    return `<div class="it" style="translate:${x}px ${y}px"><div class="sc" data-ids="${c.id}" role="img" aria-label="${esc(c.name)}">${face(c)}</div>${ui.over ? "" : `<div class="row"><button data-pointer="${c.id}">Point at…</button><button class="go" data-resolve="${c.id}">Done</button><button data-otherwise="${c.id}" aria-label="Done, and put it elsewhere">▾</button></div>`}</div>`;
+    const done = (c.asSecond && !c.copied && DONE[c.second.kind]) || "Done";
+    const more = c.ability ? "" : `<button data-otherwise="${c.id}" aria-label="More">▾</button>`;
+    return `<div class="it ${c.ability ? "ab" : ""}" style="translate:${x}px ${y}px"><div class="sc" data-ids="${c.id}" role="img" aria-label="${esc(c.name)}">${c.ability ? ability(c) : face(c)}</div>${targets(c)}${ui.over ? "" : `<div class="row"><button data-pointer="${c.id}">Target…</button><button class="go" data-resolve="${c.id}">${done}</button>${more}</div>`}</div>`;
   }).join(""));
 });
+// An ability is smaller than a spell: the art of its card, and whose it is.
+const ability = (c) => `<div class="art" style="${picture(c.art)}"></div><div class="band"><b>${esc(c.name)}</b>Ability · ${esc(who(ui.view, c.controller))}</div>`;

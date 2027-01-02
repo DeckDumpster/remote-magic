@@ -38,6 +38,9 @@ pub struct To {
     /// Turns it face down; false leaves it as it is. Nothing in a hand or library is face down.
     #[serde(default)]
     pub face_down: bool,
+    /// Makes it its second spell, where it has one, on the stack or the battlefield.
+    #[serde(default)]
+    pub other: bool,
 }
 
 /// Where in the zone.
@@ -180,7 +183,14 @@ pub(crate) fn place(
             other.links.retain(|l| l.to != Target::Object(id));
         }
         combat::prune_blocks(state);
-        if card.zone == ZoneKind::Battlefield && matches!(card.kind.as_str(), "token" | "copy") {
+        // An ability is nowhere but on the stack. A copy of a permanent spell becomes the permanent.
+        let gone = match card.kind.as_str() {
+            "ability" => true,
+            "token" | "copy" if card.zone == ZoneKind::Stack => to.zone != ZoneKind::Battlefield,
+            "token" | "copy" => card.zone == ZoneKind::Battlefield,
+            _ => false,
+        };
+        if gone {
             return None;
         }
         new = *next;
@@ -198,6 +208,9 @@ pub(crate) fn place(
         if to.face_down && !board::face_down(&card) {
             cards::turn_down(&mut card, by);
         }
+    }
+    if to.other && shared && !board::face_down(&card) {
+        cards::turn_to_second(&mut card);
     }
     let mut pile = stack_of(state, to.zone, seat);
     let index = match to.place {
@@ -227,7 +240,7 @@ pub(crate) fn fresh(old: Object, was: ObjectId, zone: ZoneKind) -> Object {
             fact(commander.value.clone(), Known::All),
         );
     }
-    if let Some(other) = other_face
+    if let Some(other) = other_face.filter(|_| !cards::one_sided(&old))
         && let Ok(val) = serde_json::to_value(other)
     {
         facts.insert(cards::OTHER_FACE.into(), fact(val, known.clone()));

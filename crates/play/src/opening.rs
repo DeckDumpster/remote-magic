@@ -116,6 +116,9 @@ fn pictures(card: &Card) -> Value {
         pictures["back_art"] = json!(art);
         pictures["back"] = json!(image);
     }
+    if let Some(second) = &card.second {
+        pictures["second"] = json!({ "kind": second.kind, "looks": back_looks(&second.side) });
+    }
     pictures
 }
 

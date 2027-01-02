@@ -177,6 +177,7 @@ pub enum Refusal {
     GameBegun,
     OutOfGame,
     EmptyName,
+    NoSecondSpell,
 }
 
 impl fmt::Display for Refusal {
@@ -216,6 +217,7 @@ impl fmt::Display for Refusal {
             Refusal::GameBegun => "the game has begun",
             Refusal::OutOfGame => "you are out of the game",
             Refusal::EmptyName => "a name can't be empty",
+            Refusal::NoSecondSpell => "that card has only one spell",
         })
     }
 }
@@ -489,6 +491,8 @@ impl Table {
                     did.name = action.event_name();
                     let created = action.apply(seat, &mut after, &mut next)?;
                     did.changed(created);
+                    // A prepared creature whose spell was copied is put back with the copy.
+                    did.moved = Some(changed_object_ids(&self.state.until(&after)));
                 }
                 Action::Player(action) => {
                     did.name = action.event_name();
@@ -592,7 +596,7 @@ impl Table {
                     did.to.push(Target::Player(whose));
                 }
                 Action::Point(action) => {
-                    action.apply(seat, &after)?;
+                    action.apply(seat, &mut after)?;
                     did.name = "point";
                     did.cards = same(vec![action.card]);
                     did.to.push(action.at);

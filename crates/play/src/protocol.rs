@@ -546,5 +546,6 @@ pub fn refusal_code(r: Refusal) -> &'static str {
         Refusal::GameBegun => "game_begun",
         Refusal::OutOfGame => "out_of_game",
         Refusal::EmptyName => "empty_name",
+        Refusal::NoSecondSpell => "no_second_spell",
     }
 }

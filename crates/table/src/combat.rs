@@ -4,7 +4,7 @@
 use record::{Link, Object, ObjectId, Seat, State, Target, ZoneKind};
 use serde::{Deserialize, Serialize};
 
-use crate::cards::check_cards;
+use crate::cards::{self, check_cards};
 use crate::{Refusal, visible};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,8 +22,22 @@ pub enum Combat {
     Unblock {
         cards: Vec<ObjectId>,
     },
+    /// Takes these cards out of their attack, tapped or untapped as they are.
+    Withdraw {
+        cards: Vec<ObjectId>,
+    },
     End,
 }
+
+/// Whether it attacks without tapping.
+fn vigilant(o: &Object) -> bool {
+    o.looks.abilities.iter().any(|a| a == VIGILANCE)
+        || cards::markers(o)
+            .keys()
+            .any(|m| m.eq_ignore_ascii_case(VIGILANCE))
+}
+
+const VIGILANCE: &str = "Vigilance";
 
 pub(crate) fn is_attacking(o: &Object) -> bool {
     o.links.iter().any(|l| l.name == "attacks")
@@ -83,6 +97,7 @@ impl Combat {
             Combat::Attack { .. } => "attack",
             Combat::Block { .. } => "block",
             Combat::Unblock { .. } => "unblock",
+            Combat::Withdraw { .. } => "withdraw",
             Combat::End => "end_combat",
         }
     }
@@ -108,7 +123,7 @@ impl Combat {
                 for &id in cards {
                     let o = state.objects.get_mut(&id).unwrap();
                     let before = o.clone();
-                    o.tapped = true;
+                    o.tapped |= !vigilant(o);
                     o.links.retain(|l| l.name != "attacks");
                     o.links.push(Link {
                         name: "attacks".into(),
@@ -156,6 +171,16 @@ impl Combat {
                     }
                 }
                 Ok(changed)
+            }
+            Combat::Withdraw { cards } => {
+                check_cards(state, by, cards, |z| z == ZoneKind::Battlefield)?;
+                let was = state.clone();
+                for &id in cards {
+                    end_attack(state, id);
+                }
+                let changed = state.objects.iter();
+                let changed = changed.filter(|(id, o)| was.objects.get(id) != Some(o));
+                Ok(changed.map(|(id, _)| *id).collect())
             }
             Combat::End => Ok(clear_all(state)),
         }

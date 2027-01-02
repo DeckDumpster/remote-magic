@@ -1237,7 +1237,7 @@ fn prepare_action(
                 }
                 resolve(attacker, true)?;
             }
-            Combat::Unblock { cards } => {
+            Combat::Unblock { cards } | Combat::Withdraw { cards } => {
                 for id in cards.iter_mut() {
                     resolve(id, true)?;
                 }
@@ -1251,7 +1251,7 @@ fn prepare_action(
             }
         }
         Action::Make(m) => {
-            if let Make::Copy { of, .. } = m {
+            if let Make::Copy { of, .. } | Make::Ability { of } | Make::Spell { of, .. } = m {
                 resolve(of, true)?;
             }
         }

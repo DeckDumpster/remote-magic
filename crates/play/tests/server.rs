@@ -360,6 +360,7 @@ fn move_cards(ids: &[ObjectId], seat: Seat, zone: ZoneKind, place: Place) -> Act
             place,
             tapped: false,
             face_down: false,
+            other: false,
         },
     })
 }
@@ -552,18 +553,20 @@ fn contains_number_token(haystack: &str, digits: &str) -> bool {
 }
 
 #[tokio::test]
-async fn loopback_only_reach_refuses_non_loopback_and_binary_exits() {
+async fn without_sign_in_only_private_addresses_are_listened_on_and_binary_exits() {
     let games = TempDir::new().unwrap();
     let (server, _) = Server::open(Config {
         dir: games.path().into(),
         ..Config::default()
     })
     .unwrap();
-    for host in ["127.0.0.1", "::1"] {
+    for host in ["127.0.0.1", "::1", "192.168.1.5", "10.0.0.5", "fd00::5"] {
         let addr = parse_listen_addr(host, 0).unwrap();
-        assert!(play::validate_loopback(addr).is_ok());
+        assert!(play::validate_local(addr).is_ok(), "{host}");
     }
-    for host in ["0.0.0.0", "::", "192.168.1.5"] {
+    for host in ["0.0.0.0", "::", "203.0.113.5"] {
+        let addr = parse_listen_addr(host, 0).unwrap();
+        assert!(play::validate_local(addr).is_err(), "{host}");
         let addr = parse_listen_addr(host, 0).unwrap();
         assert!(server.bind(addr).await.is_err(), "{host}");
     }
@@ -1938,6 +1941,7 @@ async fn a_seat_shown_a_hand_cannot_tell_which_card_left_it_over_ws() {
                     place: place.clone(),
                     tapped: false,
                     face_down,
+                    other: false,
                 },
             }))
             .await;
@@ -2116,6 +2120,7 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
                 place: Place::Top,
                 tapped: false,
                 face_down: false,
+                other: false
             },
         })
     );
@@ -2129,6 +2134,7 @@ async fn every_byte_sent_to_every_seat_is_searched_and_deliberate_leak_fails() {
                 place: Place::Top,
                 tapped: false,
                 face_down: true,
+                other: false
             },
         })
     );
@@ -2672,6 +2678,7 @@ async fn the_rolls_wait_through_a_reload_and_a_restart_for_the_winner_to_choose(
                 place: Place::Top,
                 tapped: false,
                 face_down: false,
+                other: false,
             },
         });
         for action in [

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::moves::{PRINTED, renumber, stack_of};
-use crate::{Refusal, board, combat, fact, sees, visible};
+use crate::{Refusal, board, fact, sees, visible};
 
 pub const FRESH: &str = "fresh";
 pub const MARKERS: &str = "markers";
@@ -327,6 +327,41 @@ pub(crate) fn set_appearance(
     }
 }
 
+/// Takes a marker off, in whatever capitals it was given.
+pub(crate) fn unmark(o: &mut Object, name: &str) {
+    let mut map = markers(o);
+    take_marker(&mut map, name);
+    write_markers(o, map);
+}
+
+/// The looks of a card's second spell, if it has one.
+pub(crate) fn second_looks(o: &Object) -> Option<Looks> {
+    let second = o.facts.get(PICTURES)?.value.get("second")?;
+    Looks::deserialize(second.get("looks")?).ok()
+}
+
+/// Whether a card has its second spell on the side its first is on, so that it never turns over.
+pub(crate) fn one_sided(o: &Object) -> bool {
+    let second = o.facts.get(PICTURES).and_then(|f| f.value.get("second"));
+    second.is_some_and(|s| s["kind"] != "modal")
+}
+
+/// Makes a face-up card its second spell.
+pub(crate) fn turn_to_second(o: &mut Object) {
+    let Some(second) = second_looks(o) else {
+        return;
+    };
+    if back_face(o) {
+        return;
+    }
+    if !o.facts.contains_key(OTHER_FACE)
+        && let Ok(val) = serde_json::to_value(second)
+    {
+        o.facts.insert(OTHER_FACE.into(), fact(val, Known::All));
+    }
+    set_appearance(o, None, true, None, Known::All);
+}
+
 /// Turns a card face down, hiding which card it is from everyone but `by`.
 pub(crate) fn turn_down(card: &mut Object, by: Seat) {
     let want_back = back_face(card);
@@ -443,9 +478,6 @@ impl CardChange {
                 Change::Tap(tapped) => {
                     let o = state.objects.get_mut(&id).unwrap();
                     o.tapped = *tapped;
-                    if !*tapped {
-                        combat::end_attack(state, id);
-                    }
                 }
                 Change::Counter { name, delta } => {
                     let o = state.objects.get_mut(&id).unwrap();
@@ -476,10 +508,7 @@ impl CardChange {
                     write_markers(o, map);
                 }
                 Change::Unmark { name } => {
-                    let o = state.objects.get_mut(&id).unwrap();
-                    let mut map = markers(o);
-                    take_marker(&mut map, name);
-                    write_markers(o, map);
+                    unmark(state.objects.get_mut(&id).unwrap(), name);
                 }
                 Change::AddType { name } => {
                     let o = state.objects.get_mut(&id).unwrap();

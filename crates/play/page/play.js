@@ -6,6 +6,7 @@ import * as guess from "./guess.js";
 import { hint } from "./hint.js";
 import { ui } from "./table.js";
 
+export const ADVENTURE = "On an adventure", PREPARED = "Prepared";
 export const card = (id) => read(ui.view, id);
 export const onBoard = (id) => ui.view.objects[id]?.zone === "battlefield";
 export const board = (seat) => Object.entries(ui.view.objects).filter(([, o]) => o.zone === "battlefield" && o.controller === seat).map(([id]) => card(id));
@@ -13,9 +14,9 @@ export const arranged = (seat) => board(seat).some((c) => c.at);
 export const within = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // Moves cards into a zone, to `at` on an arranged board if one is named, each further one a step on.
-export function move(ids, zone, { seat = ui.view.you, place = "top", at, down = false } = {}) {
+export function move(ids, zone, { seat = ui.view.you, place = "top", at, down = false, other = false } = {}) {
   if (!ids.length) return;
-  const spot = zone === "battlefield" && at, to = { seat, zone, place: spot ? { spot: { at, others: [] } } : place, face_down: down };
+  const spot = zone === "battlefield" && at, to = { seat, zone, place: spot ? { spot: { at, others: [] } } : place, face_down: down, other };
   // Each further card lands a step on, unless it joins the pile of the one before, as the table has it.
   let next = spot, last = null;
   const each = spot ? ids.map((id) => {
@@ -30,10 +31,12 @@ export function move(ids, zone, { seat = ui.view.you, place = "top", at, down = 
 
 // Plays or casts a card: an instant or sorcery to the stack, unless face down. On an arranged board it
 // is shown first, and the place it finds is sent.
-export function play(id, at, down = false) {
-  const c = card(id), you = ui.view.you, zone = c.spell && !down ? "stack" : "battlefield";
-  if (zone === "stack" || at || !arranged(you)) return move([id], zone, { at, down });
-  const to = { seat: you, zone, place: "top", face_down: down };
+// `other` plays its second spell or side.
+export function play(id, at, down = false, other = false) {
+  const c = card(id), you = ui.view.you, types = other ? c.second.types : c.types;
+  const zone = !down && types.some((t) => t === "Instant" || t === "Sorcery") ? "stack" : "battlefield";
+  if (zone === "stack" || at || !arranged(you)) return move([id], zone, { at, down, other });
+  const to = { seat: you, zone, place: "top", face_down: down, other };
   let found = null;
   ui.sel.delete(id);
   act(
@@ -225,12 +228,36 @@ export function unblock(ids) {
   act({ combat: { unblock: { cards: ids } } }, guess.unblock(ids));
 }
 
+// Out of the attack, and still tapped if attacking tapped it.
+export function withdraw(ids) {
+  act({ combat: { withdraw: { cards: ids } } }, guess.withdraw(ids));
+}
+
 export function endCombat() {
   act({ combat: "end" }, guess.endCombat());
 }
 
+// What is on the stack keeps a target it is pointed at, until pointed at it again.
 export function point(from, at) {
-  act({ point: { card: from, at } });
+  const c = card(from), same = (to) => JSON.stringify(to) === JSON.stringify(at);
+  act({ point: { card: from, at } }, ui.view.objects[from].zone === "stack" ? guess.target(from, at, !c.targets.some(same)) : undefined);
+}
+
+export const ability = (of) => act({ make: { ability: { of } } });
+
+// A copy of a spell, or of the second spell of a prepared creature.
+export const copySpell = (of, second = false) => act({ make: { spell: { of, second } } });
+
+// Puts away what has resolved: an adventure waits in exile for its card to be cast, and an omen is shuffled in.
+export function resolve(id) {
+  const c = card(id), kind = c.asSecond && !c.copied && c.second.kind;
+  if (kind === "omen") {
+    move([id], "library");
+    return shuffle(c.owner);
+  }
+  if (kind !== "adventure") return move([id], "graveyard");
+  move([id], "exile");
+  act(() => ({ card: { cards: [now(id)], change: { mark: { name: ADVENTURE, until_end_of_turn: false } } } }));
 }
 
 export function raiseTax(commander) {

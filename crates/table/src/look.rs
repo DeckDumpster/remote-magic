@@ -88,6 +88,7 @@ impl Send {
                     place: at,
                     tapped: false,
                     face_down: false,
+                    other: false,
                 };
                 (*id, place(state, next, by, *id, &to))
             })

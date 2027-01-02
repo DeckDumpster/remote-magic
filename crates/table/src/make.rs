@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use record::{Facts, Known, Looks, Object, ObjectId, Seat, State, ZoneKind};
+use record::{Facts, Known, Link, Looks, Object, ObjectId, Seat, State, Target, ZoneKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::cards::{FRESH, MAKES, PICTURES, back_face, is_open_zone};
+use crate::cards::{self, FRESH, MAKES, PICTURES, back_face, is_open_zone};
 use crate::moves::{renumber, stack_of};
 use crate::{Refusal, board, fact, visible};
 
@@ -42,6 +42,15 @@ pub enum Make {
         of: ObjectId,
         count: u32,
     },
+    /// An ability of a card, on the stack.
+    Ability { of: ObjectId },
+    /// A copy of a card on the stack, or of its `second` spell: of a prepared creature, which is
+    /// then no longer prepared.
+    Spell {
+        of: ObjectId,
+        #[serde(default)]
+        second: bool,
+    },
     Emblem {
         seat: Seat,
         name: String,
@@ -55,6 +64,8 @@ impl Make {
         match self {
             Make::Token { .. } | Make::DeckToken { .. } => "token",
             Make::Copy { .. } => "copy",
+            Make::Ability { .. } => "ability",
+            Make::Spell { .. } => "copy_spell",
             Make::Emblem { .. } => "emblem",
         }
     }
@@ -65,8 +76,14 @@ impl Make {
         state: &mut State,
         next: &mut ObjectId,
     ) -> Result<Vec<ObjectId>, Refusal> {
+        match *self {
+            Make::Ability { of } => return onto_stack(by, state, next, of, "ability", false),
+            Make::Spell { of, second } => return onto_stack(by, state, next, of, "copy", second),
+            _ => {}
+        }
         let mut kept = BTreeMap::new();
         let (seat, zone, kind, looks, card, count) = match self {
+            Make::Ability { .. } | Make::Spell { .. } => return Ok(Vec::new()),
             Make::Token { seat, looks, count } => {
                 if !state.players.contains_key(seat) {
                     return Err(Refusal::NoSuchSeat);
@@ -183,6 +200,76 @@ impl Make {
         Ok(created)
     }
 }
+
+/// Puts an ability or a copy of a spell of the acting player on top of the stack.
+fn onto_stack(
+    by: Seat,
+    state: &mut State,
+    next: &mut ObjectId,
+    of: ObjectId,
+    kind: &str,
+    second: bool,
+) -> Result<Vec<ObjectId>, Refusal> {
+    let source = visible(state, by, of)?;
+    if source.zone == ZoneKind::Library || board::face_down(source) && kind == "copy" {
+        return Err(Refusal::WrongZone);
+    }
+    let down = board::face_down(source);
+    let mut looks = if second {
+        cards::second_looks(source).ok_or(Refusal::NoSecondSpell)?
+    } else {
+        source.looks.clone()
+    };
+    if kind == "ability" {
+        looks = Looks {
+            name: looks.name,
+            colors: looks.colors,
+            ..Looks::default()
+        };
+    }
+    let mut facts = if down { Facts::new() } else { drawn(source) };
+    for fact in facts.values_mut() {
+        fact.known = Known::All;
+    }
+    // A card in hand is not named by its id to those who can't see it.
+    let links = match source.zone {
+        ZoneKind::Hand => Vec::new(),
+        _ => vec![Link {
+            name: "source".into(),
+            to: Target::Object(of),
+        }],
+    };
+    let card = source.card.clone().filter(|_| !down);
+    if second && let Some(o) = state.objects.get_mut(&of) {
+        cards::unmark(o, PREPARED);
+    }
+    let mut pile = stack_of(state, ZoneKind::Stack, by);
+    let id = *next;
+    *next += 1;
+    let object = Object {
+        kind: kind.into(),
+        owner: by,
+        controller: by,
+        zone: ZoneKind::Stack,
+        place: 0,
+        seen: Known::All,
+        looks,
+        card,
+        card_known: Known::All,
+        tapped: false,
+        damage: 0,
+        counters: BTreeMap::new(),
+        links,
+        facts,
+    };
+    state.objects.insert(id, object);
+    pile.push(id);
+    renumber(state, &pile);
+    Ok(vec![id])
+}
+
+/// The marker of a creature whose second spell can be cast.
+const PREPARED: &str = "Prepared";
 
 /// The pictures and mana a copy takes from its source: those of the face it shows.
 fn drawn(source: &Object) -> Facts {

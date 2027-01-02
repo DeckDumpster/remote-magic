@@ -62,12 +62,13 @@ function startBlock(picked) {
   aim("block", ids, "Click the attacker to block.");
 }
 
-const button = (name, label, key) => `<button data-do="${name}">${label}<kbd>${key}</kbd></button>`;
+const button = (name, label, key) => `<button data-do="${name}">${label}${key ? `<kbd>${key}</kbd>` : ""}</button>`;
 const mine = ({ ids, out }) => out && yours(ids).length === ids.length;
 menu.splice(
   menu.findIndex((m) => m.name === "tap") + 1,
   0,
   { name: "attack", offer: (ctx) => mine(ctx) && button("attack", "Attack", "A"), run: ({ ids }) => startAttack(ids), keeps: true },
+  { name: "withdraw", offer: ({ ids, out }) => out && ids.every((id) => play.card(id).attacking) && button("withdraw", "Leave combat", ""), run: ({ ids }) => play.withdraw(ids) },
   { name: "block", offer: (ctx) => mine(ctx) && attackers().some((c) => c.controller !== ui.view.you) && button("block", "Block…", "B"), run: ({ ids }) => startBlock(ids), keeps: true },
 );
 
@@ -78,7 +79,7 @@ const chosen = () => {
   const tile = mouse && document.elementFromPoint(...mouse)?.closest(".tile");
   return tile ? [Number(tile.dataset.ids.split(",").at(-1))] : [];
 };
-for (const [key, says, run] of [["a", "Attack", startAttack], ["b", "Block", startBlock]])
+for (const [key, says, run] of [["a", "Attack", startAttack], ["b", "Block", startBlock], ["i", "Put an ability on the stack", (ids) => (ids.length === 1 ? play.ability(ids[0]) : hint("Point at the card whose ability it is."))]])
   keys.push({
     key,
     says,
@@ -147,6 +148,17 @@ function arrows() {
     const line = Math.hypot(a[0] - b[0], a[1] - b[1]) > 46 ? path("block", "#9cc8ff", c.id, c.blocks, a, b) : "";
     out.set(`block ${c.id}`, `${line}<g class="clash" data-from="${c.id}" data-to="${c.blocks}" transform="translate(${(a[0] + b[0]) / 2} ${(a[1] + b[1]) / 2})"><circle r="17"/><path d="M-8-8 7 7M8-8-7 7M3 8l5-5M-3 8l-5-5"/></g>`);
   }
+  for (const [id, o] of Object.entries(ui.view.objects)) {
+    if (o.zone !== "stack") continue;
+    const c = play.card(id), from = elementOf(id);
+    // An ability is joined to the card it is of.
+    const of = c.source !== null && elementOf(c.source);
+    if (from && of) out.set(`source ${id}`, path("source", "#f0c565", id, c.source, middle(from), middle(of)));
+    for (const to of c.targets) {
+      const end = targetEnd(to);
+      if (from && end) out.set(`target ${id} ${named(to)}`, path("target", "#4cc9e0", id, named(to), middle(from), middle(end)));
+    }
+  }
   ui.pointed = ui.pointed.filter((p) => p.till > Date.now());
   ui.pointed.forEach((p, n) => {
     const from = elementOf(p.from), to = targetEnd(p.to);
@@ -163,6 +175,8 @@ const blocked = (id) => Object.values(ui.view.objects).some((o) => o.links?.some
 
 // A card has been pointed at something.
 export function pointed({ from, to }) {
+  // Something on the stack keeps its arrows.
+  if (ui.view.objects[from]?.zone === "stack") return;
   ui.pointed.push({ from, to, till: Date.now() + FADE });
   arrows();
   setTimeout(arrows, FADE + 50);

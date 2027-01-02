@@ -158,6 +158,7 @@ fn move_cards(ids: &[ObjectId], seat: Seat, zone: ZoneKind) -> Action {
             place: Place::Top,
             tapped: false,
             face_down: false,
+            other: false,
         },
     })
 }
@@ -628,6 +629,7 @@ fn face_down_privacy_copy_and_random_card_never_leak() {
                 place: Place::Top,
                 tapped: false,
                 face_down: true,
+                other: false,
             },
         }),
     );
@@ -761,6 +763,7 @@ fn attach_detach_ring_refusal_and_control() {
                 },
                 tapped: false,
                 face_down: false,
+                other: false,
             },
         }),
     );
@@ -890,9 +893,17 @@ fn combat_attack_block_untap_and_end_combat() {
             .any(|l| l.name == "blocks" && l.to == Target::Object(bear))
     );
 
-    // Untapping the attacker ends its attack and the blocks on it; undoing brings both back.
+    // Untapping the attacker leaves it attacking. Taken out of the attack it stays as it is, and the
+    // blocks on it go; undoing brings both back.
     let untap = act(&mut table, 0, change(&[bear], Change::Tap(false)));
-    assert!(!table.state().objects[&bear].tapped);
+    assert!(!table.state().objects[&bear].links.is_empty());
+    undo(&mut table, 0, untap, None);
+    let untap = act(
+        &mut table,
+        0,
+        Action::Combat(Combat::Withdraw { cards: vec![bear] }),
+    );
+    assert!(table.state().objects[&bear].tapped);
     assert!(table.state().objects[&bear].links.is_empty());
     assert!(table.state().objects[&wall].links.is_empty());
     undo(&mut table, 0, untap, None);
@@ -1479,6 +1490,7 @@ fn a_log_marks_what_stays_what_was_put_back_and_only_the_cards_a_seat_saw() {
             place: Place::Top,
             tapped: false,
             face_down: false,
+            other: false,
         },
     });
     let draw = act(&mut t, 0, top);
@@ -1557,5 +1569,174 @@ fn a_name_is_changed_by_its_own_seat_and_put_back_until_it_changes_again() {
     assert_eq!(
         table.text_for(1, first).unwrap(),
         format!("{was} changed their name to Annie")
+    );
+}
+
+#[test]
+fn a_vigilant_creature_attacks_untapped() {
+    let mut start = game(2);
+    let angel = add(&mut start, 0, Battlefield, "Angel", "Creature");
+    let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");
+    let elf = add(&mut start, 0, Battlefield, "Elf", "Creature");
+    let printed = &mut start.objects.get_mut(&angel).unwrap().looks.abilities;
+    printed.push("Vigilance".into());
+    let mut table = Table::new(start, 1).unwrap();
+    let given = Change::Mark {
+        name: "vigilance".into(),
+        until_end_of_turn: true,
+    };
+    act(&mut table, 0, change(&[bear], given));
+    let attack = Combat::Attack {
+        cards: vec![angel, bear, elf],
+        target: Target::Player(1),
+    };
+    let line = act(&mut table, 0, Action::Combat(attack));
+    let tapped = |table: &Table, id| table.state().objects[&id].tapped;
+    assert!(!tapped(&table, angel) && !tapped(&table, bear) && tapped(&table, elf));
+    undo(&mut table, 0, line, None);
+    assert!(table.state().objects[&angel].links.is_empty());
+}
+
+#[test]
+fn what_is_on_the_stack_keeps_its_targets_until_it_leaves() {
+    let mut start = game(2);
+    let pinger = add(&mut start, 0, Battlefield, "Pinger", "Creature");
+    let bear = add(&mut start, 1, Battlefield, "Bear", "Creature");
+    let held = add(&mut start, 0, Hand, "Cycler", "Creature");
+    let mut table = Table::new(start, 1).unwrap();
+    let line = act(&mut table, 0, Action::Make(Make::Ability { of: pinger }));
+    assert_eq!(
+        table.text_for(1, line).unwrap(),
+        "p0 put an ability of Pinger on the stack"
+    );
+    let on_stack = |table: &Table| {
+        let mut all = table.state().objects.iter();
+        all.rfind(|(_, o)| o.zone == Stack).map(|(id, _)| *id)
+    };
+    let ability = on_stack(&table).unwrap();
+    let targets = |table: &Table| {
+        let links = table.state().objects[&ability].links.iter();
+        links.filter(|l| l.name == "targets").count()
+    };
+    let point = |at| Action::Point(Point { card: ability, at });
+    act(&mut table, 0, point(Target::Object(bear)));
+    act(&mut table, 0, point(Target::Player(1)));
+    assert_eq!(targets(&table), 2);
+    // Pointed at again, it is no longer a target; and a card that leaves is none.
+    let line = act(&mut table, 0, point(Target::Player(1)));
+    assert_eq!(
+        table.text_for(1, line).unwrap(),
+        "p0 stopped targeting you with Pinger"
+    );
+    act(&mut table, 1, move_cards(&[bear], 1, Graveyard));
+    assert_eq!(targets(&table), 0);
+    // Resolved, it is gone.
+    act(&mut table, 0, move_cards(&[ability], 0, Graveyard));
+    assert!(on_stack(&table).is_none());
+
+    // The other player is not told which card in hand it came from.
+    act(&mut table, 0, Action::Make(Make::Ability { of: held }));
+    let cycled = on_stack(&table).unwrap();
+    assert!(table.state().objects[&cycled].links.is_empty());
+}
+
+fn two_spells(state: &mut State, zone: ZoneKind, kind: &str) -> ObjectId {
+    let id = add(state, 0, zone, "Rider", "Creature");
+    let looks = Looks {
+        name: "Swift End".into(),
+        types: vec!["Instant".into()],
+        ..Looks::default()
+    };
+    let value = serde_json::json!({ "art": "a", "second": { "kind": kind, "looks": looks } });
+    let known = known_in(zone, 0);
+    let card = state.objects.get_mut(&id).unwrap();
+    card.facts.insert(PICTURES.into(), Fact { value, known });
+    id
+}
+
+#[test]
+fn a_card_is_cast_as_its_second_spell_and_is_itself_again_anywhere_else() {
+    let mut start = game(2);
+    let rider = two_spells(&mut start, Hand, "adventure");
+    let plain = add(&mut start, 0, Battlefield, "Bear", "Creature");
+    let mut table = Table::new(start, 1).unwrap();
+    let cast = |id, zone| {
+        Action::Move(Move {
+            from: Source::Cards(vec![id]),
+            to: To {
+                seat: 0,
+                zone,
+                place: Place::Top,
+                tapped: false,
+                face_down: false,
+                other: true,
+            },
+        })
+    };
+    let line = act(&mut table, 0, cast(rider, Stack));
+    let end = find(&table, "Swift End");
+    assert_eq!(table.state().objects[&end].looks.types, ["Instant"]);
+    undo(&mut table, 0, line, None);
+    let back = find(&table, "Rider");
+    let o = &table.state().objects[&back];
+    assert!(o.zone == Hand && !cards::back_face(o));
+    act(&mut table, 0, cast(back, Stack));
+    let end = find(&table, "Swift End");
+    act(&mut table, 0, move_cards(&[end], 0, Exile));
+    let away = find(&table, "Rider");
+    let o = &table.state().objects[&away];
+    assert!(o.zone == Exile && !o.facts.contains_key(OTHER_FACE) && !cards::back_face(o));
+    assert_eq!(
+        table.act(
+            0,
+            Action::Make(Make::Spell {
+                of: plain,
+                second: true
+            })
+        ),
+        Err(Refusal::NoSecondSpell)
+    );
+}
+
+#[test]
+fn a_prepared_creatures_spell_is_copied_and_it_is_prepared_no_longer() {
+    let mut start = game(2);
+    let mage = two_spells(&mut start, Battlefield, "prepare");
+    let mut table = Table::new(start, 1).unwrap();
+    let ready = Change::Mark {
+        name: "Prepared".into(),
+        until_end_of_turn: false,
+    };
+    act(&mut table, 0, change(&[mage], ready));
+    let line = act(
+        &mut table,
+        0,
+        Action::Make(Make::Spell {
+            of: mage,
+            second: true,
+        }),
+    );
+    let prepared = |table: &Table| cards::has_marker(&table.state().objects[&mage], "Prepared");
+    assert!(!prepared(&table));
+    let copy = find(&table, "Swift End");
+    assert_eq!(table.state().objects[&copy].zone, Stack);
+    undo(&mut table, 0, line, None);
+    assert!(prepared(&table) && !table.state().objects.contains_key(&copy));
+    act(
+        &mut table,
+        0,
+        Action::Make(Make::Spell {
+            of: mage,
+            second: true,
+        }),
+    );
+    let copy = find(&table, "Swift End");
+    act(&mut table, 0, move_cards(&[copy], 0, Graveyard));
+    assert!(
+        table
+            .state()
+            .objects
+            .values()
+            .all(|o| o.zone == Battlefield)
     );
 }

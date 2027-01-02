@@ -17,7 +17,7 @@ export function read(view, id) {
   const looks = [o.looks.power, o.looks.toughness];
   const base = down && !set ? ["2", "2"] : looks;
   const printed = down ? ["2", "2"] : (set ?? looks);
-  const back = fact(o, "back_face");
+  const back = fact(o, "back_face"), second = pictures?.second;
   return {
     id: Number(id),
     place: o.place,
@@ -25,10 +25,20 @@ export function read(view, id) {
     controller: o.controller,
     token: o.kind === "token",
     emblem: o.kind === "emblem",
+    // Of what is on the stack, what is no card.
+    ability: o.kind === "ability",
+    copied: o.kind === "copy",
     commander: fact(o, "commander") !== undefined,
     planeswalker: !down && types.includes("Planeswalker"),
     down,
     twoFaced: fact(o, "other_face") !== undefined,
+    // Its second spell and what kind of card has one, and whether that is what it is now.
+    second: second ? { kind: second.kind, name: second.looks.name, types: second.looks.types } : null,
+    asSecond: Boolean(back && second),
+    // The side not showing, of a card with a picture on each.
+    otherFull: pictures?.back ? (back ? pictures.image : pictures.back) : null,
+    targets: (o.links ?? []).filter((l) => l.name === "targets").map((l) => l.to),
+    source: link(o, "source")?.object ?? null,
     name: down ? "Face down" : o.looks.name || o.card?.name || "",
     types: down ? [] : types,
     land: !down && types.includes("Land"),
@@ -108,7 +118,10 @@ export function size(c) {
 export function face(c) {
   if (!c || c.down) return `<div class="b"></div>`;
   const pt = size(c);
-  return `<b>${esc(c.name)}</b>${pt ? `<i>${esc(pt.text.join("/"))}</i>` : ""}${c.full ? `<img src="${esc(c.full)}" alt="" draggable="false">` : ""}`;
+  // What is an ability, a copy or a card's second spell says so over the picture, which shows the whole card.
+  const says = c.ability ? "Ability" : c.copied && !pt ? "Copy" : c.asSecond && !c.otherFull ? c.types.join(" · ") : "";
+  const band = says ? `<div class="band"><b>${esc(c.name)}</b>${esc(says)}</div>` : "";
+  return `<b>${esc(c.name)}</b>${pt ? `<i>${esc(pt.text.join("/"))}</i>` : ""}${c.full ? `<img src="${esc(c.full)}" alt="" draggable="false">` : ""}${band}`;
 }
 
 // Like `face`, but for a face-down card in a browser or shown window when this seat may know it.

@@ -17,6 +17,15 @@ function addUnseen(view, zone, seat, by) {
 function lift(view, o) {
   for (const other of pileOf(view, o.zone, o.controller)) if (other.place > o.place) other.place--;
 }
+// Makes a card its second spell, or itself again.
+function turn(o, second) {
+  if (second === Boolean(o.facts?.back_face)) return;
+  const other = o.facts?.other_face?.value ?? o.facts?.pictures?.value?.second?.looks;
+  if (!other) return;
+  put(o, "other_face", o.looks);
+  o.looks = other;
+  put(o, "back_face", second || undefined);
+}
 const untie = (view, id) => {
   for (const o of Object.values(view.objects)) if (o.links) o.links = o.links.filter((l) => l.to?.object !== id);
 };
@@ -34,7 +43,8 @@ export const move = (ids, to, spots = []) => (view, now) => {
       delete o.facts?.position;
       if (changed) {
         untie(view, id);
-        if (o.zone === "battlefield" && o.kind !== "card") return delete view.objects[id];
+        if (o.kind === "ability" || (o.kind !== "card" && (o.zone === "battlefield" || to.zone !== "battlefield"))) return delete view.objects[id];
+        turn(o, false);
         Object.assign(o, { tapped: false, damage: 0, counters: {}, links: [] });
         if (to.zone === "battlefield") put(o, "fresh", true);
       }
@@ -51,6 +61,7 @@ export const move = (ids, to, spots = []) => (view, now) => {
       view.objects[id] = o;
     }
     if (spots[n]) put(o, "position", spots[n]);
+    if (to.other) turn(o, true);
     if (to.face_down) put(o, "face_down", view.you);
   });
 };
@@ -184,13 +195,31 @@ export const nextTurn = (turn, active) => (view) => {
 
 const unlinked = (o, name) => (o.links = (o.links ?? []).filter((l) => l.name !== name));
 
+const vigilant = (o) => [...(o.looks.abilities ?? []), ...Object.keys(o.facts?.markers?.value ?? {})].some((name) => name.toLowerCase() === "vigilance");
+
 export const attack = (ids, target) =>
   each(ids, (o) => {
-    o.tapped = true;
+    o.tapped ||= !vigilant(o);
     unlinked(o, "attacks").push({ name: "attacks", to: target });
   });
 
 export const block = (ids, attacker) => (view, now) => each(ids, (o) => unlinked(o, "blocks").push({ name: "blocks", to: { object: now(attacker) } }))(view, now);
+
+export const withdraw = (ids) => (view, now) => {
+  const out = new Set(ids.map(now));
+  for (const [id, o] of Object.entries(view.objects)) {
+    if (out.has(Number(id))) unlinked(o, "attacks");
+    else o.links = (o.links ?? []).filter((l) => l.name !== "blocks" || !out.has(l.to?.object));
+  }
+};
+
+// Points something on the stack at a target, or no longer.
+export const target = (from, at, on) => (view, now) => {
+  const o = view.objects[now(from)], to = at.object === undefined ? at : { object: now(at.object) };
+  if (!o) return;
+  o.links = (o.links ?? []).filter((l) => l.name !== "targets" || JSON.stringify(l.to) !== JSON.stringify(to));
+  if (on) o.links.push({ name: "targets", to });
+};
 
 export const unblock = (ids) => each(ids, (o) => unlinked(o, "blocks"));
 

@@ -8,7 +8,8 @@ import { paint } from "../paint.js";
 import * as play from "../play.js";
 import { ui } from "../table.js";
 import { esc, tip } from "../text.js";
-import { openPop, showRow } from "./menu.js";
+import { castable } from "../hud.js";
+import { openPop, playing, showRow } from "./menu.js";
 
 const $ = (q) => document.querySelector(q);
 const dlg = $("#dlg"), windows = $("#windows"), pop = $("#pop");
@@ -100,7 +101,9 @@ function browseGrid(zone, seat, q, withUndo) {
     cards
       .map((c) => {
         const buttons = dests.map(([dest, label]) => `<button data-take="${dest}" data-i="${c.id}">${label}</button>`).join("") + (withUndo ? undoButton(c.id) : "");
-        return cardTile(c, buttons);
+        const waits = zone === "exile" && castable(c) ? `<button class="go" data-take="battlefield" data-i="${c.id}">Cast it</button>` : "";
+        const ability = zone === "library" ? "" : `<button data-ability="${c.id}">Ability</button>`;
+        return cardTile(c, waits + buttons + ability);
       })
       .join("") || "<p>No cards.</p>"
   );
@@ -189,10 +192,18 @@ dlg.addEventListener("click", (event) => {
     if (b.dataset.take) {
       const dest = b.dataset.take, id = Number(b.dataset.i);
       if (mode.zone === "library") play.send([[id, dest]]);
-      else if (dest === "battlefield") play.play(id);
+      else if (dest === "battlefield") {
+        // The browser would lie over the choice, and over what is cast.
+        if (play.card(id).second || castable(play.card(id))) closeDlg();
+        playing(id, undefined, [event.clientX, event.clientY]);
+      }
       else if (dest === "top" || dest === "bottom") play.move([id], "library", { place: dest });
       else play.move([id], dest);
       return;
+    }
+    if (b.dataset.ability) {
+      closeDlg();
+      return play.ability(Number(b.dataset.ability));
     }
     if (b.dataset.undoCard) return play.undo([Number(b.dataset.undoCard)]);
     if (b.dataset.finish !== undefined) {

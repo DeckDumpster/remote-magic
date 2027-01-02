@@ -12,5 +12,5 @@ pub mod store;
 pub use identity::{BROWSER_COOKIE, SignIn};
 pub use server::{
     Clock, Config, Server, StartedTable, StartupReport, SystemClock, default_addr,
-    parse_listen_addr, validate_loopback,
+    parse_listen_addr, validate_local,
 };

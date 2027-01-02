@@ -11,6 +11,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use dumpster_kit_oidc::{Oidc, OidcConfig, SessionUser};
 use sha2::{Digest, Sha256};
+use std::net::SocketAddr;
 use url::{Host, Url};
 
 /// The cookie that names a browser.
@@ -139,22 +140,23 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
 pub(crate) enum Own {
     /// The one address of a site with sign-in.
     Site(String),
-    /// Without sign-in: this machine, by any of its own names, at the listening port.
-    Machine { port: u16 },
+    /// Without sign-in: this machine, by any of its own names or the address it listens on, at the
+    /// listening port.
+    Machine(SocketAddr),
 }
 
 impl Own {
     fn is(&self, origin: &str) -> bool {
         match self {
             Self::Site(site) => origin == site,
-            Self::Machine { port } => Url::parse(origin).is_ok_and(|url| {
+            Self::Machine(addr) => Url::parse(origin).is_ok_and(|url| {
                 let local = match url.host() {
                     Some(Host::Domain(name)) => name == "localhost",
-                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
+                    Some(Host::Ipv4(ip)) => ip.is_loopback() || addr.ip() == ip,
+                    Some(Host::Ipv6(ip)) => ip.is_loopback() || addr.ip() == ip,
                     None => false,
                 };
-                local && url.scheme() == "http" && url.port_or_known_default() == Some(*port)
+                local && url.scheme() == "http" && url.port_or_known_default() == Some(addr.port())
             }),
         }
     }
@@ -177,7 +179,7 @@ mod tests {
 
     #[test]
     fn without_sign_in_only_this_machine_at_this_port_is_its_own() {
-        let own = Own::Machine { port: 80 };
+        let own = Own::Machine("127.0.0.1:80".parse().unwrap());
         for origin in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
             assert!(own.is(origin), "{origin}");
         }
@@ -190,6 +192,9 @@ mod tests {
         ] {
             assert!(!own.is(origin), "{origin}");
         }
+        let own = Own::Machine("192.168.1.5:80".parse().unwrap());
+        assert!(own.is("http://192.168.1.5") && own.is("http://localhost"));
+        assert!(!own.is("http://192.168.1.6") && !own.is("http://192.168.1.5:81"));
     }
 
     #[test]

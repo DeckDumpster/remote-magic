@@ -1,8 +1,8 @@
 //! Binary entrypoint for `crates/play`.
 //!
 //! Settings (command-line flags override environment variables):
-//! - `--addr` / `PLAY_ADDR`: listen IP address (default `127.0.0.1`; beyond this machine only with
-//!   sign-in)
+//! - `--addr` / `PLAY_ADDR`: listen IP address (default `127.0.0.1`; beyond this machine and
+//!   private networks only with sign-in)
 //! - `--port` / `PLAY_PORT`: listen TCP port (default `8080`; `0` lets the OS pick a port)
 //! - `--dir`  / `PLAY_DIR`:  folder for saved games (default `.runtime`)
 //!

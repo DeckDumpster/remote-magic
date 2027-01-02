@@ -100,6 +100,7 @@ fn to(seat: Seat, zone: ZoneKind) -> To {
         place: Place::Top,
         tapped: false,
         face_down: false,
+        other: false,
     }
 }
 
@@ -980,7 +981,8 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
             {
                 Combat::Unblock { cards: vec![id] }
             } else {
-                match dice.under(4) {
+                match dice.under(5) {
+                    4 => Combat::Withdraw { cards },
                     3 => Combat::Unblock {
                         cards: blocker.map_or(cards, |id| vec![id]),
                     },
@@ -1019,7 +1021,7 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
         }
         8..=9 => {
             let target_seat = dice.under(seats as usize) as Seat;
-            let action = match dice.under(3) {
+            let action = match dice.under(4) {
                 0 => {
                     let name = ["Goblin", "Clue"][dice.under(2)];
                     let count = 1 + dice.under(2) as u32;
@@ -1058,6 +1060,17 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                         seat: target_seat,
                         of,
                         count: 1,
+                    }
+                }
+                2 => {
+                    // Any card at all: one in a hand or face down must stay as unknown as it was.
+                    let all: Vec<_> = state.objects.keys().copied().collect();
+                    let of = all.get(dice.under(all.len().max(1))).copied().unwrap_or(1);
+                    if dice.chance(2) {
+                        Make::Ability { of }
+                    } else {
+                        let second = dice.chance(2);
+                        Make::Spell { of, second }
                     }
                 }
                 _ => Make::Emblem {
@@ -1169,6 +1182,7 @@ fn random_move(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Actio
         place,
         tapped: dice.chance(4),
         face_down: dice.chance(6),
+        other: false,
     };
     // Mostly what the seat can see, with now and then something it can't.
     let from = if dice.chance(3) {
@@ -2046,10 +2060,13 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         "attack",
         "block",
         "unblock",
+        "withdraw",
         "end_combat",
         "point",
         "token",
         "copy",
+        "ability",
+        "copy_spell",
         "emblem",
         "life",
         "player_counter",

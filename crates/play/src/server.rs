@@ -74,7 +74,7 @@ pub struct Config {
     /// Looks cards up; `None` asks Scryfall and keeps its answers in `dir`.
     pub scryfall: Option<Arc<Scryfall>>,
     pub clock: Arc<dyn Clock>,
-    /// Who may play. `None` is no sign-in: this machine only, and each browser is one person.
+    /// Who may play. `None` is no sign-in: this machine or a private network only, and each browser is one person.
     pub sign_in: Option<SignIn>,
     /// The address of the deckdumpster the page reads a player's decks from, without a `/` at its
     /// end.
@@ -113,11 +113,16 @@ pub struct StartedTable {
     pub seats: Vec<(Seat, String)>,
 }
 
-/// Validates that `addr` is on this machine only (`127.0.0.1` or `::1` / loopback).
-pub fn validate_loopback(addr: SocketAddr) -> Result<SocketAddr, String> {
-    if !addr.ip().is_loopback() {
+/// Validates that `addr` is this machine alone, or one address of its own on a private network. Every
+/// address at once (`0.0.0.0`) is refused, as it may hold a public one.
+pub fn validate_local(addr: SocketAddr) -> Result<SocketAddr, String> {
+    let private = match addr.ip() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_unique_local(),
+    };
+    if !addr.ip().is_loopback() && !private {
         return Err(format!(
-            "refusing to listen on {}: only loopback addresses (127.0.0.1 or ::1) are allowed",
+            "refusing to listen on {} without sign-in: only this machine (127.0.0.1 or ::1) or its address on a private network is allowed",
             addr.ip()
         ));
     }
@@ -294,10 +299,11 @@ impl Server {
             .layer(middleware::map_response(unkept))
     }
 
-    /// Binds a TCP listener on `addr`. Without sign-in it must be on this machine.
+    /// Binds a TCP listener on `addr`. Without sign-in it must be this machine or on a private
+    /// network.
     pub async fn bind(&self, addr: SocketAddr) -> Result<TcpListener, String> {
         if self.inner.sign_in.is_none() {
-            validate_loopback(addr)?;
+            validate_local(addr)?;
         }
         TcpListener::bind(addr)
             .await
@@ -316,9 +322,7 @@ impl Server {
         });
         let own = match &self.inner.sign_in {
             Some(sign_in) => Own::Site(sign_in.origin.clone()),
-            None => Own::Machine {
-                port: listener.local_addr().map_err(|e| e.to_string())?.port(),
-            },
+            None => Own::Machine(listener.local_addr().map_err(|e| e.to_string())?),
         };
         let served = axum::serve(listener, self.router(own)).await;
         ticking.abort();
