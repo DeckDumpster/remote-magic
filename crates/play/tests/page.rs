@@ -1966,8 +1966,15 @@ fn near(what: &str, [x, y]: [f64; 2], goal: Point) {
     );
 }
 
-/// Sends `action` for a seat over a socket of its own, as something the page has no control for.
-async fn send(live: &Live, table: &StartedTable, seat: Seat, action: Value) {
+/// A socket of its own for a seat, and what the server shows it as it connects.
+async fn connect(
+    live: &Live,
+    table: &StartedTable,
+    seat: Seat,
+) -> (
+    async_tungstenite::WebSocketStream<async_tungstenite::tokio::ConnectStream>,
+    Value,
+) {
     let url = format!("ws://{}/api/tables/{}/ws", live.addr, table.join_id);
     let mut request = url.into_client_request().unwrap();
     let cookie = format!("{BROWSER_COOKIE}={}", table.seats[seat as usize].1);
@@ -1976,12 +1983,14 @@ async fn send(live: &Live, table: &StartedTable, seat: Seat, action: Value) {
     let (mut socket, _) = async_tungstenite::tokio::connect_async(request)
         .await
         .unwrap();
-    let mut hear = async || {
-        let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
-        serde_json::from_str::<Value>(&text).unwrap()
-    };
-    let seq = hear().await["seq"].clone();
-    let act = json!({ "type": "act", "id": 1, "last_seq": seq, "action": action });
+    let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    (socket, serde_json::from_str(&text).unwrap())
+}
+
+/// Sends `action` for a seat over a socket of its own, as something the page has no control for.
+async fn send(live: &Live, table: &StartedTable, seat: Seat, action: Value) {
+    let (mut socket, shown) = connect(live, table, seat).await;
+    let act = json!({ "type": "act", "id": 1, "last_seq": shown["seq"], "action": action });
     socket.send(act.to_string().into()).await.unwrap();
     // Until the server has answered, so that the socket is not closed before it acts.
     loop {
@@ -1994,16 +2003,7 @@ async fn send(live: &Live, table: &StartedTable, seat: Seat, action: Value) {
 
 /// What the server shows a seat as it connects.
 async fn view_of(live: &Live, table: &StartedTable, seat: Seat) -> Value {
-    let url = format!("ws://{}/api/tables/{}/ws", live.addr, table.join_id);
-    let mut request = url.into_client_request().unwrap();
-    let cookie = format!("{BROWSER_COOKIE}={}", table.seats[seat as usize].1);
-    let headers = request.headers_mut();
-    headers.insert("cookie", cookie.parse().unwrap());
-    let (mut socket, _) = async_tungstenite::tokio::connect_async(request)
-        .await
-        .unwrap();
-    let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
-    serde_json::from_str(&text).unwrap()
+    connect(live, table, seat).await.1
 }
 
 fn id_of(state: &State, seat: Seat, name: &str) -> record::ObjectId {
@@ -7191,6 +7191,35 @@ async fn a_card_dragged_along_the_hand_stays_where_it_is_put_and_only_this_brows
     }
     assert_eq!(view_of(&live, &table, 1).await, theirs);
 
+    // While a card is held in the raised hand, what is under it opens no close-up and the action
+    // bar stays away.
+    click(&page, centre(&page, &card("Swamp")).await, 1).await;
+    let bar = "getComputedStyle(document.querySelector('#bar')).display !== 'none'";
+    until(&page, bar).await;
+    let (at, _) = take(&page, 0, 30.0).await;
+    let under = centre(&page, &card("Mount Doom")).await;
+    move_held(&page, by(at, 12.0, 0.0)).await;
+    move_held(&page, under).await;
+    assert_eq!(count(&page, "#hand .held").await, 1);
+    // Longer than a close-up waits before it opens.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(count(&page, "#peek:not([hidden])").await, 0);
+    assert_eq!(eval(&page, bar).await, json!(false));
+    move_held(&page, at).await;
+    let_go(&page, at).await;
+    until(&page, LET_GO).await;
+
+    // Hands only looked at, however many, do not push out one that was arranged.
+    let look = "(async () => { const { arrived } = await import('/page/arrange.js'); for (let seat = 10; seat < 30; seat++) arrived(seat, [seat]); })()";
+    eval(&page, look).await;
+    visit(&page, live.url(&table, 0)).await;
+    until(&page, DRAWN).await;
+    holds_hand(&page, &in_order(&[0, 2, 1, 3, 4])).await;
+    // Another table's hand, of the same cards, is not put in this one's order.
+    let another = live.table(to_arrange());
+    visit(&page, live.url(&another, 0)).await;
+    until(&page, DRAWN).await;
+    holds_hand(&page, &in_order(&[0, 1, 2, 3, 4])).await;
     visit(&page, live.url(&table, 0)).await;
     until(&page, DRAWN).await;
     holds_hand(&page, &in_order(&[0, 2, 1, 3, 4])).await;
