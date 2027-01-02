@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use deck::Deck;
+use drafts::names::{self, place_name};
 use record::{Fact, Header, Known, ObjectId, Seat, Seq, State, Target, VERSION, What};
 use table::{
     Action, CardResolution, Change, Combat, Make, Place, PlayerChange, Refusal, Shown, Source,
@@ -84,11 +85,6 @@ pub struct Room {
     /// Whether the table is no more: left by all, or not opened for too long.
     gone: bool,
     hooks: Arc<dyn DiskHooks>,
-}
-
-/// What a seat is called where nothing gives its player a name.
-pub fn place_name(seat: Seat) -> String {
-    format!("Player {}", u32::from(seat) + 1)
 }
 
 /// The standard record header written at line 0 of every game this server saves.
@@ -346,14 +342,7 @@ impl Room {
 
     /// `name` with the first number from `from` that no seat but `seat` goes by.
     fn numbered(&self, name: &str, from: u32, seat: Seat) -> String {
-        let mut number = from;
-        loop {
-            let numbered = format!("{name} {number}");
-            if !self.goes_by(&numbered, seat) {
-                return numbered;
-            }
-            number += 1;
-        }
+        names::numbered(name, from, |name| self.goes_by(name, seat))
     }
 
     /// Gives `seat` its deck, or takes it away while another is being looked up. `life` is what

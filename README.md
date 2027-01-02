@@ -8,6 +8,8 @@ A virtual table for playing Magic: The Gathering live with friends, two to four 
 
 | Path | Holds |
 |---|---|
+| `crates/draft` | the rules of drafting |
+| `crates/drafts` | drafts on the server: their addresses and files |
 | `crates/record` | the saved game's format, shared with commander-lab |
 | `mockup/` | the reference for the page; never shipped |
 
@@ -41,6 +43,9 @@ server does not start and says why, naming every setting still missing.
 whose decks a waiting table lists, read by the player's browser with their own sign-in there. Unset,
 the page does not show that part, and a deploy succeeds without it. On the host it is one more line
 of `~/.config/play/play.env`.
+
+`PLAY_DRAFTING=off` turns [drafting](docs/drafting.md) off: its addresses are `404`, and the drafts
+already saved are left alone. Unset or `on`, it is on; anything else stops the server from starting.
 
 ## Hosting
 
@@ -130,8 +135,8 @@ deploy: run that job again. `journalctl --user -u play` has the service's log.
 
 ### Backups and the restore drill
 
-Every 5 minutes `play-backup.timer` uploads every game file on `play-data` (running games, who
-holds their seats, finished records, tables not yet started; not Scryfall's answers) as one
+Every 5 minutes `play-backup.timer` uploads every game and draft file on `play-data` (running games,
+who holds their seats, finished records, tables not yet started, drafts; not Scryfall's answers) as one
 `play-<UTC>-<random>.tar.gz` to `remote-magic-backups-<account id>`, a private, versioned,
 encrypted bucket in the CI account. Nothing is uploaded when no game has changed. The server keeps
 running. The host's credential can only `s3:PutObject`. Current copies never expire.
@@ -187,9 +192,9 @@ ssh ubuntu-mini-0 'tar -C "$(podman volume inspect play-data --format "{{.Mountp
 PLAY_BACKUP_BUCKET=<bucket> cargo run -p play-deploy -- drill --newest --into restored --reference live
 ```
 
-It fails if a game is missing, differs, or is skipped by the server as damaged. A game played or
-started since the last copy reads as different or missing: run it again when the table is quiet.
-Without `--reference` it only checks that the server opens every game. `--archive <file>` restores
+It fails if a game or a draft is missing, differs, or is skipped by the server as damaged. A game
+played or started, or a move made in a draft, since the last copy reads as different or missing: run it again when the table is quiet.
+Without `--reference` it only checks that the server opens every game and draft. `--archive <file>` restores
 a copy you already have. The fetched copy is left beside the folder as `restored.tar.gz`.
 
 #### Restoring for real
