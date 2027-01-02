@@ -222,6 +222,7 @@ fn not_started(dir: &Path, id: u64) {
         }],
         open_at: None,
         removed: Vec::new(),
+        draft: None,
     };
     store::write_seats(dir, &seats).unwrap();
 }

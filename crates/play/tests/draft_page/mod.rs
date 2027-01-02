@@ -509,3 +509,169 @@ async fn a_pack_is_taken_by_keyboard_alone_and_by_touch() {
     }
     until(page, &counts(".seat[data-seat=\"1\"] .slot.full", 1)).await;
 }
+
+/// Drafts two packs each and goes on to every player's view of the decks.
+async fn to_the_decks(pages: &[Page]) {
+    take_turns(pages, pages.len() * 2).await;
+    for page in pages {
+        until(page, OVER).await;
+        tap(page, "#app [data-see]").await;
+        until(page, &counts(".deckc", pages.len())).await;
+    }
+}
+
+/// Every page presses Take it to the table, the first first, and the game is begun at the one
+/// table they reach. Gives its address.
+async fn play_from_the_decks(pages: &[Page], life: u32) -> String {
+    let mut table = None;
+    for (seat, page) in pages.iter().enumerate() {
+        // The life is asked only of whoever would open the table.
+        if seat == 0 {
+            until(page, &there(".life input")).await;
+            if life != 20 {
+                eval(page, "document.querySelector('.life input').select()").await;
+                for digit in life.to_string().chars() {
+                    key(page, &digit.to_string(), 0, &digit.to_string()).await;
+                }
+            }
+        } else {
+            until(page, &gone(".life")).await;
+        }
+        tap(page, "#app [data-table]").await;
+        until(page, "location.pathname.startsWith('/table/')").await;
+        let at = eval(page, "location.href").await;
+        let at = at.as_str().unwrap().to_string();
+        assert_eq!(*table.get_or_insert_with(|| at.clone()), at);
+        let mine = format!(".seats li:nth-child({}) b", seat + 1);
+        until(page, &says(&format!("#lobby {mine}"), "(you)")).await;
+        until(page, &says("#lobby .mine", "Ready: 40 cards")).await;
+        until(page, &says("#lobby .life", &format!("{life} life each"))).await;
+    }
+    let ready = counts("#lobby .seats .ready", pages.len());
+    for page in pages {
+        until(page, &ready).await;
+    }
+    tap_on(&pages[0], "#lobby [data-begin]").await;
+    for page in pages {
+        until(page, "document.querySelector('#lobby').hidden").await;
+        until(page, &counts(".seat[data-seat]", pages.len())).await;
+    }
+    table.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_draft_goes_from_the_last_pick_to_a_game_and_to_another_with_two_and_with_four() {
+    let (_dd, live, browsers) = drafting(4).await;
+    for (players, life) in [(2, 25), (4, 20)] {
+        let seats = players.to_string();
+        let laid = if players == 2 { "5" } else { "9" };
+        let settings = [("seats", seats.as_str()), ("laid", laid), ("how", "order")];
+        let (pages, link) = seated_draft(live.addr, &browsers[..players], &settings, DESKTOP).await;
+        to_the_decks(&pages).await;
+        // Each sees every deck, and may take only their own to the table.
+        for (seat, page) in pages.iter().enumerate() {
+            assert_eq!(count(page, ".deckc [data-pack]").await, players as i64 * 2);
+            assert_eq!(count(page, "#app [data-table]").await, 1);
+            until(
+                page,
+                &says(&format!("[data-deck=\"{seat}\"]"), "Your deck · 40 cards"),
+            )
+            .await;
+            assert_eq!(count(page, "#app [data-copy-list]").await, players as i64);
+        }
+        let first = play_from_the_decks(&pages, life).await;
+        for page in &pages {
+            visit(page, link.as_str()).await;
+            tap(page, "#app [data-see]").await;
+        }
+        let second = play_from_the_decks(&pages, 20).await;
+        assert_ne!(first, second);
+        for page in pages {
+            page.close().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_finished_draft_is_copied_and_started_again_and_fits_a_phone() {
+    let (_dd, live, browsers) = drafting(2).await;
+    let settings = [("seats", "2"), ("laid", "7"), ("how", "first")];
+    let (pages, link) = seated_draft(live.addr, &browsers, &settings, DESKTOP).await;
+    to_the_decks(&pages).await;
+    let [host, other] = &pages[..] else {
+        panic!("two players")
+    };
+
+    // A pack's name opens its cards.
+    tap(host, ".deckc [data-pack]").await;
+    until(host, &there("#pack[open] .card")).await;
+    tap(host, "#pack [data-close]").await;
+
+    let keep =
+        "navigator.clipboard.writeText = (t) => { window.copied = t; return Promise.resolve(); }";
+    eval(host, keep).await;
+    tap(host, "#app [data-copy-list=\"1\"]").await;
+    until(host, &says("#app [data-copy-list=\"1\"]", "Copied")).await;
+    let copied = eval(host, "window.copied").await;
+    assert!(copied.as_str().unwrap().contains("(FDN) 740\n"), "{copied}");
+
+    let screen = SetDeviceMetricsOverrideParams::new(PHONE[0], PHONE[1], 1.0, false);
+    other.execute(screen).await.unwrap();
+    until(other, "innerWidth === 390").await;
+    assert_eq!(eval(other, NARROW).await, json!(true));
+
+    assert_eq!(count(other, "#app [data-again]").await, 0);
+    tap(host, "#app [data-again]").await;
+    until(host, &format!("location.href !== `{link}`")).await;
+    until(host, &there(".board .pack")).await;
+    let next = eval(host, "location.href").await;
+    let next = next.as_str().unwrap();
+    tap(other, "#app a[data-key=\"next\"]").await;
+    until(other, &format!("location.href === `{next}`")).await;
+    for page in [host, other] {
+        until(page, &says(".seats", "(you)")).await;
+        until(page, &counts(".board .pack", 7)).await;
+        until(page, &gone(".invite")).await;
+        assert_eq!(count(page, TAKEN).await, 0);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_start_page_leads_to_drafting_with_how_many_wait_unless_it_is_off() {
+    let (_dd, live, browsers) = drafting(1).await;
+    let front = format!("http://{}/", live.addr);
+    let page = open(&browsers[0], &front, DESKTOP).await;
+    until(&page, &there("#lobby .drafting a[href=\"/draft\"]")).await;
+    assert_eq!(count(&page, "#lobby .drafting b").await, 0);
+
+    // The host of a draft whose packs are to be chosen is waited for.
+    start(&page, live.addr, &[("by", "host"), ("laid", "5")]).await;
+    visit(&page, front.as_str()).await;
+    until(&page, &says("#lobby .drafting", "1 draft waits for you")).await;
+    // So is the link on the page that offers a new table.
+    visit(&page, format!("{front}?left").as_str()).await;
+    until(&page, &there("#lobby [data-new]")).await;
+    until(&page, &says("#lobby .drafting", "1 draft waits for you")).await;
+
+    let dir = TempDir::new().unwrap();
+    let (server, _) = Server::open(Config {
+        dir: dir.path().join("games"),
+        seed: Some(1),
+        drafting: false,
+        ..Config::default()
+    })
+    .unwrap();
+    let listener = server
+        .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(server.serve(listener));
+    let page = open(&browsers[0], &format!("http://{addr}/"), DESKTOP).await;
+    // The boxes for a deck show once the page has heard of itself, which is when the link would.
+    until(&page, &there("#lobby .choose:not([hidden])")).await;
+    assert_eq!(count(&page, ".drafting").await, 0);
+}

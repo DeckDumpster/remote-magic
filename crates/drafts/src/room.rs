@@ -9,9 +9,9 @@ use draft::packs::{self, Move};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::cube::{Cube, Pack};
+use crate::cube::{self, Cube, Pack};
 use crate::saved::{self, File, SeatRecord};
-use crate::{Caller, KEPT_FOR, names};
+use crate::{Caller, Drafter, Finished, KEPT_FOR, names};
 
 /// How long a connection goes between one `ping` and the next.
 const PING_EVERY: Duration = Duration::from_secs(5);
@@ -54,6 +54,14 @@ struct CubeName<'a> {
     order: &'a str,
 }
 
+/// A seat's deck, once the draft is over.
+#[derive(Serialize)]
+pub(crate) struct Deck {
+    seat: Seat,
+    cards: u32,
+    list: String,
+}
+
 /// What a seat is sent of its draft.
 #[derive(Serialize)]
 pub(crate) struct Seen<'a> {
@@ -69,6 +77,11 @@ pub(crate) struct Seen<'a> {
     deleted_at: u64,
     /// The packs the seat may know of.
     packs: Vec<&'a Pack>,
+    /// Every deck, once the draft is over.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    decks: Vec<Deck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<&'a str>,
     #[serde(flatten)]
     rules: packs::View,
 }
@@ -147,6 +160,29 @@ fn seats_held(file: &File, key: &str) -> Vec<Seat> {
     held.map(|s| s.seat).collect()
 }
 
+/// The list of the packs `seat` has, and how many cards it asks for.
+fn deck_of(file: &File, seat: Seat) -> (u32, String) {
+    let taken = rules(file).view().taken;
+    let mine = taken.iter().filter(|t| t.seat == seat);
+    let packs = mine.filter_map(|t| file.cube.packs.iter().find(|p| p.id == t.pack));
+    cube::list(&packs.collect::<Vec<_>>())
+}
+
+fn decks(file: &File) -> Vec<Deck> {
+    if !rules(file).is_over() {
+        return Vec::new();
+    }
+    let decks = file.seats.iter().map(|s| {
+        let (cards, list) = deck_of(file, s.seat);
+        Deck {
+            seat: s.seat,
+            cards,
+            list,
+        }
+    });
+    decks.collect()
+}
+
 fn seen(file: &File, you: Seat) -> Seen<'_> {
     let draft = rules(file);
     let known = draft.known_to(you);
@@ -166,6 +202,8 @@ fn seen(file: &File, you: Seat) -> Seen<'_> {
         waiting: draft.waiting(),
         deleted_at: file.touched + KEPT_FOR,
         packs: packs.collect(),
+        decks: decks(file),
+        next: file.next.as_deref(),
         rules: draft.view(),
     }
 }
@@ -206,6 +244,7 @@ pub(crate) fn start(
         cube,
         seats: vec![host],
         draft: saved::Draft::Packs(draft),
+        next: None,
     })
 }
 
@@ -223,6 +262,80 @@ impl Room {
             Some(seat) => Ok(seat),
             None => refused(403, "you have no seat in this draft"),
         }
+    }
+
+    /// Whether the draft waits for a seat of the account or browser `key`.
+    pub fn waits_for(&self, key: &str) -> bool {
+        let waiting = rules(&self.file).waiting();
+        seats_held(&self.file, key)
+            .iter()
+            .any(|seat| waiting.contains(seat))
+    }
+
+    /// Every player's deck, for the caller who has a seat, once the draft is over.
+    pub fn finished(&self, caller: &Caller) -> Result<Finished, Refused> {
+        let you = self.seat_of(caller)?;
+        if !rules(&self.file).is_over() {
+            return refused(409, "the draft is not over");
+        }
+        let players = self.file.seats.iter().map(|s| Drafter {
+            seat: s.seat,
+            name: s.name.clone(),
+            person: s.person.clone(),
+            list: deck_of(&self.file, s.seat).1,
+        });
+        Ok(Finished {
+            you,
+            players: players.collect(),
+        })
+    }
+
+    /// A new draft from this finished one, on the host's word: its cube and settings, and every
+    /// player's seat held for them.
+    pub fn again(
+        &self,
+        id: String,
+        caller: &Caller,
+        seed: u64,
+        now: Duration,
+    ) -> Result<File, Refused> {
+        if self.seat_of(caller)? != 0 {
+            return refused(403, "only the host can start it again");
+        }
+        let was = rules(&self.file);
+        if !was.is_over() {
+            return refused(409, "the draft is not over");
+        }
+        let packs = self.file.cube.packs.iter().map(|p| p.id).collect();
+        let mut draft =
+            packs::Draft::new(was.settings(), packs, seed).map_err(|said| (400, said))?;
+        draft.fill();
+        let seats = self.file.seats.iter().map(|s| SeatRecord {
+            // Each other player's browser is new to the draft until they come to it.
+            browsers: caller
+                .browser
+                .iter()
+                .filter(|_| s.seat == 0)
+                .cloned()
+                .collect(),
+            ..s.clone()
+        });
+        Ok(File {
+            version: saved::VERSION,
+            id,
+            touched: now.as_secs(),
+            cube: self.file.cube.clone(),
+            seats: seats.collect(),
+            draft: saved::Draft::Packs(draft),
+            next: None,
+        })
+    }
+
+    /// Keeps the id of the draft started again from this one.
+    pub fn lead_to(&mut self, dir: &Path, next: String, now: Duration) -> Result<(), Refused> {
+        let mut file = self.file.clone();
+        file.next = Some(next);
+        self.save(dir, file, now)
     }
 
     pub fn seen(&self, seat: Seat) -> Seen<'_> {

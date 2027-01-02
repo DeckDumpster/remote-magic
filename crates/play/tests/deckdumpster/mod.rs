@@ -174,11 +174,19 @@ async fn cubes(headers: HeaderMap) -> Response {
     })
 }
 
-/// A card of a pack, whose picture is named for it and is nowhere to be had.
+/// A card of a pack, which is one of the saved cards, and whose picture is named for its place in
+/// the pack and is nowhere to be had.
 fn card(pack: u64, name: &str, rarity: &str, kind: &str, copies: u32) -> Value {
+    let (card, set, number) = match name {
+        "plains" => ("Plains", "mdd", "292"),
+        "squire" => ("Youthful Knight", "eld", "37"),
+        "angel" => ("Serra Angel", "fdn", "740"),
+        "demon" => ("Curse-Marred Demon", "fra", "79"),
+        _ => ("Delver of Secrets // Insectile Aberration", "inr", "60"),
+    };
     json!({
         "printing": format!("{pack}-{name}"), "finish": "nonfoil", "count": copies,
-        "deal": copies, "name": format!("{name} {pack}"), "set": "isd", "number": "1",
+        "deal": copies, "name": card, "set": set, "number": number,
         "rarity": rarity, "type": kind, "cost": "{W}", "value": 1, "colors": ["W"],
         "picture": format!("https://cards.example/normal/{pack}-{name}.jpg"), "back": null,
     })

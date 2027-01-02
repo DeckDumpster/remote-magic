@@ -1,5 +1,7 @@
 //! Drafting over real TCP and WebSocket sockets without sign-in, where each browser is a person.
 
+mod scryfall;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
@@ -48,6 +50,7 @@ impl Live {
             // Each start draws its own, so that no two drafts get one link.
             seed: Some(clock.1.fetch_add(1, Ordering::SeqCst)),
             clock: clock.clone(),
+            scryfall: scryfall::saved(&dir.join("cards")),
             drafting,
             ..Config::default()
         })
@@ -134,7 +137,12 @@ impl Live {
     }
 
     async fn socket(&self, who: &str, draft: &str) -> Result<Socket, u16> {
-        let url = format!("ws://{}/api/drafts/{draft}/ws", self.addr);
+        self.socket_at(who, &format!("/api/drafts/{draft}/ws"))
+            .await
+    }
+
+    async fn socket_at(&self, who: &str, path: &str) -> Result<Socket, u16> {
+        let url = format!("ws://{}{path}", self.addr);
         let mut request = url.into_client_request().unwrap();
         let cookie = format!("{BROWSER_COOKIE}={who}").parse().unwrap();
         request.headers_mut().insert("cookie", cookie);
@@ -650,15 +658,342 @@ async fn with_drafting_off_every_address_is_404_and_its_files_are_left_alone() {
         assert_eq!(live.get("ann", &page).await.0, 404, "{page}");
     }
     let one = format!("/{draft}");
-    let under = ["join", "leave", "free", "move", "ws"].map(|what| format!("/{draft}/{what}"));
+    let under = ["join", "leave", "free", "move", "ws", "table", "again"];
+    let under = under.map(|what| format!("/{draft}/{what}"));
     for rest in [String::new(), one].into_iter().chain(under) {
         let path = format!("/api/drafts{rest}");
         assert_eq!(live.get("ann", &path).await.0, 404, "{path}");
         assert_eq!(live.post("ann", &path, json!({})).await.0, 404, "{path}");
     }
     assert_eq!(files(dir.path()), before);
+    // Nothing is said of drafts.
+    assert_eq!(
+        live.get("ann", "/api/me").await.1,
+        r#"{"deckdumpster":null,"table":null}"#
+    );
     // Tables go on as before.
     let (status, said) = live.post("ann", "/api/tables", json!({ "life": 40 })).await;
     assert_eq!(status, 201, "{said}");
+    live.stop().await;
+}
+
+/// One card of its own for each pack of [`real_cube`]: its name, set, number and picture.
+const OWN: [(&str, &str, &str); 8] = [
+    ("Youthful Knight", "eld", "37"),
+    ("Serra Angel", "fdn", "740"),
+    ("Savannah Lions", "fdn", "146"),
+    ("Pacifism", "msc", "575"),
+    ("Shock", "msc", "809"),
+    ("Raging Goblin", "oana", "43"),
+    ("Lightning Strike", "msh", "142"),
+    ("Dragon Fodder", "fdn", "535"),
+];
+const PLAINS: (&str, &str, &str) = ("Plains", "mdd", "292");
+const DELVER: (&str, &str, &str) = ("Delver of Secrets // Insectile Aberration", "inr", "60");
+
+/// A cube of saved cards: each pack has its own card, two Plains, and a card of two faces held
+/// twice and dealt once.
+fn real_cube(packs: usize) -> Value {
+    let card = |(name, set, number): (&str, &str, &str), count: u32, deal: u32| {
+        json!({
+            "printing": format!("{set}-{number}"), "finish": "nonfoil", "count": count,
+            "deal": deal, "name": name, "set": set, "number": number, "rarity": "common",
+            "type": "Creature", "cost": "", "value": 1, "colors": [],
+            "picture": "https://cards.example/a.jpg", "back": null,
+        })
+    };
+    let packs: Vec<Value> = (0..packs)
+        .map(|n| {
+            let cards = [
+                card(OWN[n], 1, 1),
+                card(PLAINS, 2, 2),
+                card(DELVER, 1, 1),
+                card(DELVER, 1, 0),
+            ];
+            json!({ "id": n + 1, "name": pack_name(n as u64 + 1), "description": "", "cards": cards })
+        })
+        .collect();
+    json!({ "id": 2, "name": "Cube", "order": "rarity", "packs": packs, "cards": [] })
+}
+
+/// The picture of a saved card's front, which tells its printing.
+fn picture((_, set, number): (&str, &str, &str)) -> String {
+    let cards: Vec<Value> =
+        serde_json::from_str(include_str!("../../deck/tests/answers.json")).unwrap();
+    let is = |c: &&Value| c["set"] == set && c["collector_number"] == number;
+    let card = cards.iter().find(is).unwrap();
+    let pictures = match card.get("image_uris") {
+        Some(pictures) => pictures,
+        None => &card["card_faces"][0]["image_uris"],
+    };
+    pictures["normal"].as_str().unwrap().to_string()
+}
+
+impl Live {
+    /// A draft of [`real_cube`] dealt to `players`, which is over once the last has joined.
+    async fn dealt(&self, players: &[&str]) -> String {
+        let settings = settings(players.len() as u8, None, "random", "dealt");
+        let body = json!({ "cube": real_cube(players.len() * 2), "settings": settings,
+            "name": players[0] });
+        let (status, said) = self.post(players[0], "/api/drafts", body).await;
+        assert_eq!(status, 201, "{said}");
+        let made: Value = serde_json::from_str(&said).unwrap();
+        let draft = made["draft"].as_str().unwrap().to_string();
+        for who in &players[1..] {
+            assert_eq!(self.join(who, &draft).await.0, 200);
+        }
+        draft
+    }
+
+    /// Takes the draft to the table as `who`, and gives the table's id.
+    async fn take_to_table(&self, who: &str, draft: &str, life: Option<i32>) -> String {
+        let path = format!("/api/drafts/{draft}/table");
+        let (status, said) = self.post(who, &path, json!({ "life": life })).await;
+        assert_eq!(status, 200, "{said}");
+        let told: Value = serde_json::from_str(&said).unwrap();
+        let link = told["join_link"].as_str().unwrap();
+        link.strip_prefix("/table/").unwrap().to_string()
+    }
+
+    async fn open_table(&self, who: &str, draft: &str) -> bool {
+        let (status, said) = self.get(who, &format!("/api/drafts/{draft}/table")).await;
+        assert_eq!(status, 200, "{said}");
+        serde_json::from_str::<Value>(&said).unwrap()["open"] == true
+    }
+
+    /// What `who` is first sent at a waiting table.
+    async fn lobby(&self, who: &str, table: &str) -> Value {
+        let path = format!("/api/tables/{table}/ws");
+        let mut socket = self.socket_at(who, &path).await.ok().unwrap();
+        socket.hear().await.unwrap().0
+    }
+}
+
+/// The seats of the table `join_id`, as its file in `dir` has them.
+fn table_seats(dir: &Path, join_id: &str) -> Vec<Value> {
+    let files = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+    let mut files = files.filter(|p| p.to_str().is_some_and(|p| p.ends_with(".seats.json")));
+    let found = files.find_map(|path| {
+        let file: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        (file["join_id"] == join_id).then(|| file["seats"].as_array().unwrap().clone())
+    });
+    found.unwrap()
+}
+
+/// The pictures of a seat's cards, each as often as the deck has it, sorted.
+fn pictured(seat: &Value) -> Vec<String> {
+    let entries = seat["deck"]["cards"].as_array().unwrap().iter();
+    let mut pictures: Vec<String> = entries
+        .flat_map(|e| {
+            let image = e["card"]["image"].as_str().unwrap().to_string();
+            std::iter::repeat_n(image, e["count"].as_u64().unwrap() as usize)
+        })
+        .collect();
+    pictures.sort();
+    pictures
+}
+
+/// What `seat` of the dealt draft as `view` has it should hold.
+fn drafted(view: &Value, seat: u64) -> Vec<String> {
+    let taken = view["taken"].as_array().unwrap().iter();
+    let mut pictures: Vec<String> = taken
+        .filter(|t| t["seat"] == seat)
+        .flat_map(|t| {
+            let own = OWN[t["pack"].as_u64().unwrap() as usize - 1];
+            [own, PLAINS, PLAINS, DELVER].map(picture)
+        })
+        .collect();
+    pictures.sort();
+    pictures
+}
+
+#[tokio::test]
+async fn a_finished_draft_goes_to_one_table_with_each_players_deck_in_their_seat() {
+    let players = ["ann", "bo", "cy", "di"];
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(Hands::default());
+    let live = Live::start(dir.path(), &clock, true).await;
+    let draft = live.dealt(&players).await;
+    let view = live.see("ann", &draft).await;
+    let decks = view["decks"].as_array().unwrap();
+    assert_eq!(decks.len(), 4);
+    assert!(decks.iter().all(|d| d["cards"] == 8), "{decks:?}");
+    let path = format!("/api/drafts/{draft}/table");
+    assert_eq!(live.post("eve", &path, json!({})).await.0, 403);
+    assert_eq!(live.get("eve", &path).await.0, 403);
+    assert!(!live.open_table("ann", &draft).await);
+
+    // Bo already sits at a table of their own.
+    let (status, said) = live.post("bo", "/api/tables", json!({})).await;
+    assert_eq!(status, 201, "{said}");
+    let other: Value = serde_json::from_str(&said).unwrap();
+    let other = other["table"].as_str().unwrap().to_string();
+
+    // Two at once get one table.
+    let (one, two) = tokio::join!(
+        live.take_to_table("ann", &draft, Some(30)),
+        live.take_to_table("bo", &draft, Some(30))
+    );
+    assert_eq!(one, two);
+    let table = one;
+    assert!(live.open_table("di", &draft).await);
+    assert_eq!(table_seats(dir.path(), &other).len(), 1);
+    // The life is chosen by whoever opens it, and a later choice counts for nothing.
+    assert_eq!(live.take_to_table("cy", &draft, Some(99)).await, table);
+
+    // The last seat is kept for Di, who comes by the link alone.
+    let join = format!("/api/tables/{table}/join");
+    let (status, said) = live.post("eve", &join, json!({})).await;
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(live.post("di", &join, json!({})).await.0, 200);
+    let seats = table_seats(dir.path(), &table);
+    for (seat, (who, held)) in players.iter().zip(&seats).enumerate() {
+        assert_eq!(held["seat"], seat);
+        assert_eq!(held["name"], *who);
+        assert_eq!(pictured(held), drafted(&view, seat as u64), "{who}");
+        let lobby = live.lobby(who, &table).await;
+        assert_eq!(lobby["you"], seat);
+        assert_eq!(lobby["life"], 30);
+        assert_eq!(lobby["yours"], json!({ "commanders": [], "cards": 8 }));
+    }
+
+    // A deck given later, even one with a commander, leaves the life chosen.
+    let deck = format!("/api/tables/{table}/deck");
+    let list = json!({ "lists": ["Commander\n1 Krenko, Mob Boss\nDeck\n1 Plains"] });
+    assert_eq!(live.post("ann", &deck, list).await.0, 200);
+    assert_eq!(live.lobby("ann", &table).await["life"], 30);
+    // Pressing again gives the seat its drafted deck back.
+    assert_eq!(live.take_to_table("ann", &draft, None).await, table);
+    assert_eq!(live.lobby("ann", &table).await["yours"]["cards"], 8);
+
+    // It waits through a restart, and the game begins.
+    live.stop().await;
+    let live = Live::start(dir.path(), &clock, true).await;
+    assert_eq!(live.take_to_table("cy", &draft, None).await, table);
+    let begin = format!("/api/tables/{table}/begin");
+    let (status, said) = live.post("ann", &begin, json!({})).await;
+    assert_eq!(status, 200, "{said}");
+
+    // Then another table is opened, for everyone, at 20 where none is chosen.
+    assert!(!live.open_table("ann", &draft).await);
+    let second = live.take_to_table("di", &draft, None).await;
+    assert_ne!(second, table);
+    for who in &players[..3] {
+        assert_eq!(live.take_to_table(who, &draft, None).await, second);
+    }
+    assert_eq!(live.lobby("di", &second).await["life"], 20);
+    let begin = format!("/api/tables/{second}/begin");
+    assert_eq!(live.post("ann", &begin, json!({})).await.0, 200);
+    live.stop().await;
+}
+
+#[tokio::test]
+async fn a_table_that_has_gone_is_opened_anew_and_a_copied_list_gives_the_same_deck() {
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(Hands::default());
+    let live = Live::start(dir.path(), &clock, true).await;
+
+    // Not before the draft is over, and not for a life nobody starts at.
+    let under_way = live
+        .create("ann", 4, settings(2, None, "random", "order"))
+        .await;
+    let path = format!("/api/drafts/{under_way}/table");
+    assert_eq!(live.post("ann", &path, json!({})).await.0, 409);
+    let draft = live.dealt(&["ann", "bo"]).await;
+    let path = format!("/api/drafts/{draft}/table");
+    assert_eq!(live.post("ann", &path, json!({ "life": 0 })).await.0, 400);
+
+    let table = live.take_to_table("ann", &draft, None).await;
+    let leave = format!("/api/tables/{table}/leave");
+    assert_eq!(live.post("ann", &leave, json!({})).await.0, 204);
+    assert!(!live.open_table("ann", &draft).await);
+    let next = live.take_to_table("bo", &draft, None).await;
+    assert_ne!(next, table);
+
+    // The list to copy, put in the deck box of any table, is the deck itself.
+    let view = live.see("bo", &draft).await;
+    let list = view["decks"][1]["list"].as_str().unwrap();
+    assert!(list.contains("2 Plains (MDD) 292\n"), "{list}");
+    assert!(list.contains("1 Delver of Secrets (INR) 60\n"), "{list}");
+    let (_, said) = live.post("cy", "/api/tables", json!({})).await;
+    let pasted: Value = serde_json::from_str(&said).unwrap();
+    let pasted = pasted["table"].as_str().unwrap().to_string();
+    let deck = format!("/api/tables/{pasted}/deck");
+    let (status, said) = live.post("cy", &deck, json!({ "lists": [list] })).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(
+        table_seats(dir.path(), &pasted)[0]["deck"],
+        table_seats(dir.path(), &next)[0]["deck"]
+    );
+
+    // Cards that can't be looked up say so, and no table is left behind.
+    let mut cube = real_cube(4);
+    for pack in cube["packs"].as_array_mut().unwrap() {
+        pack["cards"][0]["name"] = json!("Unreachable Card");
+        pack["cards"][0]["number"] = json!("999");
+    }
+    let body = json!({ "cube": cube, "settings": settings(2, None, "random", "dealt") });
+    let (_, said) = live.post("ann", "/api/drafts", body).await;
+    let made: Value = serde_json::from_str(&said).unwrap();
+    let lost = made["draft"].as_str().unwrap().to_string();
+    assert_eq!(live.join("bo", &lost).await.0, 200);
+    let path = format!("/api/drafts/{lost}/table");
+    for _ in 0..2 {
+        let (status, said) = live.post("ann", &path, json!({})).await;
+        assert_eq!(
+            (status, &*said),
+            (502, "Scryfall can't be reached. Try again.")
+        );
+        assert!(!live.open_table("ann", &lost).await);
+    }
+    live.stop().await;
+}
+
+#[tokio::test]
+async fn the_host_starts_a_finished_draft_again_with_everyones_seat_held() {
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(Hands::default());
+    let live = Live::start(dir.path(), &clock, true).await;
+    let draft = live
+        .create("ann", 5, settings(2, None, "random", "first"))
+        .await;
+    assert_eq!(live.join("bo", &draft).await.0, 200);
+    let waiting = async |who: &str| {
+        let (_, said) = live.get(who, "/api/me").await;
+        serde_json::from_str::<Value>(&said).unwrap()["drafts"].clone()
+    };
+    assert_eq!(waiting("ann").await, 1);
+    assert_eq!(waiting("eve").await, 0);
+    let again = format!("/api/drafts/{draft}/again");
+    assert_eq!(live.post("ann", &again, json!({})).await.0, 409);
+    for who in ["ann", "bo", "ann", "bo"] {
+        let view = live.see(who, &draft).await;
+        let take = json!({ "take": free_pack(&view) });
+        assert_eq!(live.make(who, &draft, take).await.0, 200);
+    }
+    // Finished drafts are not counted.
+    assert_eq!(waiting("ann").await, 0);
+
+    assert_eq!(live.post("bo", &again, json!({})).await.0, 403);
+    let (status, said) = live.post("ann", &again, json!({})).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(live.post("ann", &again, json!({})).await.1, said);
+    let next = serde_json::from_str::<Value>(&said).unwrap()["draft"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (old, new) = (live.see("bo", &draft).await, live.see("bo", &next).await);
+    assert_eq!(old["next"], next.as_str());
+    for same in ["settings", "cube", "seats", "you"] {
+        assert_eq!(new[same], old[same], "{same}");
+    }
+    assert_eq!(
+        (&new["taken"], &new["waiting"]),
+        (&json!([]), &json!([0, 1]))
+    );
+    assert_eq!(waiting("bo").await, 1);
+    // A seat nobody takes up is freed, as in any draft.
+    let free = format!("/api/drafts/{next}/free");
+    assert_eq!(live.post("ann", &free, json!({ "seat": 1 })).await.0, 200);
     live.stop().await;
 }

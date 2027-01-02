@@ -792,7 +792,7 @@ async fn without_sign_in_a_browser_is_a_person_and_other_sites_are_refused() {
     assert!(!page.headers.contains_key("set-cookie"));
     assert_eq!(
         get(addr, "/api/me", &headers).await.body,
-        r#"{"deckdumpster":null,"table":null}"#
+        r#"{"deckdumpster":null,"table":null,"drafts":0}"#
     );
 
     let made = post(addr, "/api/tables", &headers, json!({})).await;

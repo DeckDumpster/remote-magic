@@ -2,6 +2,7 @@
 //! taken, so that nothing else is kept.
 
 use std::collections::HashSet;
+use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
@@ -49,6 +50,22 @@ pub struct Card {
     // Said to be `null` where there is none, never left out.
     #[serde(deserialize_with = "Option::deserialize")]
     pub back: Option<String>,
+}
+
+/// The packs as one deck list, as a deck box takes it, and how many cards it asks for. Each card
+/// is its own printing, by set and number, and only as many as may be dealt.
+pub(crate) fn list(packs: &[&Pack]) -> (u32, String) {
+    let cards = packs.iter().flat_map(|p| &p.cards).filter(|c| c.deal > 0);
+    let mut count: u32 = 0;
+    let mut text = String::new();
+    for card in cards {
+        count = count.saturating_add(card.deal);
+        // A card of two faces is listed by its front.
+        let name = card.name.split("//").next().unwrap_or_default().trim();
+        let set = card.set.to_uppercase();
+        let _ = writeln!(text, "{} {name} ({set}) {}", card.deal, card.number);
+    }
+    (count, text)
 }
 
 impl Cube {

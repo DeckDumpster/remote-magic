@@ -131,11 +131,12 @@ Your own player's `tokens` fact, which no other seat is sent, lists what your de
 
 Response (`200 OK`):
 ```json
-{ "deckdumpster": "https://deckdumpster.example", "table": "/table/<join_id>" }
+{ "deckdumpster": "https://deckdumpster.example", "table": "/table/<join_id>", "drafts": 1 }
 ```
 `deckdumpster` is the address decks are read from, or `null` where none is set. `table` is the link
 of the waiting table the caller had open last (took a seat at, or opened a connection to), of those
-they have a seat at, or `null` where they have a seat at none.
+they have a seat at, or `null` where they have a seat at none. `drafts` is how many drafts wait for a
+move by the caller, finished ones not among them; it is left out where there is no drafting.
 
 ### Create a table
 
@@ -164,7 +165,8 @@ Creates a lobby table seated with the creator at seat `0`, at 20 life.
 The life is set by the deck of the seat that created the table, each time that seat is given or loses
 one, until the game begins: with one list, `commander` is 40, `brawl` 25 and any other `format` 20;
 with no `format`, a deck with a commander is 40 and any other 20. Two lists, or no deck, are 20. No
-other seat's deck changes it. Once that seat is left, the life stays as it was.
+other seat's deck changes it. Once that seat is left, the life stays as it was. A draft's table
+(see "Take a draft to the table") keeps the life chosen when it was opened.
 
 ### How long a table waits
 
@@ -366,6 +368,60 @@ Response (`200 OK`):
 
 Returns `403 Forbidden` without a seat here and `409 Conflict` if fewer than two players are
 seated, a seat has no deck, or the game has already begun. Connected sockets receive a `snapshot` message.
+
+## Drafts at the table
+
+These are missing (`404`) where drafting is off, as all of drafting's addresses are.
+
+### What a finished draft says
+
+Once a draft is over, what each seat is sent of it (by `GET /api/drafts/{draft}` and its socket) also
+has every player's deck, and, once the host has started it again, the new draft's id:
+
+```json
+{ "decks": [{ "seat": 0, "cards": 40, "list": "8 Plains (MDD) 292\n1 Serra Angel (FDN) 740\n" }],
+  "next": "<draft id>" }
+```
+
+`list` is the whole deck, as the deck box takes it: each card by the cube's printing, as many as the
+cube may deal, a card of two faces by its front. `cards` is how many it asks for.
+
+### Take a draft to the table
+
+`POST /api/drafts/{draft}/table`, for the caller's own seat of a finished draft.
+
+```json
+{ "life": 20 }
+```
+
+Seats the caller at the draft's table with the deck they drafted, and answers
+`{ "join_link": "/table/<join_id>" }`. Where no table of the draft waits for its game, one is opened,
+with every player's deck looked up; of two asking at once, one opens it and both get it. `life`, 1 to
+999 and 20 where left out, is what every player starts with; it counts only where this opens the
+table. No deck given later changes it.
+
+The caller's seat at the table has the number of their seat in the draft and its name. A browser that
+had another seat there is taken out of it. A seat the caller holds at another table is kept.
+
+Seats at a draft's table are kept for its players. Joining by the link gives a player their kept
+seat with their deck; anyone else gets a seat no player of the draft needs, or is refused with
+`409 Conflict`. Otherwise the table is as any other. Once its game has begun, or it is gone, the next
+asking opens another.
+
+`403 Forbidden` without a seat in the draft, `404 Not Found`, `409 Conflict` while the draft is not
+over, `400 Bad Request` for another life, and `502 Bad Gateway` where the cards can't be looked up,
+after which it may be asked again.
+
+`GET /api/drafts/{draft}/table` answers `{ "open": true }` while a table of the draft waits for its
+game.
+
+### Draft again
+
+`POST /api/drafts/{draft}/again`, for the host of a finished draft. No body. Starts a draft with the
+same cube and settings, and every player's seat held for them under their name, and answers
+`{ "draft": "<id>" }`. Asked again, it answers with the same one. With sign-in each other player's
+browser takes its seat by joining with it. The host can free a seat, as in any draft. `403 Forbidden`
+from any other seat, `409 Conflict` while the draft is not over.
 
 ## WebSocket
 
