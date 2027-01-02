@@ -8,9 +8,9 @@ const sizes = new Map(); // the card size each arranged board was last drawn at
 // board the way its own player sees it, and for one in a spread pile also where it is spread to.
 export const spots = new Map();
 
-// Identical lands and tokens share one place. A face-down card never piles.
+// Lands of one name and identical tokens share one place. A face-down card never piles.
 const pilable = (c) => (c.token || c.land) && !c.down && !c.worn.length && !c.blocking && !c.blocked;
-const likeness = (c) => JSON.stringify([c.at, c.name, c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.markKeys, c.typeKeys, c.note, c.base, c.target, c.token]);
+const likeness = (c) => JSON.stringify([c.at, c.name, c.token && c.art, c.owner, c.tapped, c.counters, c.damage, c.boost, c.markKeys, c.typeKeys, c.note, c.base, c.target, c.token]);
 
 // This seat's cards on the battlefield as [key, html]. `mine` is the board of the one looking: every
 // other is turned to face them, so that its front row is nearest the middle.

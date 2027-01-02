@@ -89,13 +89,18 @@ const given = (c) =>
     return each ? sum.map((x, i) => x + each[i] * n) : sum;
   }, [0, 0]);
 
+export const sign = (n) => (n < 0 ? "−" : "+") + Math.abs(n);
+
+// What counters and this turn's changes add to power and toughness, whether or not the card has any.
+export const gained = (c) => given(c).map((n, i) => n + c.boost[i]);
+
 // What the power and toughness come to, from everything the players have put on the card.
 export function size(c) {
   if (!c.base) return null;
-  const more = given(c);
-  const now = c.base.map((x, i) => (parseInt(x) || 0) + more[i] + c.boost[i]);
+  const more = gained(c);
+  const now = c.base.map((x, i) => (parseInt(x) || 0) + more[i]);
   const printed = c.printed.map((x) => parseInt(x) || 0);
-  const plain = !more.some(Boolean) && !c.boost[0] && !c.boost[1] && !c.setByHand;
+  const plain = !given(c).some(Boolean) && !c.boost[0] && !c.boost[1] && !c.setByHand;
   return { text: plain ? c.base : now, now, way: plain ? 0 : Math.sign(now[0] + now[1] - printed[0] - printed[1]) };
 }
 
@@ -126,7 +131,7 @@ export function pile(view, zone, seat) {
 // Everything that is going on with a card, in words: each small badge has its line here.
 export function story(view, c) {
   const lines = [], pt = size(c), add = (text, cls = "") => lines.push(`<li class="${cls}">${esc(text)}</li>`);
-  const sign = (n) => (n < 0 ? "−" : "+") + Math.abs(n), boosted = c.boost.some(Boolean);
+  const boosted = c.boost.some(Boolean);
   const counted = given(c).some(Boolean);
   if (pt && (pt.way || counted || c.setByHand || c.damage || boosted)) add(`${pt.now.join("/")}${c.printed[0] != null ? ` (printed ${c.printed.join("/")})` : ""}`, "h");
   if (c.known) add(c.known, "h");
