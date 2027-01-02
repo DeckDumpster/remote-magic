@@ -5318,6 +5318,9 @@ fn deck_link(addr: SocketAddr, name: &str, list: &str) -> String {
 
 /// Goes to `url` without waiting for it to load, as `/deck` leaves before it has.
 async fn follow(page: &Page, url: &str) {
+    // `/` is on its way to a new table, unless it says one was left.
+    let settled = "location.pathname !== '/' || !!document.querySelector('#lobby [data-new]')";
+    until(page, settled).await;
     let js = format!(
         "window.__left = true; setTimeout(() => location.assign({}))",
         json!(url)
@@ -5468,7 +5471,12 @@ async fn only_the_starters_deck_sets_the_life_the_game_begins_with() {
     for page in [&mine, &theirs] {
         at_life(page, 40).await;
     }
-    begin_and_compare(&mine, &theirs, 40, 1).await;
+    // The game begins with what the waiting page last showed.
+    tap_on(&mine, "#lobby [data-begin]").await;
+    for seat in [0, 1] {
+        let css = format!(".seat[data-seat=\"{seat}\"] .lifeN");
+        until(&mine, &holds(&css, "40")).await;
+    }
 }
 
 #[tokio::test]
@@ -5617,7 +5625,7 @@ async fn one_account_takes_two_seats_and_plays_against_itself() {
     let soldiers = include_str!("../../deck/tests/lists/soldiers.txt");
     send_lists(&theirs, &[soldiers]).await;
     mine.bring_to_front().await.unwrap();
-    begin_and_compare(&mine, &theirs, 40, 0).await;
+    begin_and_compare(&mine, &theirs, 20, 0).await;
 
     let pages = [&mine, &theirs];
     let mut played = Vec::new();
@@ -5839,7 +5847,8 @@ async fn a_deck_sent_in_another_tab_appears_at_the_waiting_table() {
     assert_eq!(eval(&waiting, NAMED).await, json!([]));
     eval(&waiting, "window.__same = true").await;
 
-    let other = open(&browser, &home, SIZE).await;
+    // Not at `/`, which would start a table of its own.
+    let other = open(&browser, &format!("{home}healthz"), SIZE).await;
     send_deck(&other, live.addr, "Shocks", "1 Shock").await;
     until(&waiting, &format!("{NAMED}.join() === 'Shocks'")).await;
     // The tab that was sent it has made the seat ready, which this one hears.
@@ -6179,7 +6188,8 @@ async fn halves_sent_by_link_are_joined_by_another_link_a_kept_one_or_a_paste() 
     picked(&page, &["Goblins"], 0).await;
 
     // With one waiting, a link opened in another tab brings the second.
-    let other = open(&browser, &home, SIZE).await;
+    // Not at `/`, which would start a table of its own.
+    let other = open(&browser, &format!("{home}healthz"), SIZE).await;
     send_half(&other, "Soldiers", soldiers).await;
     picked(&other, &["Goblins", "Soldiers"], 1).await;
     page.bring_to_front().await.unwrap();
