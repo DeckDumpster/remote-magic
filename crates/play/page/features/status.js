@@ -13,7 +13,7 @@ const has = (seat, name) => ui.view.players[seat].counters?.[name] ?? 0;
 export function tempt(seat) {
   const all = play.board(seat).filter((c) => c.creature);
   if (all.length < 2) return play.tempt(seat, all[0]?.id ?? null);
-  aim("bearer", [], "Click the creature that bears the Ring.");
+  aim("bearer", [], "Click the Ring's bearer.");
   ui.aiming.seat = seat;
 }
 export function bearer(id) {
