@@ -82,11 +82,14 @@ pub enum Action {
     Show(Show),
     /// Shuffles this seat's library.
     Shuffle(Seat),
-    /// Shuffles your hand into your library and deals you seven.
+    /// Shuffles your opening hand into your library and deals you seven, before the game begins.
     Mulligan,
     /// Says who goes first, which shuffles the libraries and deals the opening hands. Nothing else
     /// but a change of name can be done in a game from [`Table::open`] until then.
     First(Seat),
+    /// Keeps your opening hand. Turn 1 begins when every player still in has; until then only this,
+    /// a mulligan, a change of name and taking a player out can be done, and the last two put back.
+    Keep,
     Slide(Slide),
     /// Groups the cards of this seat's board by kind again.
     Tidy(Seat),
@@ -170,6 +173,9 @@ pub enum Refusal {
     NoSuchToken,
     ChooseFirst,
     AlreadyChosen,
+    KeepFirst,
+    GameBegun,
+    OutOfGame,
     EmptyName,
 }
 
@@ -206,6 +212,9 @@ impl fmt::Display for Refusal {
             Refusal::NoSuchToken => "your deck makes no such token",
             Refusal::ChooseFirst => "who goes first has not been chosen yet",
             Refusal::AlreadyChosen => "who goes first has been chosen already",
+            Refusal::KeepFirst => "not everyone has kept an opening hand yet",
+            Refusal::GameBegun => "the game has begun",
+            Refusal::OutOfGame => "you are out of the game",
             Refusal::EmptyName => "a name can't be empty",
         })
     }
@@ -402,17 +411,31 @@ impl Table {
             ..Did::default()
         };
         let result: Result<(), Refusal> = (|| {
-            // A name is not the game's, so it changes, and is put back, while the choice waits.
+            // A name is not the game's, so it changes, and is put back, before the game begins.
             let of_a_name = match &action {
-                Action::First(_) | Action::Rename(_) => true,
-                Action::Undo(undo) => matches!(
-                    self.lines.get(undo.line as usize).map(|l| &l.what),
-                    Some(What::Event(e)) if e.name == "rename"
-                ),
+                Action::Rename(_) => true,
+                Action::Undo(undo) => self
+                    .lines
+                    .get(undo.line as usize)
+                    .is_some_and(|l| matches!(&l.what, What::Event(e) if e.name == "rename")),
                 _ => false,
             };
-            if first::waiting(&after) && !of_a_name {
+            if first::waiting(&after) && !of_a_name && !matches!(action, Action::First(_)) {
                 return Err(Refusal::ChooseFirst);
+            }
+            // While the hands are kept, a player can be taken out as well. Any line so far can be
+            // asked to be put back: a name or a player is, and the others say why they stay, which
+            // lets the Undo key go on past them.
+            let of_the_hands = matches!(
+                action,
+                Action::Keep
+                    | Action::Mulligan
+                    | Action::First(_)
+                    | Action::Undo(_)
+                    | Action::Player(PlayerChange::Out { .. })
+            );
+            if first::keeping(&after) && !of_a_name && !of_the_hands {
+                return Err(Refusal::KeepFirst);
             }
             match action {
                 Action::Move(action) => {
@@ -447,6 +470,8 @@ impl Table {
                 Action::Undo(action) => {
                     did.name = "undo";
                     did.moved = Some(action.apply(&self.lines, seat, &mut after, &mut next)?);
+                    // With everyone out, whoever is put back may have kept already.
+                    did.whole = first::begin(&mut after);
                     facts.insert(undo::UNDOES.into(), fact(action.line, Known::All));
                 }
                 Action::Card(action) => {
@@ -473,7 +498,9 @@ impl Table {
                     did.changed(changed_object_ids(&self.state.until(&after)));
                     did.cards = same(action.commander().into_iter().collect());
                     did.to.push(Target::Player(target));
-                    did.whole = passed;
+                    // The player taken out may have been the last one still choosing.
+                    let out = matches!(action, PlayerChange::Out { .. });
+                    did.whole = passed || out && first::begin(&mut after);
                 }
                 Action::Rename(name) => {
                     let name = name.trim();
@@ -538,7 +565,7 @@ impl Table {
                 }
                 Action::Mulligan => {
                     did.name = "mulligan";
-                    let renewed = shuffle::mulligan(seat, &mut after, &mut next, &mut rng);
+                    let renewed = first::mulligan(seat, &mut after, &mut next, &mut rng)?;
                     did.moved = Some(renewed);
                     did.to.push(Target::Player(seat));
                 }
@@ -546,8 +573,13 @@ impl Table {
                     let winner = first::choose(first, &mut after, &mut rng)?;
                     did.name = "first_player";
                     did.to.push(Target::Player(first));
-                    did.whole = true;
                     facts.insert("winner".into(), fact(winner, Known::All));
+                }
+                Action::Keep => {
+                    did.name = "keep";
+                    did.always = first::keep(seat, &mut after)?;
+                    did.to.push(Target::Player(seat));
+                    did.whole = first::begin(&mut after);
                 }
                 Action::Slide(action) => {
                     did.name = "slide";

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use record::{Event, Object, ObjectId, Player, Seat, Seq, State, Target, What, ZoneKind};
 
 use crate::cards::{self, UNTIL_END_OF_TURN};
+use crate::first;
 use crate::forget::Lost;
 use crate::moves::{PRINTED, stack_of};
 use crate::undo::MOVED;
@@ -104,6 +105,7 @@ impl Words<'_> {
                 format!("{who} shuffled {whose} library")
             }
             "mulligan" => format!("{who} took a mulligan"),
+            "keep" => format!("{who} kept the hand"),
             "slide" => format!("{who} slid {}", self.names(&cards)),
             "tidy" => {
                 let whose = self.whose(self.event.player().unwrap_or(self.seat));
@@ -272,13 +274,26 @@ impl Words<'_> {
                 let n = delta.unsigned_abs();
                 format!("{who} {did} the tax on {} by {n}", self.names(&cards))
             }
-            "out" => match self.event.player() {
-                Some(seat) if seat == self.seat => "You are out of the game".into(),
-                seat => format!(
-                    "{} is out of the game",
-                    self.name(seat.unwrap_or(self.seat))
-                ),
-            },
+            "out" => {
+                let out = self.event.player().unwrap_or(self.seat);
+                let told = if out == self.seat {
+                    "You are out of the game".into()
+                } else {
+                    format!("{} is out of the game", self.name(out))
+                };
+                // Who was to go first may be the one taken out, before the game began.
+                let first = match first::starts(&self.after) {
+                    None => self.after.moment.active.filter(|_| self.began()),
+                    first => first,
+                };
+                match first {
+                    Some(first) if first::starts(&self.before) == Some(out) && first != out => {
+                        let s = if first == self.seat { "" } else { "es" };
+                        format!("{told}; {} now go{s} first", self.player(first))
+                    }
+                    _ => told,
+                }
+            }
             "rename" => {
                 let seat = self.event.player().unwrap_or(self.seat);
                 let now = self.name(seat);
@@ -318,6 +333,11 @@ impl Words<'_> {
             }
             other => format!("{who}: {other}"),
         }
+    }
+
+    /// Whether this line began the game.
+    fn began(&self) -> bool {
+        first::keeping(&self.before) && !first::keeping(&self.after)
     }
 
     /// What was chosen, and for whom if the winner of the roll did not choose it.

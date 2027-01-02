@@ -6,6 +6,14 @@ use record::{Seat, State, ZoneKind};
 
 use crate::cards::{self, BOOST, DOES_NOT_UNTAP, FRESH, UNTIL_END_OF_TURN};
 
+/// The first player still in the game, going round the table from `start`.
+pub(crate) fn still_in(state: &State, start: Seat) -> Option<Seat> {
+    let seats = state.players.len() as Seat;
+    (0..seats)
+        .map(|offset| (start + offset) % seats)
+        .find(|seat| state.players.get(seat).is_some_and(|p| !p.out))
+}
+
 /// Advances to the next player still in the game. Returns `None` if no players remain.
 pub(crate) fn advance(state: &mut State) -> Option<Seat> {
     let seats = state.players.len() as Seat;
@@ -13,9 +21,7 @@ pub(crate) fn advance(state: &mut State) -> Option<Seat> {
         return None;
     }
     let start = state.moment.active.map_or(0, |active| (active + 1) % seats);
-    let next = (0..seats)
-        .map(|offset| (start + offset) % seats)
-        .find(|seat| state.players.get(seat).is_some_and(|p| !p.out))?;
+    let next = still_in(state, start)?;
 
     state.moment.turn += 1;
     state.moment.active = Some(next);
