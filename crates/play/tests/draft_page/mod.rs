@@ -1,0 +1,513 @@
+//! The drafting pages in a real browser, each with a stand-in deckdumpster.
+
+use super::*;
+
+const DESKTOP: [u32; 2] = [1280, 860];
+const PHONE: [u32; 2] = [390, 844];
+
+/// Takes a pack the page may take, once its dialog is open.
+const TAKE: &str = "#pack [data-take]:not(:disabled)";
+const TAKEN: &str = ".board .pack.took";
+const OVER: &str = "document.querySelector('.turn')?.textContent === 'Everyone has their packs'";
+
+fn says(css: &str, words: &str) -> String {
+    holds(css, words)
+}
+
+fn counts(css: &str, n: usize) -> String {
+    format!("document.querySelectorAll(`{css}`).length === {n}")
+}
+
+fn setting(key: &str, value: &str) -> String {
+    format!("#app [data-key=\"{key}:{value}\"]")
+}
+
+/// Clicks what `css` finds, scrolled to where a person would see it.
+async fn tap(page: &Page, css: &str) {
+    until(page, &there(css)).await;
+    let js = format!("document.querySelector(`{css}`).scrollIntoView({{ block: 'nearest' }})");
+    eval(page, &js).await;
+    tap_on(page, css).await;
+}
+
+/// A stand-in, a server that reads cubes from it, and `n` browsers, the first signed in there as
+/// Ann and the second as Bo.
+async fn drafting(n: usize) -> (deckdumpster::StandIn, Live, Vec<Browser>) {
+    let dd = deckdumpster::StandIn::start().await;
+    let live = serve_with(Some(dd.address.clone())).await;
+    let mut browsers = Vec::new();
+    for i in 0..n {
+        browsers.push(live.browser_keeping(&format!("chrome{i}")).await);
+    }
+    for (browser, who) in browsers.iter().zip(["ann", "bo"]) {
+        sign_in_there(browser, &dd, who).await;
+    }
+    (dd, live, browsers)
+}
+
+/// Starts a draft from `/draft` in `page` with these settings chosen, and gives its link.
+async fn start(page: &Page, at: SocketAddr, settings: &[(&str, &str)]) -> String {
+    visit(page, format!("http://{at}/draft").as_str()).await;
+    until(page, &there(".cube")).await;
+    for (key, value) in settings {
+        tap(page, &setting(key, value)).await;
+    }
+    tap(page, "#app [data-start]").await;
+    until(page, "location.pathname.length > '/draft/'.length").await;
+    until(page, &there(".seats")).await;
+    let link = eval(page, "location.href").await;
+    link.as_str().unwrap().to_string()
+}
+
+/// A draft with a page for each browser, every seat filled.
+async fn seated_draft(
+    at: SocketAddr,
+    browsers: &[Browser],
+    settings: &[(&str, &str)],
+    size: [u32; 2],
+) -> (Vec<Page>, String) {
+    let host = open(&browsers[0], &format!("http://{at}/draft"), size).await;
+    let link = start(&host, at, settings).await;
+    let mut pages = vec![host];
+    for browser in &browsers[1..] {
+        let page = open(browser, &link, size).await;
+        until(&page, &says(".seats", "(you)")).await;
+        pages.push(page);
+    }
+    for page in &pages {
+        until(page, &gone(".invite")).await;
+    }
+    (pages, link)
+}
+
+/// Opens the first pack on the board that nobody has, and takes it.
+async fn take(page: &Page) {
+    tap(page, ".board .pack:not(.took)").await;
+    tap(page, TAKE).await;
+}
+
+/// Takes `n` more packs, each by whoever may, and gives the seats in the order they took.
+async fn take_turns(pages: &[Page], n: usize) -> Vec<usize> {
+    let mut took = Vec::new();
+    let done = count(&pages[0], TAKEN).await as usize;
+    for pick in done..done + n {
+        let may =
+            "['Your pick', 'Take any pack'].includes(document.querySelector('.turn')?.textContent)";
+        let wait = async {
+            loop {
+                for (seat, page) in pages.iter().enumerate() {
+                    if eval(page, may).await == json!(true) {
+                        return seat;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let seat = tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .expect("nobody may take a pack");
+        take(&pages[seat]).await;
+        took.push(seat);
+        for page in pages {
+            until(page, &counts(TAKEN, pick + 1)).await;
+        }
+    }
+    took
+}
+
+/// The host marks the first `n` packs and lays them out.
+async fn lay_out(page: &Page, n: usize) {
+    until(page, &says(".turn", &format!("Choose {n} packs"))).await;
+    for pack in 1..=n {
+        tap(page, &format!(".board [data-pack=\"{pack}\"]")).await;
+        tap(page, "#pack [data-mark]").await;
+    }
+    tap(page, "#app [data-lay-out]:not(:disabled)").await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_whole_draft_each_way_with_two_players_and_with_four() {
+    let (_dd, live, browsers) = drafting(4).await;
+    // Seats as `(you, them)` count from whoever goes first, which is drawn by chance.
+    let cases: [&[(&str, &str)]; 5] = [
+        &[("how", "order"), ("order", "snake"), ("by", "random")],
+        &[("how", "order"), ("order", "turns")],
+        &[("how", "first")],
+        &[("how", "dealt")],
+        &[("how", "order"), ("order", "snake"), ("by", "host")],
+    ];
+    for players in [2, 4] {
+        for case in cases {
+            let seats = players.to_string();
+            let laid = if players == 2 { "5" } else { "9" };
+            let mut settings = vec![("seats", seats.as_str()), ("laid", laid)];
+            settings.extend(case);
+            let by_host = case.contains(&("by", "host"));
+            if !by_host && case[0] != ("how", "dealt") {
+                // The last settings are remembered, so this one is said again.
+                settings.push(("by", "random"));
+            }
+            let host = open(
+                &browsers[0],
+                &format!("http://{}/draft", live.addr),
+                DESKTOP,
+            )
+            .await;
+            let link = start(&host, live.addr, &settings).await;
+            let mut pages = vec![host];
+            if by_host {
+                lay_out(&pages[0], laid.parse().unwrap()).await;
+            }
+            for browser in &browsers[1..players] {
+                pages.push(open(browser, &link, DESKTOP).await);
+            }
+            for page in &pages {
+                until(page, &counts(".board .pack", laid.parse().unwrap())).await;
+                until(page, &gone(".invite")).await;
+            }
+            if case[0] != ("how", "dealt") {
+                let took = take_turns(&pages, players * 2).await;
+                if case[0] == ("how", "order") {
+                    let mut round = took[..players].to_vec();
+                    if case[1] == ("order", "snake") {
+                        round.reverse();
+                    }
+                    assert_eq!(took[players..], round, "{case:?}");
+                }
+            }
+            for page in &pages {
+                until(page, OVER).await;
+                until(page, &counts(".seat .slot.full", players * 2)).await;
+                assert_eq!(count(page, TAKEN).await, players as i64 * 2, "{case:?}");
+                assert_eq!(count(page, "#app [data-leave], #app [data-free]").await, 0);
+            }
+            for page in pages {
+                page.close().await.unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_draft_left_half_way_is_found_again_as_it_stands() {
+    let (_dd, live, browsers) = drafting(2).await;
+    let settings = [("seats", "2"), ("laid", "7"), ("how", "first")];
+    let (mut pages, link) = seated_draft(live.addr, &browsers, &settings, DESKTOP).await;
+    take(&pages[0]).await;
+    until(&pages[1], &counts(TAKEN, 1)).await;
+    let list = format!("http://{}/draft", live.addr);
+    visit(&pages[0], list.as_str()).await;
+    take(&pages[1]).await;
+    until(&pages[1], &counts(TAKEN, 2)).await;
+
+    // Back at the start, the draft is listed as waiting for this player, and the settings are as left.
+    let host = open(&browsers[0], &list, DESKTOP).await;
+    pages[0].clone().close().await.unwrap();
+    until(
+        &host,
+        &says(".drafts .under", "Sample packs · Player 1, Player 2"),
+    )
+    .await;
+    until(&host, &says(".drafts .under .mine", "Your move")).await;
+    for (key, value) in settings {
+        let pressed = format!("{}[aria-pressed=\"true\"]", setting(key, value));
+        until(&host, &there(&pressed)).await;
+    }
+    tap(&host, ".drafts .under").await;
+    until(&host, &format!("location.href === `{link}`")).await;
+    until(&host, &counts(TAKEN, 2)).await;
+    pages[0] = host;
+    take_turns(&pages, 2).await;
+    visit(&pages[0], list.as_str()).await;
+    until(&pages[0], &says(".drafts .under", "Done")).await;
+}
+
+/// Keeps `window.deaf` pages from hearing their socket.
+const DEAF: &str = "const Real = WebSocket; window.WebSocket = class extends Real { set onmessage(f) { super.onmessage = f && ((e) => { if (!window.deaf) f(e); }); } };";
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn of_two_browsers_taking_one_pack_the_second_is_told_it_has_gone() {
+    let (_dd, live, browsers) = drafting(2).await;
+    let host = open(
+        &browsers[0],
+        &format!("http://{}/draft", live.addr),
+        DESKTOP,
+    )
+    .await;
+    let link = start(&host, live.addr, &[("how", "first")]).await;
+    let other = browsers[1].new_page("about:blank").await.unwrap();
+    other.evaluate_on_new_document(DEAF).await.unwrap();
+    visit(&other, link.as_str()).await;
+    until(&host, &gone(".invite")).await;
+
+    // Both have the pack open, and the second has not heard of the first's taking it.
+    tap(&other, ".board .pack").await;
+    until(&other, &there(TAKE)).await;
+    eval(&other, "window.deaf = true").await;
+    take(&host).await;
+    until(&host, &counts(TAKEN, 1)).await;
+    tap(&other, TAKE).await;
+    until(&other, &says("#toast", "that pack has been taken")).await;
+    assert_eq!(count(&host, ".seat[data-seat=\"1\"] .slot.full").await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_cube_says_why_it_cannot_be_drafted_and_so_does_a_deckdumpster() {
+    let (dd, live, browsers) = drafting(1).await;
+    let list = format!("http://{}/draft", live.addr);
+    let page = open(&browsers[0], &list, DESKTOP).await;
+    // Cubes with no packs are left out, and a picture is of the rarest card that is no basic land.
+    until(&page, &counts(".cube", 2)).await;
+    until(&page, &says(".cube", "10 packs of 20")).await;
+    let art =
+        "document.querySelector('.cube i').style.backgroundImage.includes('art_crop/1-angel')";
+    until(&page, art).await;
+    tap(&page, &setting("seats", "4")).await;
+    tap(&page, &setting("laid", "5")).await;
+    until(&page, &says(".refused", "lay out at least 8")).await;
+    until(&page, &there("#app [data-start]:disabled")).await;
+    tap(&page, &setting("seats", "2")).await;
+    tap(&page, &setting("cube", "2")).await;
+    until(&page, &says(".refused", "needs at least 4; it has 3")).await;
+    until(&page, &there("#app [data-start]:disabled")).await;
+    // No number the cube does not have.
+    assert_eq!(count(&page, "#app [data-set=\"laid\"]").await, 1);
+
+    // Signed out, it says so, and reads the cubes once signed in.
+    let signed_out = live.browser_keeping("signed-out").await;
+    let page = open(&signed_out, &list, DESKTOP).await;
+    until(&page, &says(".said", "Sign in to deckdumpster")).await;
+    tap(&page, "#app [data-signin]").await;
+    dd.signed_in().await;
+    page.bring_to_front().await.unwrap();
+    until(&page, &there(".cube")).await;
+
+    // An address that answers nothing: its port is held, and each connection closed as it arrives.
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let absent = format!("http://{}", closed.local_addr().unwrap());
+    tokio::spawn(async move { while closed.accept().await.is_ok() {} });
+    let unreached = "deckdumpster can't be reached.";
+    let cases = [
+        (Some(absent), None, unreached),
+        (Some(dd.address.clone()), Some("broken"), unreached),
+        (Some(dd.address.clone()), Some("outsider"), unreached),
+        (
+            Some(dd.address.clone()),
+            Some("new"),
+            "You have no cubes in deckdumpster yet.",
+        ),
+        (
+            Some(dd.address.clone()),
+            Some("bo"),
+            "None of your cubes in deckdumpster has packs.",
+        ),
+        (None, None, "No deckdumpster is set up here"),
+    ];
+    for (n, (address, who, line)) in cases.into_iter().enumerate() {
+        let live = serve_with(address).await;
+        let browser = live.browser().await;
+        if let Some(who) = who {
+            sign_in_there(&browser, &dd, who).await;
+        }
+        let page = open(&browser, &format!("http://{}/draft", live.addr), DESKTOP).await;
+        until(&page, &says(".said", line)).await;
+        assert_eq!(
+            count(&page, ".cube, #app [data-start]").await,
+            0,
+            "case {n}"
+        );
+    }
+}
+
+/// Nothing goes off to the side.
+const NARROW: &str = "document.documentElement.scrollWidth <= innerWidth";
+
+/// How many of what `css` finds are wholly in the first screen.
+fn on_screen(css: &str) -> String {
+    format!(
+        "[...document.querySelectorAll(`{css}`)].filter((e) => {{ const r = e.getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; }}).length"
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_board_fits_a_desktop_and_a_phone() {
+    let (_dd, live, browsers) = drafting(4).await;
+    for players in [2, 4] {
+        let seats = players.to_string();
+        let laid = if players == 2 { "5" } else { "9" };
+        let settings = [("seats", seats.as_str()), ("laid", laid), ("how", "order")];
+        let (pages, _) = seated_draft(live.addr, &browsers[..players], &settings, DESKTOP).await;
+        let page = &pages[0];
+        assert_eq!(number(page, &on_screen(".seat")).await, players as i64);
+        if players == 2 {
+            assert_eq!(number(page, &on_screen(".board .pack")).await, 5);
+        }
+        let screen = SetDeviceMetricsOverrideParams::new(PHONE[0], PHONE[1], 1.0, false);
+        page.execute(screen).await.unwrap();
+        until(page, "innerWidth === 390").await;
+        assert_eq!(eval(page, NARROW).await, json!(true));
+        let shown = number(page, &on_screen(".board .pack")).await;
+        assert!(shown >= 4, "{players} players: {shown} packs");
+        tap(page, ".board .pack").await;
+        until(page, &there("#pack[open] .card")).await;
+        assert_eq!(number(page, &on_screen("#pack .df button")).await, 2);
+        assert_eq!(eval(page, NARROW).await, json!(true));
+        for page in pages {
+            page.close().await.unwrap();
+        }
+    }
+    let page = open(&browsers[0], &format!("http://{}/draft", live.addr), PHONE).await;
+    until(&page, &there(".cube")).await;
+    until(&page, &there(".drafts .under")).await;
+    assert_eq!(eval(&page, NARROW).await, json!(true));
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_host_frees_a_seat_for_another_and_a_player_leaves() {
+    let (_dd, live, browsers) = drafting(3).await;
+    let host = open(
+        &browsers[0],
+        &format!("http://{}/draft", live.addr),
+        DESKTOP,
+    )
+    .await;
+    let link = start(&host, live.addr, &[("seats", "2")]).await;
+    // Until the host is joined, the link is there to send.
+    until(&host, &there(".invite input")).await;
+    let bo = open(&browsers[1], &link, DESKTOP).await;
+    until(&host, &says(".seat[data-seat=\"1\"]", "Player 2")).await;
+
+    // Asked once, and saying no changes nothing.
+    tap(&host, "#app [data-free=\"1\"]").await;
+    tap(&host, "#ask [data-no]").await;
+    tap(&host, "#app [data-free=\"1\"]").await;
+    tap(&host, "#ask [data-yes]").await;
+    until(&bo, &says("[role=alert]", "no longer have a seat")).await;
+    until(&host, &says(".seat[data-seat=\"1\"]", "Nobody yet")).await;
+
+    let cy = open(&browsers[2], &link, DESKTOP).await;
+    until(&cy, &says(".seat[data-seat=\"1\"]", "(you)")).await;
+    until(&host, &says(".seat[data-seat=\"1\"]", "Player 2")).await;
+    tap(&cy, "#app [data-leave]").await;
+    tap(&cy, "#ask [data-yes]").await;
+    until(&cy, "location.pathname === '/draft'").await;
+    until(&host, &says(".seat[data-seat=\"1\"]", "Nobody yet")).await;
+    until(&host, &there(".invite input")).await;
+}
+
+/// The server's clock, stopped at a time the test names.
+struct Stopped(Duration);
+
+impl play::Clock for Stopped {
+    fn now(&self) -> Duration {
+        self.0
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn from_a_week_before_a_draft_is_deleted_its_page_says_when() {
+    // 1 December 2026, noon: the draft goes 60 days after, on 30 January.
+    const MADE: u64 = 1_796_126_400;
+    const DAY: u64 = 86_400;
+    let dd = deckdumpster::StandIn::start().await;
+    let dir = TempDir::new().unwrap();
+    let (server, _) = Server::open(Config {
+        dir: dir.path().join("games"),
+        seed: Some(1),
+        clock: Arc::new(Stopped(Duration::from_secs(MADE))),
+        deckdumpster: Some(dd.address.clone()),
+        ..Config::default()
+    })
+    .unwrap();
+    let listener = server
+        .bind(parse_listen_addr("127.0.0.1", 0).unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(server.serve(listener));
+    let browser = browser_in(dir.path().join("chrome")).await;
+    sign_in_there(&browser, &dd, "ann").await;
+
+    for (days, told) in [(52, false), (54, true)] {
+        let page = browser.new_page("about:blank").await.unwrap();
+        let today = (MADE + days * DAY) * 1000;
+        page.evaluate_on_new_document(format!("window.today = () => {today}"))
+            .await
+            .unwrap();
+        start(&page, addr, &[]).await;
+        assert_eq!(
+            count(&page, ".soon").await,
+            i64::from(told),
+            "{days} days on"
+        );
+        if told {
+            until(&page, &says(".soon", "deleted on January 30")).await;
+        }
+        page.close().await.unwrap();
+    }
+}
+
+/// A key as a keyboard sends it, which moves the focus and presses buttons.
+async fn key(page: &Page, name: &str, code: i64, text: &str) {
+    for kind in [DispatchKeyEventType::KeyDown, DispatchKeyEventType::KeyUp] {
+        let mut event = DispatchKeyEventParams::builder()
+            .r#type(kind.clone())
+            .key(name)
+            .code(name)
+            .windows_virtual_key_code(code);
+        if kind == DispatchKeyEventType::KeyDown && !text.is_empty() {
+            event = event.text(text);
+        }
+        page.execute(event.build().unwrap()).await.unwrap();
+    }
+}
+
+/// Presses Tab until `css` has the focus.
+async fn tab_to(page: &Page, css: &str) {
+    let there = format!("document.activeElement.matches(`{css}`)");
+    for _ in 0..60 {
+        if eval(page, &there).await == json!(true) {
+            return;
+        }
+        key(page, "Tab", 9, "").await;
+    }
+    panic!("never reached {css}");
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_pack_is_taken_by_keyboard_alone_and_by_touch() {
+    let (_dd, live, browsers) = drafting(2).await;
+    let (pages, _) = seated_draft(live.addr, &browsers, &[("how", "first")], DESKTOP).await;
+
+    let page = &pages[0];
+    page.bring_to_front().await.unwrap();
+    tab_to(page, ".board .pack").await;
+    key(page, "Enter", 13, "\r").await;
+    until(page, &there("#pack[open]")).await;
+    tab_to(page, TAKE).await;
+    key(page, "Enter", 13, "\r").await;
+    until(page, &counts(".seat[data-seat=\"0\"] .slot.full", 1)).await;
+    // The keyboard is where it was.
+    until(page, "document.activeElement.matches('.pack.took')").await;
+
+    let page = &pages[1];
+    page.execute(SetTouchEmulationEnabledParams::new(true))
+        .await
+        .unwrap();
+    page.bring_to_front().await.unwrap();
+    until(page, &counts(TAKEN, 1)).await;
+    for css in [".board .pack:not(.took)", TAKE] {
+        until(page, &there(css)).await;
+        finger_down(page, centre(page, css).await).await;
+        finger_up(page).await;
+    }
+    until(page, &counts(".seat[data-seat=\"1\"] .slot.full", 1)).await;
+}

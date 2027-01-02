@@ -318,7 +318,11 @@ impl Server {
 
     /// The routes, refusing any site but `own`.
     fn router(&self, own: Own) -> Router {
-        let routes = mounted(account_routes()).with_state(self.clone());
+        let mut routes = mounted(account_routes());
+        if self.inner.drafts.is_some() {
+            routes = routes.merge(mounted(draft_pages()));
+        }
+        let routes = routes.with_state(self.clone());
         let routes = match &self.inner.drafts {
             Some(drafts) => {
                 let drafting = drafts::router().with_state(drafts.clone());
@@ -346,6 +350,9 @@ impl Server {
         // Where drafting is off its addresses are missing to everyone, signed in or not.
         if self.inner.drafts.is_none() {
             let missing = any(|| async { StatusCode::NOT_FOUND });
+            for (path, _) in draft_pages() {
+                open = open.route(path, missing.clone());
+            }
             open = open
                 .route("/api/drafts", missing.clone())
                 .route("/api/drafts/{*rest}", missing);
@@ -481,6 +488,14 @@ fn account_routes() -> Vec<Route> {
     ]
 }
 
+/// Drafting's pages, which need an account too and are missing where drafting is off.
+fn draft_pages() -> Vec<Route> {
+    vec![
+        ("/draft", get(serve_draft)),
+        ("/draft/{draft}", get(serve_draft)),
+    ]
+}
+
 /// The routes that never need one.
 fn open_routes() -> Vec<Route> {
     vec![
@@ -548,6 +563,10 @@ async fn serve_page(asked: HeaderMap) -> Response {
 
 async fn serve_file(AxumPath(file): AxumPath<String>, asked: HeaderMap) -> Response {
     page_file(&file, &asked)
+}
+
+async fn serve_draft(asked: HeaderMap) -> Response {
+    page_file("draft/index.html", &asked)
 }
 
 async fn serve_deck(asked: HeaderMap) -> Response {

@@ -1,5 +1,5 @@
-//! A stand-in deckdumpster at an origin of its own: its sign-in, and the decks of whoever is signed
-//! in there, as the contract gives them.
+//! A stand-in deckdumpster at an origin of its own: its sign-in, and the decks and cubes of whoever
+//! is signed in there, as the contract gives them.
 
 use axum::Json;
 use axum::Router;
@@ -28,6 +28,8 @@ impl StandIn {
             .route("/auth/login", get(login))
             .route("/api/play/decks", get(decks))
             .route("/api/play/decks/{id}", get(deck))
+            .route("/api/play/cubes", get(cubes))
+            .route("/api/play/cubes/{id}", get(cube))
             .with_state(logins);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
@@ -146,5 +148,64 @@ async fn deck(Path(id): Path<u32>, headers: HeaderMap) -> Response {
             deck["half"] = json!(id != 23);
         }
         Json(deck).into_response()
+    })
+}
+
+/// The cubes, by id: its name, how many packs it has and how many cards it holds in none.
+const CUBES: [(u64, &str, u64, u64); 3] = [
+    (1, "Sample packs", 10, 0),
+    (2, "Small", 3, 0),
+    (3, "Singles", 0, 300),
+];
+
+async fn cubes(headers: HeaderMap) -> Response {
+    answer(&headers, |who| {
+        let cubes: &[_] = match who {
+            "ann" => &CUBES,
+            // Nothing to draft packs from.
+            "bo" => &CUBES[2..],
+            "broken" => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            _ => &[],
+        };
+        let listed = cubes.iter().map(|&(id, name, packs, cards)| {
+            json!({ "id": id, "name": name, "packs": packs, "cards": cards })
+        });
+        Json(listed.collect::<Vec<_>>()).into_response()
+    })
+}
+
+/// A card of a pack, whose picture is named for it and is nowhere to be had.
+fn card(pack: u64, name: &str, rarity: &str, kind: &str, copies: u32) -> Value {
+    json!({
+        "printing": format!("{pack}-{name}"), "finish": "nonfoil", "count": copies,
+        "deal": copies, "name": format!("{name} {pack}"), "set": "isd", "number": "1",
+        "rarity": rarity, "type": kind, "cost": "{W}", "value": 1, "colors": ["W"],
+        "picture": format!("https://cards.example/normal/{pack}-{name}.jpg"), "back": null,
+    })
+}
+
+async fn cube(Path(id): Path<u64>, headers: HeaderMap) -> Response {
+    answer(&headers, |_| {
+        let Some(&(_, name, packs, _)) = CUBES.iter().find(|c| c.0 == id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let packs: Vec<_> = (1..=packs)
+            .map(|n| {
+                let cards = [
+                    card(n, "plains", "mythic", "Basic Land — Plains", 8),
+                    card(n, "squire", "common", "Creature — Human", 9),
+                    card(n, "angel", "rare", "Creature — Angel", 1),
+                    card(n, "demon", "rare", "Creature — Demon", 1),
+                    card(n, "smite", "uncommon", "Instant", 1),
+                ];
+                json!({
+                    "id": n, "name": format!("Pack {n} <b>"),
+                    "description": "Twelve cards led by an angel, and eight Plains to go with them.",
+                    "cards": cards,
+                })
+            })
+            .collect();
+        Json(json!({ "id": id, "name": name, "order": "rarity", "packs": packs, "cards": [] }))
+            .into_response()
     })
 }
