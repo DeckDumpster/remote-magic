@@ -50,12 +50,15 @@ function follow(event) {
 }
 hand.addEventListener("pointerenter", follow);
 hand.addEventListener("pointermove", follow);
-hand.addEventListener("pointerleave", () => {
+function leave() {
   if (moving) return;
   rest();
   over?.classList.remove("over");
   over = undefined;
-});
+}
+hand.addEventListener("pointerleave", leave);
+// A browser says nothing of leaving if the pointer goes before it has seen the hand drawn again under it.
+addEventListener("pointermove", (e) => hand.contains(e.target) || leave());
 
 // A card moved along the hand: its id, and the order the hand would have if it were let go now. Its place is a gap that
 // goes with it, and the row stands for that place as it does for a card pointed at.

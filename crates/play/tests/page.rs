@@ -7279,6 +7279,18 @@ async fn a_card_let_go_in_the_hand_is_the_one_up_until_the_pointer_goes_on() {
             rearrange(&page, 2, 1).await;
         }
     }
+
+    // Gone from the hand without the browser saying so, the pointer reaches for any card afresh.
+    eval(&page, "document.querySelector('#hand').addEventListener('pointerleave', (e) => e.stopImmediatePropagation(), true)").await;
+    let (at, off) = take(&page, 1, 30.0).await;
+    let end = Point {
+        x: middles(&page).await[4] + off,
+        y: at.y,
+    };
+    move_held(&page, end).await;
+    let_go(&page, end).await;
+    let (at, _) = take(&page, 0, 30.0).await;
+    let_go(&page, at).await;
 }
 
 #[tokio::test]
