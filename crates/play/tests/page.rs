@@ -6937,6 +6937,9 @@ async fn assert_back(page: &Page, css: &str, address: &str, served: bool) {
 async fn every_card_back_is_scryfalls_and_the_drawn_one_shows_without_it() {
     let live = serve().await;
     let mut state = dealt(2, false);
+    for seat in [0, 1, 0, 1] {
+        add(&mut state, seat, Library, "Swamp");
+    }
     let hidden = add(&mut state, 1, Battlefield, "Sol Ring");
     let exiled = add(&mut state, 1, Exile, "Sol Ring");
     for id in [hidden, exiled] {
