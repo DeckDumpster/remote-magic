@@ -977,24 +977,46 @@ async fn take_to_table(
         Ok(finished) => finished,
         Err(refused) => return *refused,
     };
-    let life = req.life.unwrap_or(opening::NO_DECK_LIFE);
-    if !(1..=999).contains(&life) {
-        return (StatusCode::BAD_REQUEST, "choose a life from 1 to 999").into_response();
-    }
-    // Waited for before looking, so that no second table is opened beside one being made.
-    let _opening = server.inner.opening.lock().await;
-    let mut room = match server.draft_table(&draft).await {
-        Some(room) => room,
-        None => match open_draft_table(&server, &draft, &finished, life).await {
-            Ok(room) => room,
-            Err(refused) => return *refused,
-        },
+    // Only opening a table needs the lock, and looks again once it has it, so that two asking at
+    // once get one.
+    let mut waiting = server.draft_table(&draft).await;
+    let _opening = match waiting {
+        Some(_) => None,
+        None => {
+            let lock = server.inner.opening.lock().await;
+            waiting = server.draft_table(&draft).await;
+            Some(lock)
+        }
     };
     let now = server.inner.clock.now();
-    if let Err(refused) = room.take_drafted(finished.you, &person, server.next_join(), now) {
-        return refusal(refused);
-    }
-    let join_link = format!("/table/{}", room.join_id);
+    let joined = server.next_join();
+    let join_id = match waiting {
+        Some(mut room) => {
+            if let Err(refused) = room.take_drafted(finished.you, &person, joined, now) {
+                return refusal(refused);
+            }
+            room.join_id.clone()
+        }
+        None => {
+            // A life counts only here, where it opens a table.
+            let life = req.life.unwrap_or(opening::NO_DECK_LIFE);
+            if !(1..=999).contains(&life) {
+                return (StatusCode::BAD_REQUEST, "choose a life from 1 to 999").into_response();
+            }
+            let mut room = match open_draft_table(&server, &draft, &finished, life).await {
+                Ok(room) => room,
+                Err(refused) => return *refused,
+            };
+            // Kept only once its first seat is saved, so that a failure leaves no table behind.
+            if let Err(refused) = room.take_drafted(finished.you, &person, joined, now) {
+                return refusal(refused);
+            }
+            let join_id = room.join_id.clone();
+            server.keep(room);
+            join_id
+        }
+    };
+    let join_link = format!("/table/{join_id}");
     Json(DraftTableResp { join_link }).into_response()
 }
 
@@ -1004,7 +1026,7 @@ async fn open_draft_table(
     draft: &str,
     finished: &Finished,
     life: i32,
-) -> Result<OwnedMutexGuard<Room>, Box<Response>> {
+) -> Result<Room, Box<Response>> {
     let scryfall = server.inner.scryfall.clone();
     let players = finished.players.clone();
     let read = tokio::task::spawn_blocking(move || {
@@ -1041,11 +1063,8 @@ async fn open_draft_table(
             players,
         }),
     };
-    let join_id = sf.join_id.clone();
-    let room = Room::new_lobby(server.inner.dir.clone(), sf, server.inner.hooks.clone());
-    server.keep(room);
-    let room = server.lock_room(&join_id).await;
-    room.ok_or_else(|| Box::new(StatusCode::INTERNAL_SERVER_ERROR.into_response()))
+    let hooks = server.inner.hooks.clone();
+    Ok(Room::new_lobby(server.inner.dir.clone(), sf, hooks))
 }
 
 fn no_seat() -> Response {

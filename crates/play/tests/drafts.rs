@@ -677,27 +677,39 @@ async fn with_drafting_off_every_address_is_404_and_its_files_are_left_alone() {
     live.stop().await;
 }
 
-/// One card of its own for each pack of [`real_cube`]: its name, set, number and picture.
-const OWN: [(&str, &str, &str); 8] = [
-    ("Youthful Knight", "eld", "37"),
-    ("Serra Angel", "fdn", "740"),
-    ("Savannah Lions", "fdn", "146"),
-    ("Pacifism", "msc", "575"),
-    ("Shock", "msc", "809"),
-    ("Raging Goblin", "oana", "43"),
-    ("Lightning Strike", "msh", "142"),
-    ("Dragon Fodder", "fdn", "535"),
-];
-const PLAINS: (&str, &str, &str) = ("Plains", "mdd", "292");
-const DELVER: (&str, &str, &str) = ("Delver of Secrets // Insectile Aberration", "inr", "60");
+/// The saved cards, each of which the stand-in Scryfall answers for.
+fn saved_cards() -> Vec<Value> {
+    serde_json::from_str(include_str!("../../deck/tests/answers.json")).unwrap()
+}
+
+/// The card of its own of the pack at `n` of [`real_cube`].
+fn own(n: usize) -> Value {
+    let creature = |c: &Value| {
+        let kind = c["type_line"].as_str().unwrap();
+        kind.starts_with("Creature") && c.get("image_uris").is_some()
+    };
+    saved_cards().into_iter().filter(creature).nth(n).unwrap()
+}
+
+fn plains() -> Value {
+    let is = |c: &Value| c["type_line"] == "Basic Land \u{2014} Plains";
+    saved_cards().into_iter().find(is).unwrap()
+}
+
+/// A card with a picture on each side.
+fn two_faced() -> Value {
+    let is = |c: &Value| !c["card_faces"][0]["image_uris"].is_null();
+    saved_cards().into_iter().find(is).unwrap()
+}
 
 /// A cube of saved cards: each pack has its own card, two Plains, and a card of two faces held
 /// twice and dealt once.
 fn real_cube(packs: usize) -> Value {
-    let card = |(name, set, number): (&str, &str, &str), count: u32, deal: u32| {
+    let card = |saved: Value, count: u32, deal: u32| {
         json!({
-            "printing": format!("{set}-{number}"), "finish": "nonfoil", "count": count,
-            "deal": deal, "name": name, "set": set, "number": number, "rarity": "common",
+            "printing": saved["id"], "finish": "nonfoil", "count": count, "deal": deal,
+            "name": saved["name"], "set": saved["set"], "number": saved["collector_number"],
+            "rarity": "common",
             "type": "Creature", "cost": "", "value": 1, "colors": [],
             "picture": "https://cards.example/a.jpg", "back": null,
         })
@@ -705,10 +717,10 @@ fn real_cube(packs: usize) -> Value {
     let packs: Vec<Value> = (0..packs)
         .map(|n| {
             let cards = [
-                card(OWN[n], 1, 1),
-                card(PLAINS, 2, 2),
-                card(DELVER, 1, 1),
-                card(DELVER, 1, 0),
+                card(own(n), 1, 1),
+                card(plains(), 2, 2),
+                card(two_faced(), 1, 1),
+                card(two_faced(), 1, 0),
             ];
             json!({ "id": n + 1, "name": pack_name(n as u64 + 1), "description": "", "cards": cards })
         })
@@ -717,11 +729,7 @@ fn real_cube(packs: usize) -> Value {
 }
 
 /// The picture of a saved card's front, which tells its printing.
-fn picture((_, set, number): (&str, &str, &str)) -> String {
-    let cards: Vec<Value> =
-        serde_json::from_str(include_str!("../../deck/tests/answers.json")).unwrap();
-    let is = |c: &&Value| c["set"] == set && c["collector_number"] == number;
-    let card = cards.iter().find(is).unwrap();
+fn picture(card: &Value) -> String {
     let pictures = match card.get("image_uris") {
         Some(pictures) => pictures,
         None => &card["card_faces"][0]["image_uris"],
@@ -799,8 +807,8 @@ fn drafted(view: &Value, seat: u64) -> Vec<String> {
     let mut pictures: Vec<String> = taken
         .filter(|t| t["seat"] == seat)
         .flat_map(|t| {
-            let own = OWN[t["pack"].as_u64().unwrap() as usize - 1];
-            [own, PLAINS, PLAINS, DELVER].map(picture)
+            let own = own(t["pack"].as_u64().unwrap() as usize - 1);
+            [own, plains(), plains(), two_faced()].map(|card| picture(&card))
         })
         .collect();
     pictures.sort();
@@ -851,6 +859,10 @@ async fn a_finished_draft_goes_to_one_table_with_each_players_deck_in_their_seat
         assert_eq!(held["seat"], seat);
         assert_eq!(held["name"], *who);
         assert_eq!(pictured(held), drafted(&view, seat as u64), "{who}");
+        // The card of two faces has its back too.
+        let back = &two_faced()["card_faces"][1]["image_uris"]["normal"];
+        let cards = held["deck"]["cards"].as_array().unwrap();
+        assert!(cards.iter().any(|e| e["card"]["back"] == *back), "{who}");
         let lobby = live.lobby(who, &table).await;
         assert_eq!(lobby["you"], seat);
         assert_eq!(lobby["life"], 30);
@@ -904,6 +916,9 @@ async fn a_table_that_has_gone_is_opened_anew_and_a_copied_list_gives_the_same_d
     assert_eq!(live.post("ann", &path, json!({ "life": 0 })).await.0, 400);
 
     let table = live.take_to_table("ann", &draft, None).await;
+    assert_eq!(live.take_to_table("bo", &draft, Some(0)).await, table);
+    let leave = format!("/api/tables/{table}/leave");
+    assert_eq!(live.post("bo", &leave, json!({})).await.0, 204);
     let leave = format!("/api/tables/{table}/leave");
     assert_eq!(live.post("ann", &leave, json!({})).await.0, 204);
     assert!(!live.open_table("ann", &draft).await);
