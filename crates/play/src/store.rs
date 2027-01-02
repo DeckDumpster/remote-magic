@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use deck::Deck;
+use drafts::saved::{replace, sync_dir};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use record::{Line, Seat, Seq, VERSION, What};
@@ -152,18 +153,9 @@ fn parse_game_id(name: &str) -> Option<u64> {
 
 /// Writes `seats` atomically via a temporary file, sync, rename and directory sync.
 pub fn write_seats(dir: &Path, seats: &SeatsFile) -> io::Result<()> {
-    let final_path = seats_path(dir, seats.id);
-    let tmp_path = dir.join(format!("{:05}.seats.json.tmp", seats.id));
     let bytes = serde_json::to_vec_pretty(seats)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    {
-        let mut f = File::create(&tmp_path)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp_path, &final_path)?;
-    sync_dir(dir)?;
-    Ok(())
+    replace(&seats_path(dir, seats.id), &bytes)
 }
 
 pub fn read_seats(dir: &Path, id: u64) -> Result<SeatsFile, String> {
@@ -462,9 +454,4 @@ pub fn clean_tmp_files(dir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
-}
-
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    let f = File::open(dir)?;
-    f.sync_all()
 }

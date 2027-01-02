@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use drafts::saved;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -40,7 +41,7 @@ pub(crate) fn stamp(home: &Path) -> PathBuf {
     state_dir(home).join("last-backup")
 }
 
-/// Every game file in `dir` by name, as a server could recover from at any moment. Scryfall's
+/// Every game and draft file in `dir` by name, as a server could recover from at any moment. Scryfall's
 /// answers and half-written `.tmp` files are left. `listed` is told after each kind is copied.
 pub fn copy_games(
     dir: &Path,
@@ -65,6 +66,17 @@ pub fn copy_games(
             }
         }
         listed(kind);
+    }
+    // A draft is one file, replaced whole.
+    for (_, path) in saved::paths(dir).map_err(at(dir))? {
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let name = path.strip_prefix(dir).unwrap_or(&path);
+                files.insert(name.display().to_string(), bytes);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(at(&path)(e)),
+        }
     }
     // A record is the whole game: what was copied of it while it was ending is left out.
     let ended: Vec<String> = files
@@ -303,8 +315,16 @@ fn games(dir: &Path) -> Result<BTreeMap<u64, Game>, String> {
     Ok(games)
 }
 
+/// The drafts in `dir` by number, writing nothing.
+fn draft_files(dir: &Path) -> Result<BTreeMap<u64, saved::File>, String> {
+    let paths = saved::paths(dir).map_err(at(dir))?;
+    let read = paths.into_iter();
+    read.map(|(number, path)| Ok((number, saved::read(&path)?)))
+        .collect()
+}
+
 /// Restores a copy into the empty folder `into` and has the server open it. Fails if the server
-/// skips a game as damaged, or if `reference`, a folder of games, does not hold the same ones.
+/// skips a game or draft as damaged, or if `reference`, a folder of them, does not hold the same ones.
 pub fn drill(
     host: &mut impl Host,
     source: &Source,
@@ -321,7 +341,7 @@ pub fn drill(
     // Read before anything is restored, so that a wrong path is not found out afterwards.
     let reference = match reference {
         Some(dir) if !dir.is_dir() => return Err(format!("{} is no folder", dir.display())),
-        Some(dir) => Some(games(dir)?),
+        Some(dir) => Some((games(dir)?, draft_files(dir)?)),
         None => None,
     };
 
@@ -372,19 +392,21 @@ pub fn drill(
 
     // Read as restored, before the server lets go of a table that has waited too long.
     let restored = games(into);
+    let drafts = draft_files(into);
     let (_, report) = Server::open(Config {
         dir: into.to_path_buf(),
         ..Config::default()
     })?;
     if !report.errors.is_empty() {
         return Err(format!(
-            "the server skips damaged games: {}",
+            "the server skips damaged games or drafts: {}",
             report.errors.join("; ")
         ));
     }
     let restored = restored?;
+    let drafts = drafts?;
 
-    if let Some(reference) = reference {
+    if let Some((reference, kept)) = reference {
         let mut wrong = Vec::new();
         for (id, game) in &reference {
             match restored.get(id) {
@@ -396,6 +418,16 @@ pub fn drill(
         for id in restored.keys().filter(|id| !reference.contains_key(id)) {
             wrong.push(format!("game {id:05} is not in the reference"));
         }
+        for (number, draft) in &kept {
+            match drafts.get(number) {
+                None => wrong.push(format!("draft {number:05} is missing")),
+                Some(copy) if copy != draft => wrong.push(format!("draft {number:05} differs")),
+                Some(_) => {}
+            }
+        }
+        for number in drafts.keys().filter(|n| !kept.contains_key(n)) {
+            wrong.push(format!("draft {number:05} is not in the reference"));
+        }
         if !wrong.is_empty() {
             return Err(wrong.join("; "));
         }
@@ -403,10 +435,11 @@ pub fn drill(
 
     let count = |kind| restored.values().filter(|g| g.kind() == kind).count();
     Ok(format!(
-        "{said}the server opens {}: {} running, {} finished, {} not started",
+        "{said}the server opens {}: {} running, {} finished, {} not started, {} drafts",
         into.display(),
         count("running"),
         count("finished"),
         count("not started"),
+        drafts.len(),
     ))
 }

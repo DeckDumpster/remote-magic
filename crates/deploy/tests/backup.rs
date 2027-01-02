@@ -147,6 +147,14 @@ impl Site {
     }
 }
 
+/// A draft's file, as the server writes one.
+const DRAFT: &str = include_str!("../../drafts/tests/version-1.json");
+
+fn draft(dir: &Path, number: u64, text: &str) {
+    fs::create_dir_all(dir.join("drafts")).unwrap();
+    fs::write(dir.join(format!("drafts/{number:05}.json")), text).unwrap();
+}
+
 /// A new game of two players in `dir`, written as the server writes one.
 fn start(dir: &Path) -> StartedTable {
     let mut state = State::default();
@@ -281,11 +289,12 @@ async fn a_drill_restores_the_same_games_and_the_running_one_goes_on() {
     let finished = start(&volume);
     end(&volume, finished.id);
     not_started(&volume, 3);
+    draft(&volume, 1, DRAFT);
     site.backup().unwrap();
 
     let said = site.drill("restored").unwrap();
     assert!(
-        said.contains("1 running, 1 finished, 1 not started"),
+        said.contains("1 running, 1 finished, 1 not started, 1 drafts"),
         "{said}"
     );
     let restored = site.path("restored");
@@ -300,7 +309,8 @@ async fn a_drill_restores_the_same_games_and_the_running_one_goes_on() {
             "00001.running",
             "00001.seats.json",
             "00002.game.gz",
-            "00003.seats.json"
+            "00003.seats.json",
+            "drafts"
         ]
     );
     let record = |dir: &Path| record::load(&record::file(dir, finished.id)).unwrap();
@@ -309,6 +319,28 @@ async fn a_drill_restores_the_same_games_and_the_running_one_goes_on() {
     play_on(&restored, &running).await;
     let (table, _) = resume(&restored, running.id, Arc::new(NoopHooks));
     assert_eq!(table.state().players[&1].life, 32);
+}
+
+#[test]
+fn a_drill_fails_on_a_draft_that_is_missing_differs_or_is_damaged() {
+    let mut site = Site::new();
+    let volume = site.path("volume");
+    draft(&volume, 1, DRAFT);
+    site.backup().unwrap();
+
+    draft(&volume, 1, &DRAFT.replace("\"Bo\"", "\"Cy\""));
+    draft(&volume, 2, DRAFT);
+    let failed = site.drill("behind").unwrap_err();
+    assert!(failed.contains("draft 00001 differs"), "{failed}");
+    assert!(failed.contains("draft 00002 is missing"), "{failed}");
+
+    draft(&volume, 2, "not a draft");
+    site.host.now += 1;
+    site.backup().unwrap();
+    let source = Source::Newest("a-bucket".into());
+    let into = site.path("damaged");
+    let failed = backup::drill(&mut site.host, &source, &into, None).unwrap_err();
+    assert!(failed.contains("skips damaged games or drafts"), "{failed}");
 }
 
 #[test]
