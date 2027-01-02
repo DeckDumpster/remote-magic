@@ -162,6 +162,8 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 #lobby .lives{justify-content:center;flex-wrap:wrap}#lobby .lives button{font-size:20px;padding:12px 28px;min-width:150px}
 #lobby .choose,#lobby .pick{display:grid;gap:10px;min-width:0}#lobby .pick [data-signin]{justify-self:start}
 #lobby .theirs{list-style:none;margin:0;padding:0 0 3px;display:grid;gap:6px;max-height:320px;overflow:auto}#lobby .theirs button{width:100%;text-align:left;overflow-wrap:anywhere}#lobby .theirs span{margin-left:8px;font-weight:400;color:var(--dim)}#lobby .theirs [aria-pressed=true]{outline:2px solid var(--good);outline-offset:-2px}
+#lobby .theirs em,#lobby .sent em{float:right;margin-left:8px;font-style:normal;font-weight:400;color:var(--dim)}
+#lobby .halves{display:grid;gap:6px}#lobby .halves[hidden]{display:none}#lobby .halves div{display:grid;grid-template-columns:7.5em minmax(0,1fr) auto;gap:8px;align-items:center}#lobby .halves span{color:var(--dim)}#lobby .halves b{overflow-wrap:anywhere}
 #lobby summary{cursor:pointer;font-weight:700;color:var(--dim)}#lobby details[open] summary{margin-bottom:10px}
 @media(max-width:600px){#lobby{padding:10px}#lobby .panel{padding:16px 14px}#lobby .list{grid-template-columns:1fr}#lobby .invite input{min-width:0}#lobby .row{flex-wrap:wrap}}
 

@@ -50,6 +50,8 @@ Another site, such as deckdumpster, sends a player's deck by opening
 `https://play.dumpster.cards/deck#name=<the deck's name>&list=<the list>`
 
 with both values percent-encoded, as by `encodeURIComponent` (a space is `%20`; a `+` is a plus).
+`&half=1` marks the deck as a half-deck, which is played together with another; without it a deck is
+whole.
 The list is what the deck box takes (see "Give a seat its deck"), headings and printings included, such as
 `1 Cloud, Planet's Champion (FIN) 552`. Everything is after the `#`, so no server is sent it with
 the link, and the sender needs no access here.
@@ -57,7 +59,8 @@ the link, and the sender needs no access here.
 The page at `/deck` needs no sign-in. It keeps the deck in the browser and goes on to `/`. The
 browser keeps the last eight, newest first; the same name sent again replaces the earlier one.
 
-The deck just sent is then given to the player's seat. Where they have one at a waiting table, `/`
+The kept deck remembers whether it is a half. The deck just sent is then given to the player's seat;
+a half is picked there instead, as the first, or as the second where a first is waiting. Where they have one at a waiting table, `/`
 goes to the one they had open last; otherwise it asks how much life, and the deck is given at the table
 that starts, or at a friend's whose link the same tab follows first.
 
@@ -72,8 +75,12 @@ the browser, with the player's own sign-in there (`credentials: "include"`). Thi
 given that sign-in, only a list. What deckdumpster answers, which must let this site's origin read it
 with credentials:
 
-- `GET <address>/api/play/decks`: `{ "player": "Ann" | null, "decks": [{ "id": ..., "name": "...", "commander": "..." | null, "cards": 100 }] }`
-- `GET <address>/api/play/decks/{id}`: `{ "name": "...", "list": "..." }`, the list as the deck box takes it
+- `GET <address>/api/play/decks`: `{ "player": "Ann" | null, "decks": [{ "id": ..., "name": "...", "commander": "..." | null, "cards": 100, "half": false }] }`
+- `GET <address>/api/play/decks/{id}`: `{ "name": "...", "list": "...", "half": false }`, the list as the deck box takes it
+
+`half` marks a half-deck; where it is missing it is `false`. The page gives the seat nothing until two
+halves are picked, and then both lists at once. Until then the halves are kept in the browser, for
+that table.
 
 `401` means the player has not signed in there; the page offers `<address>/auth/login` in a new tab,
 and reads again whenever the player comes back to the table's tab. Any other failure is shown as
@@ -277,6 +284,14 @@ two, `403 Forbidden` without a seat here, `404 Not Found`, and `409 Conflict` on
 sent a newer list while this one was being looked up. A list asking for more than 2000 cards has
 a wrong line. A seat is
 `ready` while it holds a deck. The sideboard is left out of the game.
+
+### Take a deck back
+
+`DELETE /api/tables/{join_id}/deck`
+
+For the caller's own seat, which is not `ready` again until it is given a deck. A list still being
+looked up for the seat is dropped. Response: `204 No Content`, also where the seat had no deck.
+`403 Forbidden` without a seat here, `404 Not Found`, `409 Conflict` once the game has begun.
 
 ### Begin a game
 
