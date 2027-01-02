@@ -45,7 +45,7 @@ function dropAt(x, y) {
   return hand ? { el: hand, zone: "hand", seat: ui.view.you } : null;
 }
 const targetAt = (x, y) => document.elementFromPoint(x, y)?.closest(".tile.target");
-const clearOver = () => $$(".over").forEach((e) => e.classList.remove("over"));
+const clearOver = () => $$(".over:not(.slot)").forEach((e) => e.classList.remove("over"));
 
 table.addEventListener("pointerdown", (e) => {
   // A second finger is not another hand.
