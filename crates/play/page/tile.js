@@ -1,5 +1,5 @@
 // A card on the table: its frame, its name and picture, and its badges.
-import { gives, size } from "./card.js";
+import { gained, gives, sign, size } from "./card.js";
 import { ICON, KEYWORDS, MARKS, meaning } from "./icons.js";
 import { esc, picture, PLAYER, symbol, tip } from "./text.js";
 
@@ -44,7 +44,6 @@ function effects(c) {
   return `<div class="effects" ${tip(named.map(([name]) => name).join(", "), lasts.join(". "))}>${words.join(" · ")}</div>`;
 }
 
-// `ids` share this place: one card, or a pile of identical ones.
 // What the numbers at the corner come to, and why.
 function ptTip(c, pt) {
   const changed = pt.way || Object.keys(c.counters).some(gives) || c.setByHand;
@@ -52,6 +51,16 @@ function ptTip(c, pt) {
   return tip(`${pt.now[0]} power, ${pt.now[1]} toughness`, why.filter(Boolean).join(". "));
 }
 
+// A card with no power and toughness shows what it was given by itself: none is made up for it.
+// Its damage is a mark of its own, which leaves its word out where the card is too narrow for both.
+function alone(c, w) {
+  const [p, t] = gained(c), way = Math.sign(p + t);
+  const box = p || t ? `<div class="pt ${way > 0 ? "up" : way < 0 ? "dn" : ""}" ${tip(`${sign(p)} power, ${sign(t)} toughness`, "Given to it. It has none of its own")}>${sign(p)}<u>/</u>${sign(t)}</div>` : "";
+  const wound = c.damage ? `<div class="dmg" ${tip(`${c.damage} damage this turn`)}>${c.damage}${w < 80 ? "" : "<small>dmg</small>"}</div>` : "";
+  return box + wound;
+}
+
+// `ids` share this place: one card, or a pile of identical ones.
 export function tile(ids, c, { x, y, w, z, cls = "", lean, portraits, names, sel }) {
   const picked = sel ? ids.filter((i) => sel.has(i)).length : 0;
   const [a, b] = frame(c), pt = size(c), coins = Object.entries(c.counters);
@@ -66,6 +75,6 @@ export function tile(ids, c, { x, y, w, z, cls = "", lean, portraits, names, sel
     ${deep}<div class="in"><h6>${esc(c.name)}</h6><div class="art" style="${picture(c.art)}"></div></div>
     ${rail(c)}${coins.length ? `<div class="coins">${coins.map(([name, n]) => `<span class="coin" ${tip(`${n} ${name} counter${n === 1 ? "" : "s"}`, meaning(name))} style="--c:${drawnAs(name)[0]}">${drawnAs(name)[1]}${n}</span>`).join("")}</div>` : ""}
     ${makes && !c.creature ? `<div class="mana">${makes}</div>` : ""}${c.tapped ? `<div class="tapmark" ${tip("Tapped")} style="${picture(symbol("T"))}"></div>` : ""}
-    ${given || c.creatureTypes.length || c.note ? `<div class="words">${given}${c.creatureTypes.length ? `<div class="types" ${tip(c.creatureTypes.join(", "), c.creatureTypes.length > 1 ? "Creature types" : "Creature type")}>${esc(c.creatureTypes.join(" · "))}</div>` : ""}${c.note ? `<div class="note">${esc(c.note)}</div>` : ""}</div>` : ""}${pt ? `<div class="pt ${pt.way > 0 ? "up" : pt.way < 0 ? "dn" : ""}" ${ptTip(c, pt)}>${esc(pt.text[0])}<u>/</u>${hurt}</div>` : ""}
+    ${given || c.creatureTypes.length || c.note ? `<div class="words">${given}${c.creatureTypes.length ? `<div class="types" ${tip(c.creatureTypes.join(", "), c.creatureTypes.length > 1 ? "Creature types" : "Creature type")}>${esc(c.creatureTypes.join(" · "))}</div>` : ""}${c.note ? `<div class="note">${esc(c.note)}</div>` : ""}</div>` : ""}${pt ? `<div class="pt ${pt.way > 0 ? "up" : pt.way < 0 ? "dn" : ""}" ${ptTip(c, pt)}>${esc(pt.text[0])}<u>/</u>${hurt}</div>` : alone(c, w)}
     ${c.owner !== c.controller ? `<div class="from" ${tip(`${names[c.owner]} own${c.owner === names.you ? "" : "s"} this`, "It goes to its owner when it leaves")} style="--p:${PLAYER[c.owner]};${picture(portraits[c.owner])}"></div>` : ""}${ids.length > 1 ? `<div class="qty" ${tip(`${ids.length} together`, "Click to spread them out. Shift-click to tap one")}>${picked && picked < ids.length ? `${picked} of ${ids.length}` : `×${ids.length}`}</div>` : ""}</div>`;
 }

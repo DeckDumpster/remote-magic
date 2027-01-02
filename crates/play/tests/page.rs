@@ -3760,6 +3760,92 @@ async fn the_card_menu_stays_open_for_counters_and_effects_until_end_of_turn_go(
     assert_eq!(count(&theirs, &format!("{other} .pt s")).await, 0);
 }
 
+/// The mana symbols and damage marks that something else covers.
+const COVERED: &str = r#"[...document.querySelectorAll('.mana i, .dmg')].filter((e) => {
+  const r = e.getBoundingClientRect();
+  return !e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+}).length"#;
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_card_with_no_power_and_toughness_shows_what_it_is_given() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    for name in ["Buster Sword", "Swamp", LANNERY] {
+        add(&mut state, 0, Battlefield, name);
+    }
+    add(&mut state, 1, Battlefield, "Sol Ring");
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    let [sword, swamp, creature] = ["Buster Sword", "Swamp", LANNERY].map(|name| on(0, name));
+    let step = |what: &str, by: i32| format!("#pop [data-do=\"{what}\"][data-v=\"{by}\"]");
+    let counter = |name: &str| format!("{}[data-name=\"{name}\"]", step("counter", 1));
+    until(&theirs, &there(&creature)).await;
+    says(&theirs, &format!("{creature} .pt"), "2/2").await;
+
+    for card in [&sword, &swamp, &creature] {
+        card_menu(&mine, card).await;
+        for what in ["power", "toughness", "toughness", "damage"] {
+            does(&mine, &step(what, 1)).await;
+        }
+        does(&mine, &counter("+1/+1")).await;
+        press(&mine, "Escape").await;
+    }
+    let away = Point { x: 2.0, y: 2.0 };
+    mouse(&mine, DispatchMouseEventType::MouseMoved, away, false, 0).await;
+    until(&mine, HAND_STILL).await;
+    for page in [&mine, &theirs] {
+        for card in [&sword, &swamp] {
+            says(page, &format!("{card} .pt"), "+2/+3").await;
+            says(page, &format!("{card} .dmg"), "1").await;
+        }
+        says(page, &format!("{creature} .pt"), "4/4").await;
+        assert_eq!(count(page, &format!("{creature} .pt s")).await, 1);
+        assert_eq!(count(page, &format!("{creature} .dmg")).await, 0);
+        assert_eq!(count(page, &format!("{swamp} .mana i")).await, 1);
+        assert_eq!(eval(page, COVERED).await, json!(0));
+    }
+    for (part, said) in [
+        (
+            ".pt",
+            "+2 power, +3 toughness\nGiven to it. It has none of its own",
+        ),
+        (".dmg", "1 damage this turn"),
+        (".mana i", "Makes black mana"),
+    ] {
+        let found = meaning(&theirs, &format!("{swamp} {part}")).await;
+        assert_eq!(found, said, "{part}");
+    }
+
+    // The turn's changes and damage end with it, and the counter stays.
+    press(&mine, "n").await;
+    for card in [&sword, &swamp] {
+        says(&theirs, &format!("{card} .pt"), "+1/+1").await;
+        assert_eq!(count(&theirs, &format!("{card} .dmg")).await, 0);
+    }
+
+    // At +0/+0 nothing shows; a change that differs in sign does.
+    card_menu(&mine, &swamp).await;
+    does(&mine, &counter("−1/−1")).await;
+    until(&theirs, &gone(&format!("{swamp} .pt"))).await;
+    does(&mine, &step("power", 1)).await;
+    does(&mine, &step("toughness", -1)).await;
+    says(&theirs, &format!("{swamp} .pt"), "+1/−1").await;
+    press(&mine, "Escape").await;
+
+    // Set by hand, it has the usual box with everything counted in.
+    card_menu(&mine, &sword).await;
+    does(&mine, &step("power", 1)).await;
+    does(&mine, &step("damage", 1)).await;
+    type_into(&mine, "#pop #pt", "3/3").await;
+    does(&mine, "#pop [data-do=\"write\"]").await;
+    // The set 3/3, the +1/+1 counter and +1/+0 for the turn, with one damage.
+    says(&theirs, &format!("{sword} .pt"), "5/3").await;
+    assert_eq!(count(&theirs, &format!("{sword} .pt")).await, 1);
+    assert_eq!(count(&theirs, &format!("{sword} .pt s")).await, 1);
+    assert_eq!(count(&theirs, &format!("{sword} .dmg")).await, 0);
+}
+
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
 async fn the_life_menu_changes_life_counters_commander_damage_and_who_is_in() {
