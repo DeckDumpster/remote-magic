@@ -610,10 +610,13 @@ const HAND: &str = "(() => { const all = [...document.querySelectorAll('#hand .h
 const POINTED: &str = "(() => { const c = document.querySelector('#hand .slot:hover .hc'); if (!c) return false; const r = c.getBoundingClientRect(); return getComputedStyle(c).rotate === '0deg' && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && r.width > 190; })()";
 /// Nothing of the hand is on its way elsewhere.
 const HAND_DONE: &str = "document.getAnimations().every((a) => !a.effect.target.closest('#hand'))";
-/// Nothing holds the hand up, and it is back at the bottom edge, covering nothing above it.
-const HAND_DOWN: &str = "!document.querySelector('body:not(.dragging) #hand .slot:hover') && document.getAnimations().every((a) => !a.effect.target.closest('#hand'))";
 /// Where every card of the hand is drawn and how far it is tilted.
 const ARC: &str = "[...document.querySelectorAll('#hand .hc')].map((c) => { const r = c.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, getComputedStyle(c).rotate]; })";
+/// Waits until nothing holds the hand up, and it is back at the bottom edge, covering nothing above.
+async fn hand_down(page: &Page) {
+    let held_up = "document.querySelector('body:not(.dragging) #hand .slot:hover')";
+    until(page, &format!("!{held_up} && {HAND_DONE}")).await;
+}
 /// Which card of the hand is pointed at, and which is under `at`.
 fn under(at: Point) -> String {
     format!(
@@ -6242,7 +6245,7 @@ async fn a_finger_drags_cards_from_the_hand_and_a_cancelled_touch_changes_nothin
         until(&page, &there(".ghost")).await;
         touch(&page, DispatchTouchEventType::TouchCancel, &[]).await;
         until(&page, PUT_DOWN).await;
-        until(&page, HAND_DOWN).await;
+        hand_down(&page).await;
     }
     let empty = bare(&page, "#me .field").await;
     finger_down(&page, empty).await;
@@ -6269,17 +6272,17 @@ async fn a_finger_drags_cards_from_the_hand_and_a_cancelled_touch_changes_nothin
     until(&theirs, &there(&across)).await;
 
     // To a pile, which the hand covers until it has gone down.
-    until(&page, HAND_DOWN).await;
+    hand_down(&page).await;
     let to = centre(&page, &format!("{grave} .img")).await;
     let from = centre(&page, &in_hand("Boros Charm")).await;
     finger_down(&page, from).await;
     finger_to(&page, by(from, 0.0, -60.0)).await;
     until(&page, &there(".ghost")).await;
-    until(&page, HAND_DOWN).await;
+    hand_down(&page).await;
     finger_to(&page, to).await;
     finger_up(&page).await;
     until(&page, &format!("{buried} === 1")).await;
-    until(&page, HAND_DOWN).await;
+    hand_down(&page).await;
 
     // Along the board.
     let before = places(&page).await;
@@ -6358,6 +6361,6 @@ async fn a_finger_held_on_a_card_shows_it_large_and_a_tap_opens_its_menu() {
         let empty = bare(&page, "#me .field").await;
         finger_down(&page, empty).await;
         finger_up(&page).await;
-        until(&page, HAND_DOWN).await;
+        hand_down(&page).await;
     }
 }

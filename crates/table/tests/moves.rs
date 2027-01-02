@@ -2755,7 +2755,7 @@ fn turn_1_begins_when_the_last_player_keeps() {
         assert_eq!(table.act(0, action), Err(Refusal::KeepFirst));
     }
     // A roll stays, and says so itself.
-    assert_eq!(table.act(0, put_back(1)), Err(Refusal::NothingMoved));
+    assert_eq!(table.act(0, put_back(2)), Err(Refusal::NothingMoved));
     assert_eq!(table.act(0, Action::First(0)), Err(Refusal::AlreadyChosen));
 
     table.act(0, Action::Mulligan).unwrap();
