@@ -852,6 +852,21 @@ async fn the_raised_hand_moves_with_the_pointer_one_card_at_a_time() {
                 let off = middle - f64::from(width) / 2.0;
                 assert!(off.abs() <= 4.0, "{what}: {off} from the middle");
             }
+            if cards == 12 {
+                // Clicking a raised card does not take its `.over` away and drop it behind its neighbours.
+                let [begins, middle] = tucked[2];
+                page.move_mouse(away).await.unwrap();
+                hand_down(&page).await;
+                along(&page, begins + 10.0, height).await;
+                let at = Point {
+                    x: middle,
+                    y: f64::from(height) - 20.0,
+                };
+                click_with(&page, at, 0).await;
+                assert_eq!(eval(&page, &under(at)).await, json!([2, 2]), "{what}");
+                let kept = "!!document.querySelector('#hand .slot:nth-child(3).over')";
+                assert_eq!(eval(&page, kept).await, json!(true), "{what}");
+            }
             page.close().await.unwrap();
         }
     }
@@ -1791,10 +1806,14 @@ async fn cards_are_picked_with_a_box_drawn_and_dragged_between_zones() {
     click(&page, charm, 2).await;
     assert_eq!(count(&page, "#stack .sc").await, 1);
     settled(&page).await;
+    // Hold the hand's slots where they stood while raised, so a fast drag to a pile passes through them.
+    let stall = "document.head.insertAdjacentHTML('beforeend', '<style id=\"stall\">#hand .slot{transition:left 60s steps(1,end)!important}</style>')";
+    eval(&page, stall).await;
     let from = centre(&page, "#stack .sc").await;
     drag(&page, from, pile("graveyard").await, 0).await;
     assert_eq!(count(&page, "#stack .sc").await, 0);
     assert_eq!(grave().await, two + 1);
+    eval(&page, "document.querySelector('#stall').remove()").await;
     settled(&page).await;
 
     let ring = card("Sol Ring");
