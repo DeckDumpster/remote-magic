@@ -670,7 +670,8 @@ async fn the_host_alone_saves_every_deck_in_deckdumpster_with_two_and_with_four(
     let (dd, live, browsers) = drafting(4).await;
     for players in [2, 4] {
         let seats = players.to_string();
-        let settings = [("seats", seats.as_str()), ("how", "first")];
+        let laid = if players == 2 { "5" } else { "9" };
+        let settings = [("seats", seats.as_str()), ("laid", laid), ("how", "first")];
         let (pages, link) = seated_draft(live.addr, &browsers[..players], &settings, DESKTOP).await;
         to_the_decks(&pages).await;
         let host = &pages[0];
