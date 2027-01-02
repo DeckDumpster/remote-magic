@@ -18,7 +18,7 @@ Two to four people open a link, each brings a deck from their own deckdumpster a
 
 ## Playing a game
 
-**Starting.** Start a table, saying 40 life or 20, or open your friend's link, which seats you. Pick one of your decks from deckdumpster, or paste one; **Play this deck** on a deck's page there does both steps. You can add a second deck, which is how jumpstart packs work. The table puts commanders in the command zone, shuffles and deals seven. A mulligan is one button.
+**Starting.** Start a table, saying 40 life or 20, or open your friend's link, which seats you. Pick one of your decks from deckdumpster, or paste one; **Play this deck** on a deck's page there does both steps. A Jumpstart half-deck asks for its other half: pick a second, or let **Surprise me** pick it, and the seat is ready with both. A pasted list takes a second deck beside it too. The table puts commanders in the command zone, shuffles and deals seven. A mulligan is one button.
 
 **Actions.**
 

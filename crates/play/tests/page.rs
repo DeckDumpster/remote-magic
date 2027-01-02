@@ -5532,6 +5532,11 @@ async fn a_friends_link_is_one_click_from_ready_with_a_deck_of_ones_own() {
     // One click to ready, and another deck takes its place.
     tap_on(&mine, &their_deck(1)).await;
     until(&mine, &holds("#lobby .mine", "Ready: 100 cards")).await;
+    // No deck is marked a half, so none asks for another.
+    assert_eq!(
+        count(&mine, "#lobby .halves div, #lobby .theirs em").await,
+        0
+    );
     tap_on(&mine, &their_deck(2)).await;
     until(&mine, &holds("#lobby .mine", "Ready: 2 cards")).await;
     let chosen = "[...document.querySelectorAll('#lobby [aria-pressed=true]')].map((b) => b.dataset.id).join()";
@@ -5660,4 +5665,172 @@ async fn without_decks_from_deckdumpster_a_line_says_why_and_pasting_works() {
         until(&page, &holds("#lobby .mine", "Ready: 1 cards")).await;
         assert_eq!(count(&page, "#lobby [data-deck]").await, 0, "case {n}");
     }
+}
+
+/// The names of the halves picked, first then second.
+const HALVES: &str = "[...document.querySelectorAll('#lobby .halves b')].map((b) => b.textContent)";
+/// The decks of deckdumpster's there are to click.
+const OPEN_DECKS: &str = "[...document.querySelectorAll('#lobby .theirs [data-deck]')].filter((b) => b.checkVisibility()).map((b) => Number(b.dataset.id))";
+
+/// Waits for these halves to be picked at `page`, and for `ready` seats to be ready.
+async fn picked(page: &Page, halves: &[&str], ready: usize) {
+    let js = format!(
+        "JSON.stringify({HALVES}) === JSON.stringify({}) && document.querySelectorAll('#lobby .seats .ready').length === {ready}",
+        json!(halves)
+    );
+    until(page, &js).await;
+}
+
+/// Takes out the first half, at 0, or the second.
+async fn take_out(page: &Page, n: usize) {
+    tap_on(page, &format!("#lobby [data-out=\"{n}\"]")).await;
+}
+
+/// Lets chance give `roll`, and asks to be surprised.
+async fn surprise(page: &Page, roll: f64) {
+    eval(page, &format!("Math.random = () => {roll}")).await;
+    tap_on(page, "#lobby [data-surprise]").await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn two_halves_are_one_deck_and_one_is_none() {
+    let dd = deckdumpster::StandIn::start().await;
+    let live = serve_with(Some(dd.address.clone())).await;
+    let ann = live.browser().await;
+    let bo = live.browser_keeping("other").await;
+    sign_in_there(&ann, &dd, "jo").await;
+    sign_in_there(&bo, &dd, "bo").await;
+    let mine = open(&ann, &format!("http://{}/", live.addr), SIZE).await;
+    until(&mine, &there("#lobby [data-life]")).await;
+    tap_on(&mine, "#lobby [data-life=\"20\"]").await;
+    until(&mine, PICKING).await;
+    assert_eq!(count(&mine, "#lobby .theirs em").await, 3);
+
+    // A whole deck, then a half: the seat is no longer ready with the old one.
+    tap_on(&mine, &their_deck(23)).await;
+    until(&mine, &holds("#lobby .mine", "Ready: 2 cards")).await;
+    // The whole deck's button is gone once a half is picked.
+    tap_on(&mine, &their_deck(20)).await;
+    picked(&mine, &["Goblins"], 0).await;
+    assert_eq!(eval(&mine, OPEN_DECKS).await, json!([21, 22]));
+    assert!(text(&mine, "#lobby .halves").await.contains("Pick another"));
+
+    mine.reload().await.unwrap();
+    until(&mine, PICKING).await;
+    picked(&mine, &["Goblins"], 0).await;
+
+    // Surprise me gives another half, whichever way chance falls.
+    surprise(&mine, 0.0).await;
+    picked(&mine, &["Goblins", "Soldiers"], 1).await;
+    take_out(&mine, 1).await;
+    picked(&mine, &["Goblins"], 0).await;
+    surprise(&mine, 0.999).await;
+    picked(&mine, &["Goblins", "Shock"], 1).await;
+
+    // Taking out the first leaves the other as the first.
+    take_out(&mine, 0).await;
+    picked(&mine, &["Shock"], 0).await;
+    take_out(&mine, 0).await;
+    picked(&mine, &[], 0).await;
+    assert_eq!(eval(&mine, OPEN_DECKS).await, json!([20, 21, 22, 23]));
+    tap_on(&mine, &their_deck(23)).await;
+    until(&mine, &holds("#lobby .mine", "Ready: 2 cards")).await;
+
+    // Another clicked replaces the second, and both are in one library.
+    tap_on(&mine, &their_deck(20)).await;
+    picked(&mine, &["Goblins"], 0).await;
+    tap_on(&mine, &their_deck(22)).await;
+    picked(&mine, &["Goblins", "Shock"], 1).await;
+    tap_on(&mine, &their_deck(21)).await;
+    picked(&mine, &["Goblins", "Soldiers"], 1).await;
+    let ready = "Ready: Goblins and Soldiers, 40 cards";
+    until(&mine, &holds("#lobby .mine", ready)).await;
+    mine.reload().await.unwrap();
+    until(&mine, &holds("#lobby .mine", ready)).await;
+
+    let link = eval(&mine, "location.href").await;
+    let theirs = open(&bo, link.as_str().unwrap(), SIZE).await;
+    until(&theirs, PICKING).await;
+    tap_on(&theirs, &their_deck(3)).await;
+    picked(&theirs, &[], 2).await;
+    mine.bring_to_front().await.unwrap();
+    let begin = "document.querySelector('#lobby [data-begin]').disabled === false";
+    until(&mine, begin).await;
+    tap_on(&mine, "#lobby [data-begin]").await;
+    let first = winner(&mine).await;
+    let chooser = if first == 0 { &mine } else { &theirs };
+    chooser.bring_to_front().await.unwrap();
+    tap_on(chooser, "#opening button").await;
+    mine.bring_to_front().await.unwrap();
+    until(&mine, "document.querySelectorAll('#hand .hc').length === 7").await;
+    assert_eq!(pile_count(&mine, "library", 0).await, 33);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn halves_sent_by_link_are_joined_by_another_link_a_kept_one_or_a_paste() {
+    let goblins = include_str!("../../deck/tests/lists/goblins.txt");
+    let soldiers = include_str!("../../deck/tests/lists/soldiers.txt");
+    let live = serve().await;
+    let browser = live.browser().await;
+    let home = format!("http://{}/", live.addr);
+    let half = |name: &str, list: &str| format!("{}&half=1", deck_link(live.addr, name, list));
+    let send_half = async |page: &Page, name: &str, list: &str| {
+        follow(page, &half(name, list)).await;
+        let on = "location.pathname !== '/deck' && !!document.querySelector('#lobby [data-life], #lobby textarea')";
+        until(page, on).await;
+    };
+
+    // With none waiting it is the first, and there is nothing to be surprised with.
+    let page = open(&browser, &home, SIZE).await;
+    send_half(&page, "Goblins", goblins).await;
+    start_table(&page, 20).await;
+    picked(&page, &["Goblins"], 0).await;
+    assert!(
+        text(&page, "#lobby .halves")
+            .await
+            .contains("no other half")
+    );
+    assert_eq!(count(&page, "#lobby [data-surprise]").await, 0);
+    assert_eq!(eval(&page, &boxed(FIRST)).await, json!(goblins));
+    // Sent again it is still the one.
+    send_half(&page, "Goblins", goblins).await;
+    picked(&page, &["Goblins"], 0).await;
+
+    // With one waiting, a link opened in another tab brings the second.
+    let other = open(&browser, &home, SIZE).await;
+    send_half(&other, "Soldiers", soldiers).await;
+    picked(&other, &["Goblins", "Soldiers"], 1).await;
+    page.bring_to_front().await.unwrap();
+    picked(&page, &["Goblins", "Soldiers"], 1).await;
+    let both = "Ready: Goblins and Soldiers, 40 cards";
+    until(&page, &holds("#lobby .mine", both)).await;
+    other.close().await.unwrap();
+
+    // With two picked, another starts a new pair.
+    send_half(&page, "Shock", "1 Shock").await;
+    picked(&page, &["Shock"], 0).await;
+    // Only the other halves are listed, and a kept one is the second.
+    let listed = "[...document.querySelectorAll('#lobby .sent [data-put]')].map((b) => b.firstChild.textContent)";
+    assert_eq!(eval(&page, listed).await, json!(["Soldiers", "Goblins"]));
+    tap_on(&page, "#lobby .sent li:nth-child(2) [data-put]").await;
+    picked(&page, &["Shock", "Goblins"], 1).await;
+
+    // Or it is pasted beside the first, which alone is not sent.
+    take_out(&page, 1).await;
+    picked(&page, &["Shock"], 0).await;
+    tap_on(&page, "#lobby [data-use]").await;
+    let wanted = "Paste the second half";
+    until(&page, &holds("#lobby .mine", wanted)).await;
+    paste(&page, &format!("{SECOND} textarea"), "2 Shock").await;
+    assert_ready(&page, "3 cards").await;
+    picked(&page, &[], 1).await;
+
+    // A whole deck takes the place of a half.
+    send_half(&page, "Goblins", goblins).await;
+    picked(&page, &["Goblins"], 0).await;
+    send_deck(&page, live.addr, "Whole", "2 Shock").await;
+    until(&page, &holds("#lobby .mine", "Ready: 2 cards")).await;
+    picked(&page, &[], 1).await;
 }
