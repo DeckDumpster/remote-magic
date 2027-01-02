@@ -80,7 +80,6 @@ export function syncBooster(view) {
 }
 
 export function drawBooster(view, name, soon) {
-  const scrolls = [...app.querySelectorAll(".mine")].map((m) => m.scrollLeft);
   const full = view.seats.length === view.players;
   const seatsHtml = `<div class="seats">${Array.from({ length: view.players }, (_, s) => seatBox(view, s, name, full)).join("")}</div>`;
   const nav = `<nav><a href="/draft" data-key="back">All drafts</a></nav>`;
@@ -120,8 +119,6 @@ export function drawBooster(view, name, soon) {
         <p class="grow">Booster ${view.round + 1} of ${view.settings.boosters}, pick ${view.pick}. 0 boosters waiting.</p></div>
       ${soon()}${held("Your cards, by cost", view.taken)}${seatsHtml}`);
   }
-
-  app.querySelectorAll(".mine").forEach((m, i) => (m.scrollLeft = scrolls[i] ?? 0));
 }
 
 export async function pressBooster(button, view, redraw, move) {

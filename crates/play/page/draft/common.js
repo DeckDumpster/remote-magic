@@ -33,12 +33,46 @@ export async function player() {
   } catch {}
 }
 
-// Puts `html` in `into`, keeping the keyboard where it was: elements are known by `data-key`.
+// A browser makes no click of a press whose button is replaced before the release, so what would
+// replace the one pressed waits until then.
+let down = null, letGo = 0;
+const waiting = new Map();
+
+// Puts `html` in `into`, keeping the keyboard where it was, elements being known by `data-key`, and
+// each row of columns where it was scrolled to.
 export function put(into, html) {
+  if (down && into.contains(down)) return void waiting.set(into, html);
+  waiting.delete(into);
+  paint(into, html);
+}
+
+function paint(into, html) {
   if (into.painted === html) return;
   const held = into.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+  const scrolls = [...into.querySelectorAll(".mine")].map((m) => m.scrollLeft);
   into.innerHTML = into.painted = html;
+  into.querySelectorAll(".mine").forEach((m, i) => (m.scrollLeft = scrolls[i] ?? 0));
   if (held !== undefined) into.querySelector(`[data-key="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
+}
+
+function release() {
+  clearTimeout(letGo);
+  down = null;
+  for (const [into, html] of waiting) paint(into, html);
+  waiting.clear();
+}
+
+addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0) return;
+  clearTimeout(letGo);
+  down = event.target.closest?.("button") ?? null;
+  if (!down) release();
+}, true);
+// After the click's own handlers. A finger's click comes a moment after its lift, and some presses
+// make none.
+addEventListener("click", release);
+for (const end of ["pointerup", "pointercancel"]) {
+  addEventListener(end, () => down && (letGo = setTimeout(release, 300)), true);
 }
 
 const RARITY = ["common", "uncommon", "rare", "special", "mythic", "bonus"];
