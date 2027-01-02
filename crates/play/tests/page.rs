@@ -7165,7 +7165,10 @@ async fn rearrange(page: &Page, from: usize, to: usize) {
 async fn a_card_dragged_along_the_hand_stays_where_it_is_put_and_only_this_browser_knows() {
     let live = serve().await;
     let browser = live.browser().await;
-    let table = live.table(to_arrange());
+    let mut state = to_arrange();
+    // Added last, so that the hand's ids are those of any other table to arrange.
+    add(&mut state, 0, Battlefield, "Mirror Entity");
+    let table = live.table(state);
     let theirs = view_of(&live, &table, 1).await;
     let page = slow(&browser, live.url(&table, 0)).await;
     holds_hand(&page, &in_order(&[0, 1, 2, 3, 4])).await;
@@ -7197,7 +7200,7 @@ async fn a_card_dragged_along_the_hand_stays_where_it_is_put_and_only_this_brows
     let bar = "getComputedStyle(document.querySelector('#bar')).display !== 'none'";
     until(&page, bar).await;
     let (at, _) = take(&page, 0, 30.0).await;
-    let under = centre(&page, &card("Mount Doom")).await;
+    let under = centre(&page, &card("Mirror Entity")).await;
     move_held(&page, by(at, 12.0, 0.0)).await;
     move_held(&page, under).await;
     assert_eq!(count(&page, "#hand .held").await, 1);
