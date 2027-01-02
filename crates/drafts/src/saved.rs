@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use draft::{Seat, packs};
+use draft::{Seat, booster, packs};
 use serde::{Deserialize, Serialize};
 
 use crate::cube::Cube;
@@ -36,6 +36,73 @@ pub struct File {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Draft {
     Packs(packs::Draft),
+    Booster(booster::Draft),
+}
+
+impl Draft {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Packs(_) => "packs",
+            Self::Booster(d) if d.settings().picks == 2 => "pick2",
+            Self::Booster(_) => "booster",
+        }
+    }
+
+    pub fn players(&self) -> u8 {
+        match self {
+            Self::Packs(d) => d.settings().seats,
+            Self::Booster(d) => d.settings().seats,
+        }
+    }
+
+    pub fn is_started(&self) -> bool {
+        match self {
+            Self::Packs(d) => d.is_started(),
+            Self::Booster(d) => d.is_started(),
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        match self {
+            Self::Packs(d) => d.is_over(),
+            Self::Booster(d) => d.is_over(),
+        }
+    }
+
+    pub fn has_moved(&self, seat: Seat) -> bool {
+        match self {
+            Self::Packs(d) => d.has_moved(seat),
+            Self::Booster(d) => d.has_moved(seat),
+        }
+    }
+
+    pub fn waiting(&self) -> Vec<Seat> {
+        match self {
+            Self::Packs(d) => d.waiting(),
+            Self::Booster(d) => d.waiting(),
+        }
+    }
+
+    pub fn fill(&mut self) {
+        match self {
+            Self::Packs(d) => d.fill(),
+            Self::Booster(d) => d.fill(),
+        }
+    }
+
+    pub fn vacate(&mut self) {
+        match self {
+            Self::Packs(d) => d.vacate(),
+            Self::Booster(d) => d.vacate(),
+        }
+    }
+
+    pub fn is_sound(&self, cube: &Cube) -> bool {
+        match self {
+            Self::Packs(d) => d.is_sound(),
+            Self::Booster(d) => d.is_sound(cube.cards.len()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,9 +158,8 @@ pub fn read(path: &Path) -> Result<File, String> {
         )));
     }
     let file: File = serde_json::from_slice(&bytes).map_err(|e| said(&e))?;
-    let Draft::Packs(draft) = &file.draft;
-    let players = draft.settings().seats;
-    if !draft.is_sound() || file.seats.iter().any(|s| s.seat >= players) {
+    let players = file.draft.players();
+    if !file.draft.is_sound(&file.cube) || file.seats.iter().any(|s| s.seat >= players) {
         return Err(said(&"no draft can stand like this"));
     }
     Ok(file)

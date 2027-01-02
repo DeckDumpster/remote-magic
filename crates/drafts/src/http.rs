@@ -11,12 +11,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use draft::Seat;
-use draft::packs::{Move, Settings};
+use draft::{booster, packs};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 
 use crate::cube::Cube;
-use crate::room::{self, Connected, Refused, Room};
+use crate::room::{self, Connected, Move, Refused, Room, StartSettings};
 use crate::{Caller, Drafts, Held, names, saved};
 
 /// The routes of drafting. A new draft's body is held to axum's own limit, 2 MB.
@@ -54,12 +54,51 @@ fn room<'a>(held: &'a mut Held, id: &str) -> Result<&'a mut Room, Refused> {
     held.rooms.get_mut(id).ok_or_else(no_draft)
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DraftKind {
+    #[default]
+    Packs,
+    Booster,
+    Pick2,
+}
+
+#[derive(Deserialize)]
+struct BoosterReq {
+    seats: u8,
+    boosters: u8,
+}
+
 #[derive(Deserialize)]
 struct NewDraft {
     cube: Cube,
-    settings: Settings,
+    #[serde(default)]
+    kind: DraftKind,
+    settings: serde_json::Value,
     #[serde(default)]
     name: Option<String>,
+}
+
+fn parse_settings(kind: DraftKind, raw: serde_json::Value) -> Result<StartSettings, Refused> {
+    let bad = |e: serde_json::Error| (422, format!("that is not a cube and its settings: {e}"));
+    match kind {
+        DraftKind::Packs => Ok(StartSettings::Packs(
+            serde_json::from_value::<packs::Settings>(raw).map_err(bad)?,
+        )),
+        DraftKind::Booster | DraftKind::Pick2 => {
+            let req = serde_json::from_value::<BoosterReq>(raw).map_err(bad)?;
+            let picks = if matches!(kind, DraftKind::Pick2) {
+                2
+            } else {
+                1
+            };
+            Ok(StartSettings::Booster(booster::Settings {
+                seats: req.seats,
+                boosters: req.boosters,
+                picks,
+            }))
+        }
+    }
 }
 
 async fn create(
@@ -81,6 +120,7 @@ async fn create(
         }
     };
     let created = || -> Result<Response, Refused> {
+        let settings = parse_settings(asked.kind, asked.settings)?;
         asked.cube.check().map_err(|said| (400, said.to_string()))?;
         let name = names::seat_name(asked.name, caller.name.clone())
             .map_err(|said| (400, said.to_string()))?;
@@ -89,7 +129,7 @@ async fn create(
         let file = room::start(
             id.clone(),
             asked.cube,
-            asked.settings,
+            settings,
             name,
             &caller,
             host.seed(),
