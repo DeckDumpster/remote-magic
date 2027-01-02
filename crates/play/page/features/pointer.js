@@ -15,6 +15,7 @@ const $ = (q) => document.querySelector(q), $$ = (q) => [...document.querySelect
 export const SLOP = 6; // how far a press moves before it is a drag
 const PEEK = 62; // the height kept at the bottom for the hand
 const LIFT = 30; // how far a card held near its top is lifted before it leaves the hand
+const PAST = 30; // how far past an end of the hand a card is still held in it: the piles are not far beyond
 const WIDE = 1.12;
 const table = $("#table"), box = $("#box"), pop = $("#pop");
 const idsOf = (el) => el.dataset.ids.split(",").map(Number);
@@ -89,7 +90,7 @@ addEventListener("pointermove", (e) => {
   const own = held.ids.length === 1 && ui.view.objects[held.ids[0]].zone === "hand";
   if (own && !held.ghost) held.line = Math.min(raised().line, held.y - LIFT);
   const r = $("#hand").getBoundingClientRect();
-  held.raised = own && held.line !== undefined && e.clientY > held.line && e.clientX > r.left && e.clientX < r.right;
+  held.raised = own && held.line !== undefined && e.clientY > held.line && e.clientX > r.left - PAST && e.clientX < r.right + PAST;
   if (!held.raised) {
     held.line = undefined;
     document.body.classList.add("dragging");
@@ -221,11 +222,11 @@ function click(h) {
 
 // Puts down whatever is held and leaves the table as it was, but for a card to keep where it is in the hand. Says what
 // was held.
-export function putDown(keep = false) {
+export function putDown(keep = false, at) {
   const h = held;
   held = null;
   if (!h) return h;
-  endMove(Boolean(keep));
+  endMove(Boolean(keep), at);
   h.ghost?.remove();
   document.body.classList.remove("dragging");
   $$(".target").forEach((t) => t.classList.remove("target"));
@@ -244,7 +245,8 @@ addEventListener("pointerup", (e) => {
   const along = dragged && held.along && ui.view.objects[held.ids[0]];
   const target = dragged && !along ? targetAt(e.clientX, e.clientY) : null;
   const spot = dragged ? dropAt(e.clientX, e.clientY) : null;
-  const h = putDown(along);
+  // A finger is gone once it lifts; a mouse is still there.
+  const h = putDown(along, e.pointerType === "touch" ? undefined : e.clientX);
   if (along) {
     motion.dropped({ ids: h.ids, at: [e.clientX - h.grab[0], e.clientY - h.grab[1]], w: h.w, rot: 0 });
     return redraw();

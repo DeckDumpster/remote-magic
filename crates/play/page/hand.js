@@ -11,6 +11,12 @@ import { paint } from "./paint.js";
 // Worked from the tucked places: the slots may already be on their way.
 const hand = document.querySelector("#hand"), REACH = 0.625, SLACK = 4;
 let over, left, right;
+// A card just let go, which stays the one pointed at, wherever on it the pointer is, until the pointer goes on.
+let put;
+function rest() {
+  put?.classList.remove("put");
+  put = undefined;
+}
 const px = (slot, name) => parseFloat(slot.style.getPropertyValue(name));
 const middle = (slot) => px(slot, "--l0") + px(hand.lastElementChild, "--w0") / 2;
 const nearest = (slots, x) => slots.reduce((a, b) => (Math.abs(x - middle(b)) < Math.abs(x - middle(a)) ? b : a));
@@ -19,6 +25,7 @@ const leaves = (x) => x - middle(over) < left || x - middle(over) > right;
 // Makes `slot` the card the row stands for, until the pointer, now at `x`, is out of its reach.
 function stand(slot, x) {
   if (over !== slot) over?.classList.remove("over");
+  if (put !== slot) rest();
   over = slot;
   over.classList.add("over");
   const at = x - middle(over), reach = px(hand.firstElementChild, "--w0") * REACH;
@@ -36,13 +43,16 @@ function follow(event) {
   if (!slots.length) return;
   // Reached for, it is the card seen under the pointer, which may be near its edge; going along, the nearest.
   if (!slots.includes(over)) stand(slots.findLast((s) => px(s, "--l0") <= x) ?? slots[0], x);
-  else if (leaves(x)) stand(nearest(slots, x), x);
-  else place();
+  else if (!leaves(x)) place();
+  // From a card just let go, to the one beside it.
+  else if (put) stand(slots[slots.indexOf(over) + (x - middle(over) < left ? -1 : 1)] ?? over, x);
+  else stand(nearest(slots, x), x);
 }
 hand.addEventListener("pointerenter", follow);
 hand.addEventListener("pointermove", follow);
 hand.addEventListener("pointerleave", () => {
   if (moving) return;
+  rest();
   over?.classList.remove("over");
   over = undefined;
 });
@@ -55,6 +65,7 @@ const known = () => [...hand.slots.keys()].filter((key) => typeof key === "numbe
 export function moveAlong(id, clientX) {
   if (!hand.slots?.has(id)) return;
   const x = inHand(clientX), slot = hand.slots.get(id);
+  rest();
   moving ??= { id, ids: known() };
   slot.classList.add("held");
   if (over !== slot) stand(slot, x);
@@ -69,16 +80,20 @@ export function moveAlong(id, clientX) {
   }
   stand(slot, x);
 }
-// The card is let go: where it is, or to go back to where it was.
-export function endMove(keep) {
+// The card is let go: where it is, or to go back to where it was. `at` is where a pointer that stays is then.
+export function endMove(keep, at) {
   if (!moving) return;
   const { id, ids } = moving, slot = hand.slots.get(id), [view] = last;
   moving = null;
   slot?.classList.remove("held");
   if (keep) {
-    // It stays up until the browser has seen that it is pointed at.
-    slot?.classList.add("put");
-    requestAnimationFrame(() => requestAnimationFrame(() => slot?.classList.remove("put")));
+    if (slot && at !== undefined) {
+      // As far to go on outwards from here as from the middle of a card, and back across it as from any card.
+      const from = inHand(at) - middle(slot), reach = px(hand.firstElementChild, "--w0") * REACH;
+      put = slot;
+      slot.classList.add("put");
+      [left, right] = [Math.min(0, from) - reach, Math.max(0, from) + reach];
+    }
     return arrange(view.you, ids);
   }
   if (slot) {
