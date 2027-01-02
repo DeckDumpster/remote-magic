@@ -6914,7 +6914,9 @@ async fn assert_back(page: &Page, css: &str, address: &str, served: bool) {
     let layers = format!("url(\"{address}\"), radial-gradient(");
     assert!(image.starts_with(&layers), "{css}: {image}");
 
-    let drawn = "document.head.insertAdjacentHTML('beforeend', '<style id=drawn>*{--back:var(--drawn)!important;--back-large:var(--drawn)!important}.tile.down .art{background:var(--drawn)!important}</style>')";
+    // The reference has a first layer that paints nothing, as a failed picture does: Chrome smooths
+    // the rounded corners of two layers differently from one.
+    let drawn = "document.head.insertAdjacentHTML('beforeend', '<style id=drawn>*{--back:url(data:,),var(--drawn)!important;--back-large:url(data:,),var(--drawn)!important}.tile.down .art{background:url(data:,),var(--drawn)!important}</style>')";
     eval(page, drawn).await;
     let drawn = shot(page, css).await;
     eval(page, "document.querySelector('#drawn').remove()").await;
