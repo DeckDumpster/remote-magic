@@ -980,7 +980,8 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
             {
                 Combat::Unblock { cards: vec![id] }
             } else {
-                match dice.under(4) {
+                match dice.under(5) {
+                    4 => Combat::Withdraw { cards },
                     3 => Combat::Unblock {
                         cards: blocker.map_or(cards, |id| vec![id]),
                     },
@@ -2046,6 +2047,7 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         "attack",
         "block",
         "unblock",
+        "withdraw",
         "end_combat",
         "point",
         "token",

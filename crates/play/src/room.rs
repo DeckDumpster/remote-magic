@@ -1422,7 +1422,7 @@ fn prepare_action(
                 }
                 resolve(attacker, true)?;
             }
-            Combat::Unblock { cards } => {
+            Combat::Unblock { cards } | Combat::Withdraw { cards } => {
                 for id in cards.iter_mut() {
                     resolve(id, true)?;
                 }

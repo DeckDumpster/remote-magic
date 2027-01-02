@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use record::{Event, Object, ObjectId, Player, Seat, Seq, State, Target, What, ZoneKind};
 
 use crate::cards::{self, UNTIL_END_OF_TURN};
+use crate::combat;
 use crate::first;
 use crate::forget::Lost;
 use crate::moves::{PRINTED, stack_of};
@@ -220,6 +221,15 @@ impl Words<'_> {
                 format!("{who} blocked {target} with {}", self.names(&cards))
             }
             "unblock" => format!("{who} took {} out of the block", self.names(&cards)),
+            "withdraw" => {
+                // The line also holds the blockers it freed, which were not attacking.
+                let attacked = |(was, _): &Sent| {
+                    let o = self.before.objects.get(was);
+                    o.is_some_and(combat::is_attacking)
+                };
+                let out: Vec<Sent> = cards.iter().copied().filter(attacked).collect();
+                format!("{who} took {} out of the attack", self.names(&out))
+            }
             "end_combat" => format!("{who} ended combat"),
             "point" => {
                 let at = match self.event.to.first() {
