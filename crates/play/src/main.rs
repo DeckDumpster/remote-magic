@@ -9,6 +9,9 @@
 //! `PLAY_DECKDUMPSTER_URL` is the address of the deckdumpster the page reads a player's decks from.
 //! Unset or empty: that part of the page is not shown.
 //!
+//! `PLAY_DRAFTING=off` turns drafting off: its addresses are `404` and its files are left alone.
+//! Unset, empty or `on`, it is on.
+//!
 //! `PLAY_OIDC_*` are `dumpster-kit-oidc`'s sign-in settings. None of them set: no sign-in.
 
 use std::env;
@@ -56,6 +59,7 @@ async fn run() -> Result<(), String> {
         dir,
         sign_in: SignIn::from_env().await?,
         deckdumpster: deckdumpster(env::var("PLAY_DECKDUMPSTER_URL").unwrap_or_default())?,
+        drafting: drafting(env::var("PLAY_DRAFTING").unwrap_or_default())?,
         ..Config::default()
     })?;
     let listener = server.bind(addr).await?;
@@ -76,6 +80,14 @@ async fn run() -> Result<(), String> {
     }
 }
 
+fn drafting(set: String) -> Result<bool, String> {
+    match set.trim() {
+        "" | "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("PLAY_DRAFTING is neither on nor off: {set}")),
+    }
+}
+
 fn deckdumpster(set: String) -> Result<Option<String>, String> {
     let address = set.trim().trim_end_matches('/');
     if address.is_empty() {
@@ -85,4 +97,18 @@ fn deckdumpster(set: String) -> Result<Option<String>, String> {
         return Err(format!("PLAY_DECKDUMPSTER_URL is not a web address: {set}"));
     }
     Ok(Some(address.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drafting_is_on_unless_set_off_and_any_other_word_is_refused() {
+        for on in ["", "on", " on "] {
+            assert_eq!(drafting(on.into()), Ok(true), "{on:?}");
+        }
+        assert_eq!(drafting("off".into()), Ok(false));
+        assert!(drafting("false".into()).is_err());
+    }
 }

@@ -649,3 +649,141 @@ is the seat that ended it and the name it had then.
 { "type": "ended", "seq": 10, "how": "finished", "by": { "seat": 1, "name": "Bob" } }
 ```
 Any subsequent action on an open connection is refused with `game_ended`.
+
+## Drafting
+
+Pack drafting ([drafting.md](drafting.md)), without its pages: there is nothing at `/draft` yet. Who
+is asking, an account's several seats and "the caller's seat", the refusal of another site's `Origin`
+and `Cache-Control: no-store` are all as above. With `PLAY_DRAFTING=off` every address under
+`/api/drafts`, the socket's among them, is `404 Not Found` to everyone, signed in or not, and no
+draft's file is read, written or deleted. Tables are the same either way.
+
+A draft is named by its id, which nobody can guess and which is all a link to it needs. It has 2 to 4
+seats, numbered from 0. Seat 0 is the host's: whoever made it. An id the server does not have is
+`404 Not Found` everywhere. A refusal's body is a line a person can read, and names no pack.
+
+### A seat's view
+
+Every seated caller is answered with their seat's view, and sent it over the socket:
+```json
+{
+  "draft": "<id>",
+  "kind": "packs",
+  "cube": { "id": 2, "name": "…", "order": "rarity" },
+  "you": 0,
+  "seats": [{ "seat": 0, "name": "Ann" }, { "seat": 1, "name": "Bob" }],
+  "players": 2,
+  "started": true,
+  "waiting": [1],
+  "deleted_at": 1803945600,
+  "packs": [{ "id": 15, "name": "…", "description": "…", "cards": [CARD] }],
+  "settings": { "seats": 2, "laid": 5, "by": "random", "how": "order", "order": "snake" },
+  "first": 1,
+  "laid": [15, 23, 24, 30, 31],
+  "turns": [1, 0, 0, 1],
+  "taken": [{ "pack": 23, "seat": 1 }],
+  "over": false
+}
+```
+- `players` is how many seats there are, and `seats` those filled. `started` says that all have been
+  filled once; it stays so if a seat is then left.
+- `first` is who goes first, drawn by chance. `turns` is whose each pick is where packs are taken in
+  turns, and otherwise empty. `taken` is in the order taken; `over` says each seat has its two.
+- `laid` is the packs on the board, empty until the host has chosen them. `packs` holds the same packs
+  with their cards (`CARD` as in drafting.md), except that until the host has chosen, the host alone
+  is sent every pack of the cube and the others none. No seat is ever sent the cube's loose cards.
+- `waiting` is whose move the draft waits for: the host while there are packs to choose; then, while
+  every seat is filled, the one whose turn it is, or for first come every seat short of two. It is
+  empty while a seat is empty (after the choosing) and once the draft is over.
+- `deleted_at` is when the draft will be deleted if nothing more is done in it, in seconds since 1970.
+
+### Start a draft
+
+`POST /api/drafts`
+```json
+{
+  "cube": { "id": 2, "name": "…", "order": "rarity", "packs": [...], "cards": [...] },
+  "settings": { "seats": 2, "laid": 5, "by": "random", "how": "order", "order": "snake" },
+  "name": "Ann"
+}
+```
+- `cube` is what `GET /api/play/cubes/{id}` of deckdumpster answers, in the form drafting.md gives:
+  every field it names and no other. `back` may be `null`.
+- `seats`: 2 to 4. `laid`: how many packs are laid out, from two for each seat to all the cube has;
+  `null` or left out is all. `by`: `"random"` or `"host"`. `how`: `"order"` (in turns), `"first"`
+  (first come) or `"dealt"`. `order`: `"snake"` or `"turns"` (round and round), which matters only
+  for `"order"`. With every pack laid out there is nothing to choose, whatever `by` says.
+- `name` may be given, and is taken as for a table.
+
+Response: `201 Created` with the host's view. `400 Bad Request` for settings that can't give everyone
+two packs, two packs with one id, a card whose `deal` is more than its `count`, or an empty name;
+`422 Unprocessable Entity` (or `400`, `415`) for anything else that is not this form;
+`413 Payload Too Large` for a body over 2 MB.
+
+### List the caller's drafts
+
+`GET /api/drafts`: those where the caller's account (without sign-in, the browser) holds a seat, the
+last touched first, finished ones too.
+```json
+[{ "draft": "<id>", "kind": "packs", "cube": "<its name>", "seats": [{ "seat": 0, "name": "Ann" }],
+   "players": 2, "you": [0], "started": false, "waiting": [], "over": false,
+   "deleted_at": 1803945600 }]
+```
+`you` is every seat the caller holds, and `waiting` is as in the view.
+
+### Read a draft
+
+`GET /api/drafts/{id}`: the caller's view. Without a seat, only what joining needs:
+```json
+{ "draft": "<id>", "seats": [{ "seat": 0, "name": "Ann" }], "players": 2, "started": false,
+  "you": null, "held": [] }
+```
+`held` is as for a table.
+
+### Join
+
+`POST /api/drafts/{id}/join` with `{}`, `{ "name": "Bob" }` or, to go back to a seat the caller's
+account holds, `{ "seat": 1 }`. Names and an account's further seats are as at a table. Response:
+`200 OK` with the view; a browser that has a seat is answered with it. `403 Forbidden` for a seat the
+caller does not hold, `409 Conflict` if every seat is taken, `400 Bad Request` for an empty name.
+Filling the last seat starts the draft, and a dealt one is then over once its packs are laid out.
+Whoever takes a seat that was left takes its place in the order.
+
+### Leave, and free a seat
+
+`POST /api/drafts/{id}/leave`, no body, gives up the caller's seat: `204 No Content`. The host can
+leave only while no other seat is filled, and the draft goes with them.
+
+`POST /api/drafts/{id}/free` with `{ "seat": 1 }`, the host only (`403 Forbidden` for others), frees
+another's seat: `200 OK` with the host's view.
+
+Either is `409 Conflict` for a seat that has taken a pack, or once the draft is over; the host's seat
+can't be freed, and a seat nobody has is `404`. Before that they work also after the draft has
+started, which then waits. The connections of a seat given up are closed.
+
+### Make a move
+
+`POST /api/drafts/{id}/move` with `{ "lay": [15, 23] }`, the host's choice of the packs, as many as
+`laid` says and each once, or `{ "take": 15 }`. Response: `200 OK` with the view. The choice may be
+made while seats are still empty; no pack is taken until it is made and every seat is filled. A pack
+taken stays taken: there is no undo.
+
+`409 Conflict` for a move that can't be made, and `403 Forbidden` without a seat. Of two taking one
+pack at once, the first has it and the second is told `that pack has been taken`.
+
+Every move, join, leaving and freeing is saved before it is answered or told to anyone. A save that
+fails is `500`, and nothing has changed.
+
+### Hear of moves
+
+`GET /api/drafts/{id}/ws`, for the caller's seat: `403 Forbidden` without one, `404 Not Found`. The
+server sends `{ "type": "draft", …the seat's view… }` on connecting and after every change, and
+`{ "type": "ping" }` every 5 seconds. Moves are made by request; anything the page sends, such as
+`{ "type": "pong" }`, says it is still there, and a connection silent for 15 seconds is closed.
+
+### Files
+
+Each draft is one file, `drafts/{number:05}.json` under the data folder, with a `version`. The backup
+copies them and its drill compares them. A draft with no join, leaving, freeing or move for 60 days is
+deleted, finished or not. A file that can't be read, one of a newer version included, is left as it is
+and reported at start, and `/healthz` answers `503` while the server runs; the other drafts load.

@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+drafts = { path = "../drafts" }
 dumpster-kit-oidc = { git = "https://github.com/DeckDumpster/dumpster-kit", tag = "v0.2.0" }
 flate2 = "1"
 getrandom = "0.4"

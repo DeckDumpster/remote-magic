@@ -67,6 +67,20 @@ fn frames(mut wrote: &[u8], told: &mut Vec<Told>) {
     }
 }
 
+/// `answer` without the handshake's `sec-websocket-accept`. Its value is computed from the
+/// browser's random key, so it can hold any short name by chance.
+fn without_accept(answer: &str) -> String {
+    let (head, body) = answer.split_at(answer.find("\r\n\r\n").unwrap_or(answer.len()));
+    let head: Vec<&str> = head
+        .split("\r\n")
+        .filter(|line| {
+            let name = line.split_once(':').map_or("", |(name, _)| name);
+            !name.eq_ignore_ascii_case("sec-websocket-accept")
+        })
+        .collect();
+    head.join("\r\n") + body
+}
+
 fn sees(known: &Known, seat: Seat) -> bool {
     match known {
         Known::All => true,
@@ -235,6 +249,7 @@ impl Truth {
         let frame = match told {
             // The lobby's answers name no card but the seat's own commander.
             Told::Http(answer) => {
+                let answer = &without_accept(answer);
                 let body = answer.split_once("\r\n\r\n").map_or("", |(_, body)| body);
                 if unchanging.contains(body) {
                     return Ok(());
@@ -374,4 +389,24 @@ impl Truth {
             );
         }
     }
+}
+
+#[test]
+fn only_the_handshakes_accept_value_is_not_searched() {
+    let truth = Truth {
+        states: Vec::new(),
+        cards: vec!["Hex".to_string()],
+    };
+    let search = |told| truth.search(0, &told, &BTreeSet::new());
+    let handshake = |more: &str| {
+        Told::Http(format!(
+            "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\n\
+             sec-websocket-accept: dbomHcHex4+1Z08lqVJtFAru2BE=\r\n{more}"
+        ))
+    };
+    assert_eq!(search(handshake("cache-control: no-store")), Ok(()));
+    let found = |told| search(told).is_err_and(|e| e.starts_with("seat 0 is told Hex"));
+    assert!(found(handshake("x-card: Hex")));
+    let frame = r#"{"type":"ended","seq":1,"how":"Hex","by":{"seat":0,"name":"Ann"}}"#;
+    assert!(found(Told::Frame(frame.to_string())));
 }

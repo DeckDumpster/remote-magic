@@ -1,0 +1,447 @@
+//! One draft: its seats, its moves, and what each connection is sent.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use draft::Seat;
+use draft::packs::{self, Move};
+use serde::Serialize;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::cube::{Cube, Pack};
+use crate::saved::{self, File, SeatRecord};
+use crate::{Caller, KEPT_FOR, names};
+
+/// How long a connection goes between one `ping` and the next.
+const PING_EVERY: Duration = Duration::from_secs(5);
+/// How long one may say nothing before it counts as lost.
+const SILENT_FOR: Duration = Duration::from_secs(15);
+
+/// A refusal: the status and what a person is told.
+pub(crate) type Refused = (u16, String);
+
+fn refused<T>(status: u16, said: &str) -> Result<T, Refused> {
+    Err((status, said.to_string()))
+}
+
+struct Client {
+    seat: Seat,
+    tx: mpsc::UnboundedSender<String>,
+    heard: Duration,
+    pinged: Duration,
+    /// Dropped with the client, which ends the connection.
+    _open: oneshot::Sender<()>,
+}
+
+/// What a connection is given: what to send, and word that the draft has let it go.
+pub(crate) struct Connected {
+    pub id: u64,
+    pub messages: mpsc::UnboundedReceiver<String>,
+    pub dropped: oneshot::Receiver<()>,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Public {
+    pub seat: Seat,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+struct CubeName<'a> {
+    id: u64,
+    name: &'a str,
+    order: &'a str,
+}
+
+/// What a seat is sent of its draft.
+#[derive(Serialize)]
+pub(crate) struct Seen<'a> {
+    draft: &'a str,
+    kind: &'static str,
+    cube: CubeName<'a>,
+    you: Seat,
+    seats: Vec<Public>,
+    players: u8,
+    started: bool,
+    /// Whose move the draft waits for.
+    waiting: Vec<Seat>,
+    deleted_at: u64,
+    /// The packs the seat may know of.
+    packs: Vec<&'a Pack>,
+    #[serde(flatten)]
+    rules: packs::View,
+}
+
+/// What someone with no seat is told: only what joining needs.
+#[derive(Serialize)]
+pub(crate) struct Door<'a> {
+    draft: &'a str,
+    seats: Vec<Public>,
+    players: u8,
+    started: bool,
+    you: Option<Seat>,
+    /// The seats the caller's account holds, while this browser has none of them.
+    held: Vec<Seat>,
+}
+
+/// One of the caller's drafts, as their list has it.
+#[derive(Serialize)]
+pub(crate) struct Listed {
+    draft: String,
+    kind: &'static str,
+    cube: String,
+    seats: Vec<Public>,
+    players: u8,
+    /// The seats the caller holds.
+    you: Vec<Seat>,
+    started: bool,
+    waiting: Vec<Seat>,
+    over: bool,
+    deleted_at: u64,
+}
+
+pub(crate) struct Room {
+    pub number: u64,
+    pub file: File,
+    clients: HashMap<u64, Client>,
+}
+
+fn rules(file: &File) -> &packs::Draft {
+    let saved::Draft::Packs(draft) = &file.draft;
+    draft
+}
+
+fn rules_mut(file: &mut File) -> &mut packs::Draft {
+    let saved::Draft::Packs(draft) = &mut file.draft;
+    draft
+}
+
+fn public(file: &File) -> Vec<Public> {
+    let seats = file.seats.iter().map(|s| Public {
+        seat: s.seat,
+        name: s.name.clone(),
+    });
+    seats.collect()
+}
+
+fn is_full(file: &File) -> bool {
+    file.seats.len() == usize::from(rules(file).settings().seats)
+}
+
+/// The seat this browser shows.
+fn seat_of(file: &File, caller: &Caller) -> Option<Seat> {
+    let held = file.seats.iter().find(|s| {
+        s.person == caller.key
+            && caller
+                .browser
+                .as_ref()
+                .is_none_or(|b| s.browsers.contains(b))
+    });
+    held.map(|s| s.seat)
+}
+
+/// Every seat the account or browser `key` holds.
+fn seats_held(file: &File, key: &str) -> Vec<Seat> {
+    let held = file.seats.iter().filter(|s| s.person == key);
+    held.map(|s| s.seat).collect()
+}
+
+fn seen(file: &File, you: Seat) -> Seen<'_> {
+    let draft = rules(file);
+    let known = draft.known_to(you);
+    let packs = file.cube.packs.iter().filter(|p| known.contains(&p.id));
+    Seen {
+        draft: &file.id,
+        kind: "packs",
+        cube: CubeName {
+            id: file.cube.id,
+            name: &file.cube.name,
+            order: &file.cube.order,
+        },
+        you,
+        seats: public(file),
+        players: draft.settings().seats,
+        started: draft.is_started(),
+        waiting: draft.waiting(),
+        deleted_at: file.touched + KEPT_FOR,
+        packs: packs.collect(),
+        rules: draft.view(),
+    }
+}
+
+fn message(file: &File, seat: Seat) -> String {
+    #[derive(Serialize)]
+    #[serde(tag = "type", rename = "draft")]
+    struct Message<'a> {
+        #[serde(flatten)]
+        seen: Seen<'a>,
+    }
+    let seen = seen(file, seat);
+    serde_json::to_string(&Message { seen }).expect("a draft is JSON")
+}
+
+/// A new draft's file, with the caller its host.
+pub(crate) fn start(
+    id: String,
+    cube: Cube,
+    settings: packs::Settings,
+    name: Option<String>,
+    caller: &Caller,
+    seed: u64,
+    now: Duration,
+) -> Result<File, Refused> {
+    let packs = cube.packs.iter().map(|p| p.id).collect();
+    let draft = packs::Draft::new(settings, packs, seed).map_err(|said| (400, said))?;
+    let host = SeatRecord {
+        seat: 0,
+        name: name.unwrap_or_else(|| names::place_name(0)),
+        person: caller.key.clone(),
+        browsers: caller.browser.clone().into_iter().collect(),
+    };
+    Ok(File {
+        version: saved::VERSION,
+        id,
+        touched: now.as_secs(),
+        cube,
+        seats: vec![host],
+        draft: saved::Draft::Packs(draft),
+    })
+}
+
+impl Room {
+    pub fn new(number: u64, file: File) -> Self {
+        Self {
+            number,
+            file,
+            clients: HashMap::new(),
+        }
+    }
+
+    pub fn seat_of(&self, caller: &Caller) -> Result<Seat, Refused> {
+        match seat_of(&self.file, caller) {
+            Some(seat) => Ok(seat),
+            None => refused(403, "you have no seat in this draft"),
+        }
+    }
+
+    pub fn seen(&self, seat: Seat) -> Seen<'_> {
+        seen(&self.file, seat)
+    }
+
+    pub fn door(&self, caller: &Caller) -> Door<'_> {
+        let draft = rules(&self.file);
+        Door {
+            draft: &self.file.id,
+            seats: public(&self.file),
+            players: draft.settings().seats,
+            started: draft.is_started(),
+            you: None,
+            held: seats_held(&self.file, &caller.key),
+        }
+    }
+
+    pub fn listed(&self, caller: &Caller) -> Option<Listed> {
+        let you = seats_held(&self.file, &caller.key);
+        let draft = rules(&self.file);
+        (!you.is_empty()).then(|| Listed {
+            draft: self.file.id.clone(),
+            kind: "packs",
+            cube: self.file.cube.name.clone(),
+            seats: public(&self.file),
+            players: draft.settings().seats,
+            you,
+            started: draft.is_started(),
+            waiting: draft.waiting(),
+            over: draft.is_over(),
+            deleted_at: self.file.touched + KEPT_FOR,
+        })
+    }
+
+    /// Saves `next` as the draft, and only then holds it and tells every connection.
+    fn save(&mut self, dir: &Path, mut next: File, now: Duration) -> Result<(), Refused> {
+        next.touched = now.as_secs();
+        if saved::write(dir, self.number, &next).is_err() {
+            return refused(500, "could not save the draft");
+        }
+        self.file = next;
+        // A seat given up is let go of before anyone is told, so that it is not.
+        let seats = &self.file.seats;
+        self.clients
+            .retain(|_, c| seats.iter().any(|s| s.seat == c.seat));
+        for client in self.clients.values() {
+            let _ = client.tx.send(message(&self.file, client.seat));
+        }
+        Ok(())
+    }
+
+    /// Answers with the seat this browser shows, if it has one. Else takes the caller back to their
+    /// seat `back`, or seats them at the first free one.
+    pub fn join(
+        &mut self,
+        dir: &Path,
+        name: Option<String>,
+        back: Option<Seat>,
+        caller: &Caller,
+        now: Duration,
+    ) -> Result<Seat, Refused> {
+        if let Some(seat) = seat_of(&self.file, caller) {
+            return Ok(seat);
+        }
+        let held = seats_held(&self.file, &caller.key);
+        let mut next = self.file.clone();
+        let seat = match back {
+            Some(seat) => {
+                if !held.contains(&seat) {
+                    return refused(403, "that seat isn't yours");
+                }
+                if let Some(s) = next.seats.iter_mut().find(|s| s.seat == seat) {
+                    s.browsers.extend(caller.browser.clone());
+                }
+                seat
+            }
+            None => {
+                if is_full(&next) {
+                    return refused(409, "the draft is full");
+                }
+                let mut seat: Seat = 0;
+                while next.seats.iter().any(|s| s.seat == seat) {
+                    seat += 1;
+                }
+                let taken = |name: &str| next.seats.iter().any(|s| s.name == name);
+                let given = name.is_some();
+                let mut name = name.unwrap_or_else(|| names::place_name(seat));
+                // One account's seats are told apart by a number.
+                if !held.is_empty() && (given || taken(&name)) {
+                    name = names::numbered(&name, 2, taken);
+                }
+                let at = next.seats.partition_point(|s| s.seat < seat);
+                let record = SeatRecord {
+                    seat,
+                    name,
+                    person: caller.key.clone(),
+                    browsers: caller.browser.clone().into_iter().collect(),
+                };
+                next.seats.insert(at, record);
+                if is_full(&next) {
+                    rules_mut(&mut next).fill();
+                }
+                seat
+            }
+        };
+        self.save(dir, next, now)?;
+        Ok(seat)
+    }
+
+    /// Whether `seat` may be given up: only while it has made no move.
+    fn may_vacate(&self, seat: Seat) -> Result<(), Refused> {
+        let draft = rules(&self.file);
+        if draft.is_over() {
+            return refused(409, "the draft is over");
+        }
+        if draft.has_moved(seat) {
+            return refused(409, "that seat has made a move");
+        }
+        Ok(())
+    }
+
+    fn vacate(&mut self, dir: &Path, seat: Seat, now: Duration) -> Result<(), Refused> {
+        let mut next = self.file.clone();
+        next.seats.retain(|s| s.seat != seat);
+        rules_mut(&mut next).vacate();
+        self.save(dir, next, now)
+    }
+
+    /// Gives up the caller's seat. Returns whether the draft went with it.
+    pub fn leave(&mut self, dir: &Path, seat: Seat, now: Duration) -> Result<bool, Refused> {
+        self.may_vacate(seat)?;
+        if seat != 0 {
+            self.vacate(dir, seat, now)?;
+            return Ok(false);
+        }
+        if self.file.seats.len() > 1 {
+            return refused(409, "the host can't leave while others have a seat");
+        }
+        if saved::remove(dir, self.number).is_err() {
+            return refused(500, "could not save the draft");
+        }
+        Ok(true)
+    }
+
+    /// The host's freeing of another's seat.
+    pub fn free(
+        &mut self,
+        dir: &Path,
+        host: Seat,
+        seat: Seat,
+        now: Duration,
+    ) -> Result<(), Refused> {
+        if host != 0 {
+            return refused(403, "only the host can free a seat");
+        }
+        if seat == 0 {
+            return refused(409, "the host's seat can't be freed");
+        }
+        if !self.file.seats.iter().any(|s| s.seat == seat) {
+            return refused(404, "nobody has that seat");
+        }
+        self.may_vacate(seat)?;
+        self.vacate(dir, seat, now)
+    }
+
+    pub fn play(
+        &mut self,
+        dir: &Path,
+        seat: Seat,
+        made: &Move,
+        now: Duration,
+    ) -> Result<(), Refused> {
+        let mut next = self.file.clone();
+        rules_mut(&mut next)
+            .apply(seat, made)
+            .map_err(|why| (409, why.to_string()))?;
+        self.save(dir, next, now)
+    }
+
+    /// Registers a connection for `seat` and sends it the draft as it stands.
+    pub fn connect(&mut self, id: u64, seat: Seat, now: Duration) -> Connected {
+        let (tx, messages) = mpsc::unbounded_channel();
+        let (open, dropped) = oneshot::channel();
+        let _ = tx.send(message(&self.file, seat));
+        let client = Client {
+            seat,
+            tx,
+            heard: now,
+            pinged: now,
+            _open: open,
+        };
+        self.clients.insert(id, client);
+        Connected {
+            id,
+            messages,
+            dropped,
+        }
+    }
+
+    pub fn heard(&mut self, client: u64, now: Duration) {
+        if let Some(client) = self.clients.get_mut(&client) {
+            client.heard = now;
+        }
+    }
+
+    pub fn disconnect(&mut self, client: u64) {
+        self.clients.remove(&client);
+    }
+
+    /// Lets go of every connection that has been silent too long, and pings those due one.
+    pub fn tick(&mut self, now: Duration) {
+        self.clients
+            .retain(|_, c| now.saturating_sub(c.heard) < SILENT_FOR);
+        for client in self.clients.values_mut() {
+            if now.saturating_sub(client.pinged) >= PING_EVERY {
+                client.pinged = now;
+                let _ = client.tx.send(r#"{"type":"ping"}"#.to_string());
+            }
+        }
+    }
+}

@@ -14,9 +14,11 @@ use axum::extract::{Path as AxumPath, Request, State as AxumState};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::{MethodRouter, any, get, post};
 use axum::{Json, Router};
 use deck::{Deck, Scryfall};
+use drafts::names::{place_name, seat_name};
+use drafts::{Caller, Drafts};
 use dumpster_kit_oidc::Oidc;
 use futures_util::{SinkExt, StreamExt};
 use record::{Seat, State};
@@ -31,7 +33,7 @@ use crate::protocol::{
     BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq, JoinTableReq,
     JoinTableResp, MeResp, NameReq, RemoveSeatReq, TableInfoResp, WrongLine, WrongLines,
 };
-use crate::room::{Connected, Room, place_name, record_header, recover_game};
+use crate::room::{Connected, Room, record_header, recover_game};
 use crate::seed::SeedSource;
 use crate::store::{
     DiskHooks, Journal, NoopHooks, SeatRecord, SeatsFile, clean_tmp_files, commander_life,
@@ -79,6 +81,8 @@ pub struct Config {
     /// The address of the deckdumpster the page reads a player's decks from, without a `/` at its
     /// end.
     pub deckdumpster: Option<String>,
+    /// Whether there is drafting. Without it its addresses are `404` and its files are left alone.
+    pub drafting: bool,
 }
 
 impl Default for Config {
@@ -91,6 +95,7 @@ impl Default for Config {
             clock: Arc::new(SystemClock::default()),
             sign_in: None,
             deckdumpster: None,
+            drafting: true,
         }
     }
 }
@@ -99,6 +104,7 @@ impl Default for Config {
 #[derive(Clone, Debug, Default)]
 pub struct StartupReport {
     pub loaded_tables: usize,
+    pub loaded_drafts: usize,
     pub errors: Vec<String>,
 }
 
@@ -146,7 +152,7 @@ struct ServerInner {
     dir: PathBuf,
     tables: Mutex<HashMap<String, Arc<AsyncMutex<Room>>>>,
     next_game_id: AtomicU64,
-    rng: Mutex<SeedSource>,
+    rng: Arc<Mutex<SeedSource>>,
     hooks: Arc<dyn DiskHooks>,
     scryfall: Arc<Scryfall>,
     clock: Arc<dyn Clock>,
@@ -154,6 +160,28 @@ struct ServerInner {
     deckdumpster: Option<String>,
     /// The number the next taking of a seat gets.
     next_join: AtomicU64,
+    /// `None` where drafting is off.
+    drafts: Option<Drafts>,
+}
+
+/// The server's clock and chance, as the drafts have them.
+struct DraftHost {
+    clock: Arc<dyn Clock>,
+    rng: Arc<Mutex<SeedSource>>,
+}
+
+impl drafts::Host for DraftHost {
+    fn now(&self) -> Duration {
+        self.clock.now()
+    }
+
+    fn seed(&self) -> u64 {
+        self.rng.lock().unwrap().next_u64()
+    }
+
+    fn token(&self) -> String {
+        self.rng.lock().unwrap().hex_token(16)
+    }
 }
 
 impl Server {
@@ -193,18 +221,35 @@ impl Server {
         let scryfall = config.scryfall;
         let scryfall =
             scryfall.unwrap_or_else(|| Arc::new(Scryfall::new(config.dir.join("cards"))));
+        let rng = Arc::new(Mutex::new(rng));
+        let drafts = config.drafting.then(|| {
+            let host = DraftHost {
+                clock: config.clock.clone(),
+                rng: rng.clone(),
+            };
+            Drafts::open(config.dir.clone(), Arc::new(host))
+        });
+        if let Some(drafts) = &drafts {
+            for err in drafts.errors() {
+                eprintln!("play: skipping damaged draft: {err}");
+                report.errors.push(err.clone());
+            }
+            report.loaded_drafts = drafts.count();
+        }
+
         let server = Self {
             inner: Arc::new(ServerInner {
                 dir: config.dir,
                 tables: Mutex::new(tables),
                 next_game_id: AtomicU64::new(next_id),
-                rng: Mutex::new(rng),
+                rng,
                 hooks: config.hooks,
                 scryfall,
                 clock: config.clock,
                 sign_in: config.sign_in,
                 deckdumpster: config.deckdumpster,
                 next_join: AtomicU64::new(next_join),
+                drafts,
             }),
         };
         Ok((server, report))
@@ -265,7 +310,7 @@ impl Server {
         })
     }
 
-    /// The path of every route the server has but the sign-in kit's own.
+    /// The path of every route the server has but drafting's and the sign-in kit's own.
     pub fn route_paths() -> impl Iterator<Item = &'static str> {
         let all = account_routes().into_iter().chain(open_routes());
         all.map(|(path, _)| path)
@@ -274,6 +319,13 @@ impl Server {
     /// The routes, refusing any site but `own`.
     fn router(&self, own: Own) -> Router {
         let routes = mounted(account_routes()).with_state(self.clone());
+        let routes = match &self.inner.drafts {
+            Some(drafts) => {
+                let drafting = drafts::router().with_state(drafts.clone());
+                routes.merge(drafting.layer(middleware::map_request(as_caller)))
+            }
+            None => routes,
+        };
         let sign_in = self.inner.sign_in.is_some();
         let server = self.clone();
         let routes = routes.layer(middleware::from_fn(move |req: Request, next: Next| {
@@ -290,7 +342,14 @@ impl Server {
         let own = Arc::new(own);
         // Added after the layers, so that neither needs an account: a check, and receiving a deck,
         // where being sent to sign in would lose what follows the `#`.
-        let open = mounted(open_routes()).with_state(self.clone());
+        let mut open = mounted(open_routes()).with_state(self.clone());
+        // Where drafting is off its addresses are missing to everyone, signed in or not.
+        if self.inner.drafts.is_none() {
+            let missing = any(|| async { StatusCode::NOT_FOUND });
+            open = open
+                .route("/api/drafts", missing.clone())
+                .route("/api/drafts/{*rest}", missing);
+        }
         routes
             .layer(middleware::from_fn_with_state(own, identity::own_site))
             .merge(open)
@@ -331,6 +390,9 @@ impl Server {
     /// Pings each connection that is due, lets go of those silent too long and of waiting tables
     /// nobody has had open for an hour, by the clock. A serving server does this every second.
     pub async fn tick(&self) {
+        if let Some(drafts) = &self.inner.drafts {
+            drafts.tick();
+        }
         let rooms: Vec<_> = self
             .inner
             .tables
@@ -433,6 +495,18 @@ fn mounted(routes: Vec<Route>) -> Router<Server> {
     routes.fold(Router::new(), |router, (path, to)| router.route(path, to))
 }
 
+/// Tells the drafts who is asking.
+async fn as_caller(mut req: Request) -> Request {
+    if let Some(person) = req.extensions().get::<Person>().cloned() {
+        req.extensions_mut().insert(Caller {
+            key: person.key,
+            browser: person.browser,
+            name: person.name,
+        });
+    }
+    req
+}
+
 /// Says that an answer is not to be kept by anyone, unless it says what may be: only a file of the
 /// page does.
 async fn unkept(mut response: Response) -> Response {
@@ -442,8 +516,8 @@ async fn unkept(mut response: Response) -> Response {
     response
 }
 
-/// Answers 200 only when the service can play: sign-in is set up and games can be saved. It does
-/// not ask Scryfall, and names no game and no player.
+/// Answers 200 only when the service can play: sign-in is set up, games can be saved and every
+/// draft's file was read. It does not ask Scryfall, and names no game and no player.
 async fn healthz(AxumState(server): AxumState<Server>) -> (StatusCode, &'static str) {
     if server.inner.sign_in.is_none() {
         return (StatusCode::SERVICE_UNAVAILABLE, "no sign-in");
@@ -454,6 +528,10 @@ async fn healthz(AxumState(server): AxumState<Server>) -> (StatusCode, &'static 
         return (StatusCode::SERVICE_UNAVAILABLE, "games cannot be saved");
     }
     let _ = fs::remove_file(probe);
+    let drafts = server.inner.drafts.as_ref();
+    if drafts.is_some_and(|drafts| !drafts.errors().is_empty()) {
+        return (StatusCode::SERVICE_UNAVAILABLE, "a draft can't be read");
+    }
     (StatusCode::OK, "ok")
 }
 
@@ -462,18 +540,6 @@ async fn me(AxumState(server): AxumState<Server>, person: Person) -> Json<MeResp
         deckdumpster: server.inner.deckdumpster.clone(),
         table: server.waiting_table(&person.key).await,
     })
-}
-
-/// What a seat is to be called: the name asked for, or else the account's, or else none. A blank
-/// one asked for is refused.
-fn seat_name(
-    asked: Option<String>,
-    account: Option<String>,
-) -> Result<Option<String>, &'static str> {
-    match asked.map(|name| name.trim().to_string()) {
-        Some(name) if name.is_empty() => Err("name must not be empty"),
-        asked => Ok(asked.or(account)),
-    }
 }
 
 async fn serve_page(asked: HeaderMap) -> Response {
@@ -978,19 +1044,5 @@ async fn handle_text_frame(
                 .and_then(|v| v.get("id")?.as_u64());
             guard.handle_bad_message(client_id, seat, id);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_seat_goes_by_the_name_asked_for_or_else_the_accounts() {
-        let some = |name: &str| Some(name.to_string());
-        assert_eq!(seat_name(None, some("Ann")), Ok(some("Ann")));
-        assert_eq!(seat_name(some(" Bo "), some("Ann")), Ok(some("Bo")));
-        assert_eq!(seat_name(None, None), Ok(None));
-        assert!(seat_name(some(" "), some("Ann")).is_err());
     }
 }

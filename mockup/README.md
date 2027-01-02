@@ -14,3 +14,7 @@ One Commander turn to click through, at a table of two, three or four. It is the
 | `style.css` | every colour, size and effect |
 | `cards.json` | the cards it uses, from Scryfall, written by `fetch_cards.mjs` |
 | `check*.mjs` | browser checks of the behaviour. They need Node and Playwright and are not part of the gate; read them as a list of what must keep working |
+
+## Drafting
+
+`draft/` is the approved mock-up of drafting, with sample cards: `python3 -m http.server 8092 --bind 127.0.0.1 --directory mockup/draft`. `docs/drafting.md` is its design. `rules.js` holds every draft, `check-rules.mjs` plays thousands of them, `page.js` and `style.css` are the pages, and `shots/` are pictures of them.
