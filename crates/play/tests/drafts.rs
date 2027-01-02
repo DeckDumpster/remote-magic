@@ -1045,3 +1045,450 @@ async fn the_host_starts_a_finished_draft_again_with_everyones_seat_held() {
     assert_eq!(live.post("ann", &free, json!({ "seat": 1 })).await.0, 200);
     live.stop().await;
 }
+
+/// A loose-card cube with uniquely tagged cards, plus cards that must never be dealt: cards inside
+/// packs, basic lands, other rarities, and `deal: 0` copies. Returns `(cube, all_tags)`.
+fn loose_cube(
+    commons: usize,
+    uncommons: usize,
+    rares: usize,
+    mythics: usize,
+) -> (Value, Vec<String>) {
+    let mut cards = Vec::new();
+    let mut tags = Vec::new();
+    let mut idx = 0usize;
+    let mut push = |rarity: &str, kind: &str, count: u32, deal: u32, n: usize| {
+        for _ in 0..n {
+            idx += 1;
+            let tag = format!("LooseCard<{idx}>");
+            tags.push(tag.clone());
+            let back = if idx % 7 == 0 {
+                json!(format!("https://cards.example/back/{idx}.jpg"))
+            } else {
+                Value::Null
+            };
+            cards.push(json!({
+                "printing": format!("p-{idx}"),
+                "finish": "nonfoil",
+                "count": count,
+                "deal": deal,
+                "name": tag,
+                "set": "isd",
+                "number": idx.to_string(),
+                "rarity": rarity,
+                "type": kind,
+                "cost": format!("{{{}}}", (idx % 6) + 1),
+                "value": (idx % 6) + 1,
+                "colors": [["W", "U", "B", "R", "G"][idx % 5]],
+                "picture": format!("https://cards.example/normal/{idx}.jpg"),
+                "back": back,
+            }));
+        }
+    };
+    push("common", "Creature — Human", 1, 1, commons);
+    push("uncommon", "Instant", 1, 1, uncommons);
+    push("rare", "Sorcery", 1, 1, rares);
+    push("mythic", "Planeswalker", 1, 1, mythics);
+    // Cards that must never be dealt or counted toward booster capacity.
+    push("common", "Basic Land — Plains", 10, 10, 2);
+    push("common", "Basic Snow Land — Island", 5, 5, 1);
+    push("special", "Artifact", 5, 5, 2);
+    push("bonus", "Enchantment", 5, 5, 2);
+    push("common", "Creature", 2, 0, 2);
+
+    let pack_tag = "PackOnlyCard<9999>".to_string();
+    tags.push(pack_tag.clone());
+    let pack_card = json!({
+        "printing": "pack-only", "finish": "nonfoil", "count": 4, "deal": 4,
+        "name": pack_tag, "set": "isd", "number": "999", "rarity": "common",
+        "type": "Creature", "cost": "{W}", "value": 1, "colors": ["W"],
+        "picture": "https://cards.example/normal/pack.jpg", "back": null,
+    });
+    let cube = json!({
+        "id": 9,
+        "name": "Innistrad",
+        "order": "rarity",
+        "packs": [{ "id": 1, "name": "Ignored pack", "description": "", "cards": [pack_card] }],
+        "cards": cards,
+    });
+    (cube, tags)
+}
+
+/// Checks that `raw` (an HTTP answer or WebSocket frame sent to a seat) mentions no card outside
+/// `allowed`, and never mentions `"seed"` or `"PackOnlyCard"`.
+fn assert_no_leak(raw: &str, all_tags: &[String], allowed: &std::collections::BTreeSet<String>) {
+    assert!(!raw.contains("\"seed\""), "leaked seed: {raw}");
+    for tag in all_tags {
+        if !allowed.contains(tag) {
+            assert!(
+                !raw.contains(tag),
+                "leaked forbidden card {tag} in message: {raw}"
+            );
+        }
+    }
+}
+
+fn allowed_in_view(view: &Value) -> std::collections::BTreeSet<String> {
+    let mut allowed = std::collections::BTreeSet::new();
+    for key in ["booster", "taken"] {
+        if let Some(list) = view[key].as_array() {
+            for card in list {
+                if let Some(name) = card["name"].as_str() {
+                    allowed.insert(name.to_string());
+                }
+            }
+        }
+    }
+    allowed
+}
+
+#[tokio::test]
+async fn booster_and_pick2_drafts_never_leak_cards_and_finish_with_open_pools() {
+    for (kind, seats, boosters, picks) in [("booster", 3u8, 3u8, 1usize), ("pick2", 2, 3, 2)] {
+        let dir = TempDir::new().unwrap();
+        let clock = Arc::new(Hands::default());
+        let live = Live::start(dir.path(), &clock, true).await;
+        let players = &["ann", "bo", "cy"][..usize::from(seats)];
+        let need_boosters = usize::from(seats) * usize::from(boosters);
+        let (cube, tags) = loose_cube(
+            need_boosters * 11 + 5,
+            need_boosters * 3 + 2,
+            need_boosters,
+            2,
+        );
+
+        let body = json!({
+            "cube": cube,
+            "kind": kind,
+            "settings": { "seats": seats, "boosters": boosters },
+            "name": players[0],
+        });
+        let (status, created) = live.post(players[0], "/api/drafts", body).await;
+        assert_eq!(status, 201, "{created}");
+        // Before seats fill, no card is sent to anyone.
+        assert_no_leak(&created, &tags, &Default::default());
+        let draft = serde_json::from_str::<Value>(&created).unwrap()["draft"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Door response to an outsider mentions no cards.
+        let (_, door) = live.get(players[1], &format!("/api/drafts/{draft}")).await;
+        assert_no_leak(&door, &tags, &Default::default());
+
+        let mut sockets = vec![live.socket(players[0], &draft).await.ok().unwrap()];
+        let (_, first_ws) = sockets[0].hear().await.unwrap();
+        assert_no_leak(&first_ws, &tags, &Default::default());
+
+        for who in &players[1..] {
+            let (status, joined) = live.join(who, &draft).await;
+            assert_eq!(status, 200, "{joined}");
+            let v: Value = serde_json::from_str(&joined).unwrap();
+            assert_no_leak(&joined, &tags, &allowed_in_view(&v));
+            sockets.push(live.socket(who, &draft).await.ok().unwrap());
+            let (ws_v, ws_raw) = sockets.last_mut().unwrap().hear().await.unwrap();
+            assert_no_leak(&ws_raw, &tags, &allowed_in_view(&ws_v));
+            // Drain updates on earlier sockets and check every one for leaks.
+            let len = sockets.len();
+            for s in &mut sockets[..len - 1] {
+                let (v, raw) = s.hear().await.unwrap();
+                assert_no_leak(&raw, &tags, &allowed_in_view(&v));
+            }
+        }
+
+        // Wrong kind of move, or guessing another seat's card id, is refused without leaking.
+        let bo_view = live.see(players[1], &draft).await;
+        let bo_card_id = bo_view["booster"][0]["id"].as_u64().unwrap();
+        for (made, expected_status) in [
+            (json!({ "take": 1 }), 400),
+            (json!({ "pick": vec![bo_card_id; picks] }), 409),
+            (json!({ "pick": [] }), 409),
+        ] {
+            let (status, said) = live.make(players[0], &draft, made).await;
+            assert_eq!(status, expected_status, "{said}");
+            assert_no_leak(&said, &tags, &Default::default());
+        }
+
+        // Play the whole draft out, checking every HTTP answer and every WebSocket push for leaks.
+        let mut step = 0usize;
+        loop {
+            let mut over = true;
+            let mut picked_any = false;
+            for seat in 0..usize::from(seats) {
+                let idx = (seat + step) % usize::from(seats);
+                let who = players[idx];
+                let (status, raw) = live.get(who, &format!("/api/drafts/{draft}")).await;
+                assert_eq!(status, 200);
+                let view: Value = serde_json::from_str(&raw).unwrap();
+                if view["over"] == true {
+                    continue;
+                }
+                over = false;
+                assert_no_leak(&raw, &tags, &allowed_in_view(&view));
+                assert!(view["pools"].is_null());
+
+                // Check Drafts under way reports the exact waiting booster count.
+                let (_, listed_raw) = live.get(who, "/api/drafts").await;
+                assert_no_leak(&listed_raw, &tags, &Default::default());
+                let listed: Value = serde_json::from_str(&listed_raw).unwrap();
+                assert_eq!(listed[0]["waiting_boosters"], view["queued"]);
+                assert_eq!(listed[0]["kind"], kind);
+
+                let booster = view["booster"].as_array().unwrap();
+                if booster.is_empty() {
+                    continue;
+                }
+                let need = view["need"].as_u64().unwrap() as usize;
+                let ids: Vec<u64> = booster
+                    .iter()
+                    .take(need)
+                    .map(|c| c["id"].as_u64().unwrap())
+                    .collect();
+                let (status, reply) = live.make(who, &draft, json!({ "pick": ids })).await;
+                assert_eq!(status, 200, "{reply}");
+                let reply_v: Value = serde_json::from_str(&reply).unwrap();
+                if reply_v["over"] != true {
+                    assert_no_leak(&reply, &tags, &allowed_in_view(&reply_v));
+                }
+                for sock in &mut sockets {
+                    let (v, raw) = sock.hear().await.unwrap();
+                    if v["over"] != true {
+                        assert_no_leak(&raw, &tags, &allowed_in_view(&v));
+                    }
+                }
+                picked_any = true;
+                break;
+            }
+            if over {
+                break;
+            }
+            assert!(picked_any, "draft stuck at step {step}");
+            step += 1;
+        }
+
+        // Once over, everyone sees every player's cards, table opening is refused, and Draft again works.
+        for who in players {
+            let view = live.see(who, &draft).await;
+            assert_eq!(view["over"], true);
+            let pools = view["pools"].as_array().unwrap();
+            assert_eq!(pools.len(), usize::from(seats));
+            for pool in pools {
+                let cards = pool["cards"].as_array().unwrap();
+                assert_eq!(cards.len(), usize::from(boosters) * 15);
+                for card in cards {
+                    let name = card["name"].as_str().unwrap();
+                    assert!(!name.contains("PackOnlyCard"));
+                    let kind_str = card["type"].as_str().unwrap();
+                    assert!(!kind_str.contains("Basic"));
+                    let rarity = card["rarity"].as_str().unwrap();
+                    assert!(matches!(rarity, "common" | "uncommon" | "rare" | "mythic"));
+                }
+            }
+        }
+        assert_eq!(
+            live.post(players[0], &format!("/api/drafts/{draft}/table"), json!({}))
+                .await
+                .0,
+            409
+        );
+        let (status, said) = live
+            .post(players[0], &format!("/api/drafts/{draft}/again"), json!({}))
+            .await;
+        assert_eq!(status, 200, "{said}");
+        let next = serde_json::from_str::<Value>(&said).unwrap()["draft"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(live.see(players[0], &next).await["kind"], kind);
+        live.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn short_loose_cubes_are_refused_and_exact_cubes_and_same_seed_work() {
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(Hands::default());
+    let live = Live::start(dir.path(), &clock, true).await;
+
+    // Short of commons, uncommons, or rares+mythics (basic lands & other rarities don't count).
+    for (c, u, r, m, can) in [(65, 30, 10, 2, 5), (100, 17, 10, 2, 5), (100, 30, 3, 2, 5)] {
+        let (cube, _) = loose_cube(c, u, r, m);
+        let body = json!({
+            "cube": cube,
+            "kind": "pick2",
+            "settings": { "seats": 2, "boosters": 3 },
+        });
+        let (status, said) = live.post("ann", "/api/drafts", body).await;
+        assert_eq!(
+            (status, said.as_str()),
+            (
+                400,
+                format!("that's 6 boosters, and the cube makes {can}").as_str()
+            )
+        );
+    }
+
+    // Exact cube (66C, 18U, 5R, 1M) deals in full.
+    let (exact, _) = loose_cube(66, 18, 5, 1);
+    let body = json!({
+        "cube": exact,
+        "kind": "booster",
+        "settings": { "seats": 2, "boosters": 3 },
+        "name": "ann",
+    });
+    let (status, said) = live.post("ann", "/api/drafts", body).await;
+    assert_eq!(status, 201, "{said}");
+    live.stop().await;
+
+    // Same seed on two fresh servers makes the exact same boosters.
+    let mut opened = Vec::new();
+    for _ in 0..2 {
+        let dir = TempDir::new().unwrap();
+        let clock = Arc::new(Hands::default());
+        let live = Live::start(dir.path(), &clock, true).await;
+        let (cube, _) = loose_cube(100, 30, 10, 4);
+        let body = json!({
+            "cube": cube,
+            "kind": "pick2",
+            "settings": { "seats": 2, "boosters": 3 },
+            "name": "ann",
+        });
+        let (status, said) = live.post("ann", "/api/drafts", body).await;
+        assert_eq!(status, 201, "{said}");
+        let id = serde_json::from_str::<Value>(&said).unwrap()["draft"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(live.join("bo", &id).await.0, 200);
+        opened.push((
+            live.see("ann", &id).await["booster"].clone(),
+            live.see("bo", &id).await["booster"].clone(),
+        ));
+        live.stop().await;
+    }
+    assert_eq!(opened[0], opened[1]);
+}
+
+#[tokio::test]
+async fn booster_draft_restarts_after_every_move_and_pick2_takes_at_most_twelve_visits() {
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(Hands::default());
+    let mut live = Live::start(dir.path(), &clock, true).await;
+    let (cube, _) = loose_cube(80, 25, 8, 2);
+    let body = json!({
+        "cube": cube,
+        "kind": "pick2",
+        "settings": { "seats": 2, "boosters": 3 },
+        "name": "ann",
+    });
+    let (status, said) = live.post("ann", "/api/drafts", body).await;
+    assert_eq!(status, 201, "{said}");
+    let draft = serde_json::from_str::<Value>(&said).unwrap()["draft"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(live.join("bo", &draft).await.0, 200);
+
+    let players = ["ann", "bo"];
+    let mut visits = [0usize; 2];
+    let mut turn = 0usize;
+
+    loop {
+        if live.see("ann", &draft).await["over"] == true {
+            break;
+        }
+        visits[turn] += 1;
+        let who = players[turn];
+        loop {
+            let before = [
+                live.get("ann", &format!("/api/drafts/{draft}")).await,
+                live.get("bo", &format!("/api/drafts/{draft}")).await,
+                live.get("ann", "/api/drafts").await,
+                live.get("bo", "/api/drafts").await,
+            ];
+            live.stop().await;
+            live = Live::start(dir.path(), &clock, true).await;
+            assert!(live.report.errors.is_empty(), "{:?}", live.report.errors);
+            let after = [
+                live.get("ann", &format!("/api/drafts/{draft}")).await,
+                live.get("bo", &format!("/api/drafts/{draft}")).await,
+                live.get("ann", "/api/drafts").await,
+                live.get("bo", "/api/drafts").await,
+            ];
+            assert_eq!(after, before);
+
+            let view = live.see(who, &draft).await;
+            let booster = view["booster"].as_array().unwrap();
+            if booster.is_empty() {
+                break;
+            }
+            let need = view["need"].as_u64().unwrap() as usize;
+            let ids: Vec<u64> = booster
+                .iter()
+                .take(need)
+                .map(|c| c["id"].as_u64().unwrap())
+                .collect();
+            let (status, said) = live.make(who, &draft, json!({ "pick": ids })).await;
+            assert_eq!(status, 200, "{said}");
+        }
+        turn = 1 - turn;
+    }
+    assert!(
+        visits[0] <= 12 && visits[1] <= 12,
+        "visits were {visits:?}, expected at most 12 each"
+    );
+    live.stop().await;
+}
+
+#[tokio::test]
+async fn freeing_a_seat_in_a_booster_draft_pauses_picking_and_hands_its_boosters_to_the_next_player()
+ {
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(Hands::default());
+    let live = Live::start(dir.path(), &clock, true).await;
+    let (cube, _) = loose_cube(80, 25, 8, 2);
+    let body = json!({
+        "cube": cube,
+        "kind": "booster",
+        "settings": { "seats": 2, "boosters": 3 },
+        "name": "ann",
+    });
+    let (status, said) = live.post("ann", "/api/drafts", body).await;
+    assert_eq!(status, 201, "{said}");
+    let draft = serde_json::from_str::<Value>(&said).unwrap()["draft"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(live.join("bo", &draft).await.0, 200);
+
+    // Ann picks 1 card (passing to Bo); Bo has not moved yet.
+    let ann_view = live.see("ann", &draft).await;
+    let bo_first_booster = live.see("bo", &draft).await["booster"].clone();
+    let pick = ann_view["booster"][0]["id"].as_u64().unwrap();
+    assert_eq!(
+        live.make("ann", &draft, json!({ "pick": [pick] })).await.0,
+        200
+    );
+    assert_eq!(live.see("bo", &draft).await["queued"], 2);
+
+    // Host frees Bo's seat. Nobody can pick while it is empty.
+    let free = format!("/api/drafts/{draft}/free");
+    assert_eq!(live.post("ann", &free, json!({ "seat": 1 })).await.0, 200);
+    let paused = live.see("ann", &draft).await;
+    assert_eq!(paused["queued"], 0);
+    assert_eq!(paused["booster"], json!([]));
+    assert_eq!(paused["waiting"], json!([]));
+    let (status, said) = live.make("ann", &draft, json!({ "pick": [pick] })).await;
+    assert_eq!(
+        (status, said.as_str()),
+        (409, "waiting for every seat to be filled")
+    );
+
+    // Cy takes the freed seat and gets Bo's boosters (the initial one and the passed one).
+    assert_eq!(live.join("cy", &draft).await.0, 200);
+    let cy_view = live.see("cy", &draft).await;
+    assert_eq!(cy_view["you"], 1);
+    assert_eq!(cy_view["queued"], 2);
+    assert_eq!(cy_view["booster"], bo_first_booster);
+    live.stop().await;
+}

@@ -42,15 +42,31 @@ export function put(into, html) {
 }
 
 const RARITY = ["common", "uncommon", "rare", "special", "mythic", "bonus"];
-const basic = (card) => /\bBasic\b.*\bLand\b/.test(card.type);
+export const basic = (card) => /\bBasic\b.*\bLand\b/.test(card.type);
 
-// A pack's picture: the art of its rarest card that is not a basic land, the first listed of those.
-export function art(pack) {
+// The art of the rarest card in `cards` that is not a basic land, the first listed of those.
+export function artCards(cards) {
   let best = null;
-  for (const card of pack.cards) {
+  for (const card of cards) {
     if (card.picture && !basic(card) && (!best || RARITY.indexOf(card.rarity) > RARITY.indexOf(best.rarity))) best = card;
   }
   return best ? picture(best.picture.replace("/normal/", "/art_crop/")) : "";
+}
+
+// A pack's picture.
+export const art = (pack) => artCards(pack.cards);
+
+// How many boosters a cube's loose cards can make: the least of commons / 11, uncommons / 3, and
+// rares and mythics together, rounded down, excluding basic lands and other rarities.
+export function maxBoosters(cards) {
+  let commons = 0, uncommons = 0, rares = 0;
+  for (const card of cards) {
+    if (!card.deal || basic(card)) continue;
+    if (card.rarity === "common") commons += card.deal;
+    else if (card.rarity === "uncommon") uncommons += card.deal;
+    else if (card.rarity === "rare" || card.rarity === "mythic") rares += card.deal;
+  }
+  return Math.min(Math.floor(commons / 11), Math.floor(uncommons / 3), rares);
 }
 
 export const art_of = (pack) => {
