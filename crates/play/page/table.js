@@ -95,7 +95,7 @@ export function draw(view, news = {}) {
   });
 
   const me = $("#me");
-  if (!me.children.length) me.innerHTML = `<section><div class="field"></div><div class="hud" style="left:14px;bottom:18px"></div><div class="turn"></div><div class="piles"></div></section>`;
+  if (!me.children.length) me.innerHTML = `<section><div class="field"></div><div class="hud" style="left:14px;bottom:18px"></div><div id="turnplace"></div><div class="piles"></div></section>`;
   const section = me.firstElementChild, [mf, mhud, , mpiles] = section.children, place = `left:0;right:0;top:${mid}px;height:${mh}px`;
   section.dataset.seat = you;
   dress(section, seatClass(you), place);

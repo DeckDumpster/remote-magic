@@ -523,6 +523,11 @@ async fn a_card_shows_all_that_is_going_on_with_it() {
         let found = meaning(&page, &format!("#me {part}")).await;
         assert_eq!(found, says, "{part}");
     }
+    // The mark's classes do not make it the place of the turn button.
+    assert_eq!(count(&page, "#me .ic.got.turn svg").await, 1);
+    assert_eq!(count(&page, "#turn").await, 1);
+    assert_eq!(count(&page, "#turnplace > #turn").await, 1);
+    assert_eq!(count(&page, ".tile button").await, 0);
 
     // A line for each thing on it, and its name where its full picture can't be had.
     let full = close_up(&page, "#me .tile.tapped h6", "remember").await;
@@ -547,6 +552,9 @@ async fn a_card_shows_all_that_is_going_on_with_it() {
     point(&theirs, ".seat[data-seat='0'] .tile.down h6").await;
     until(&theirs, "!document.querySelector('#peek').hidden").await;
     assert_eq!(eval(&theirs, &shown("#peek")).await, json!(""));
+
+    press(&page, "n").await;
+    until(&page, &holds("#turnplace > #turn", "Cloud's turnturn 8")).await;
 }
 
 #[tokio::test]
