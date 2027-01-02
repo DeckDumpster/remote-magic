@@ -91,30 +91,29 @@ fn play(settings: Settings, entries: &[Entry], seed: u64, chance: &mut Chance) {
     // Track every freshly opened booster (15 cards) to check composition: 11C, 3U, 1R/M.
     let mut checked_openings = 0usize;
     let mut seen_opening_round = vec![0u8; usize::from(seats)];
-    let mut known_to: Vec<BTreeSet<CardId>> = vec![BTreeSet::new(); usize::from(seats)];
+    let mut check_opening = |draft: &Draft, seat: Seat| {
+        let view = draft.view(seat);
+        let s = usize::from(seat);
+        if !view.booster.is_empty() && view.pick == 1 && seen_opening_round[s] == view.round {
+            seen_opening_round[s] += 1;
+            checked_openings += 1;
+            assert_eq!(view.booster.len(), BOOSTER_SIZE);
+            let count = |r| {
+                view.booster
+                    .iter()
+                    .filter(|c| rarity_of(entries, c.card) == r)
+                    .count()
+            };
+            assert_eq!(count(Rarity::Common), COMMONS);
+            assert_eq!(count(Rarity::Uncommon), UNCOMMONS);
+            assert_eq!(count(Rarity::Rare) + count(Rarity::Mythic), 1);
+        }
+    };
 
     while !draft.is_over() {
         check_views(&draft, seats, entries);
         for seat in 0..seats {
-            let view = draft.view(seat);
-            let s = usize::from(seat);
-            if !view.booster.is_empty() && view.pick == 1 && seen_opening_round[s] == view.round {
-                seen_opening_round[s] += 1;
-                checked_openings += 1;
-                assert_eq!(view.booster.len(), BOOSTER_SIZE);
-                let count = |r| {
-                    view.booster
-                        .iter()
-                        .filter(|c| rarity_of(entries, c.card) == r)
-                        .count()
-                };
-                assert_eq!(count(Rarity::Common), COMMONS);
-                assert_eq!(count(Rarity::Uncommon), UNCOMMONS);
-                assert_eq!(count(Rarity::Rare) + count(Rarity::Mythic), 1);
-            }
-            for card in view.booster.iter().chain(&view.taken) {
-                known_to[s].insert(card.id);
-            }
+            check_opening(&draft, seat);
         }
 
         let waiting = draft.waiting();
@@ -154,6 +153,7 @@ fn play(settings: Settings, entries: &[Entry], seed: u64, chance: &mut Chance) {
         let seat = waiting[chance.below(waiting.len())];
         let burst = 1 + chance.below(3);
         for _ in 0..burst {
+            check_opening(&draft, seat);
             let view = draft.view(seat);
             if view.booster.is_empty() {
                 break;
@@ -165,6 +165,7 @@ fn play(settings: Settings, entries: &[Entry], seed: u64, chance: &mut Chance) {
             ids.truncate(view.need);
             draft.apply(seat, &Move::Pick(ids)).unwrap();
             assert!(draft.is_sound(entries.len()));
+            check_views(&draft, seats, entries);
             // Once the last card of a booster is picked, the seat moves to the next round.
             if view.booster.len() == view.need {
                 assert_eq!(draft.view(seat).round, before_round + 1);
