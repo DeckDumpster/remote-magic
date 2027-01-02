@@ -56,3 +56,7 @@ Asked for in issue #61; the mock-up does not show it.
 Asked for in issue #67; the mock-up does not show it.
 
 - **A half-deck asks for the other half.** A half is labelled so in the list. With one picked, the list shows only the other halves, and under the box are **First half**, with its name and ✕, and **Second half**, with **Pick another, or Surprise me**. The seat is ready only with both, and the ready line names them; another may be clicked to replace the second. ✕ takes either out, and with none picked the whole list is back. **Surprise me** picks the second at random from the other halves, and with none a line says so. Where no deckdumpster is set, the halves are picked under **Your decks**, and the first one's list stands in the first deck box, to paste the second beside it.
+
+Asked for in issue #92; the branch `design/stack-and-halves` shows it.
+
+- **Attacking taps a creature unless it has vigilance**, printed or given to it, in any capitals. Tapping or untapping an attacker does not end its attack. **Leave combat**, in an attacking card's menu, takes it out of the attack and ends the blocks on it, and can be undone.

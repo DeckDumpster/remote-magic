@@ -62,12 +62,13 @@ function startBlock(picked) {
   aim("block", ids, "Click the attacker to block.");
 }
 
-const button = (name, label, key) => `<button data-do="${name}">${label}<kbd>${key}</kbd></button>`;
+const button = (name, label, key) => `<button data-do="${name}">${label}${key ? `<kbd>${key}</kbd>` : ""}</button>`;
 const mine = ({ ids, out }) => out && yours(ids).length === ids.length;
 menu.splice(
   menu.findIndex((m) => m.name === "tap") + 1,
   0,
   { name: "attack", offer: (ctx) => mine(ctx) && button("attack", "Attack", "A"), run: ({ ids }) => startAttack(ids), keeps: true },
+  { name: "withdraw", offer: ({ ids, out }) => out && ids.every((id) => play.card(id).attacking) && button("withdraw", "Leave combat"), run: ({ ids }) => play.withdraw(ids) },
   { name: "block", offer: (ctx) => mine(ctx) && attackers().some((c) => c.controller !== ui.view.you) && button("block", "Block…", "B"), run: ({ ids }) => startBlock(ids), keeps: true },
 );
 

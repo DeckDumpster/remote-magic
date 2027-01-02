@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::moves::{PRINTED, renumber, stack_of};
-use crate::{Refusal, board, combat, fact, sees, visible};
+use crate::{Refusal, board, fact, sees, visible};
 
 pub const FRESH: &str = "fresh";
 pub const MARKERS: &str = "markers";
@@ -443,9 +443,6 @@ impl CardChange {
                 Change::Tap(tapped) => {
                     let o = state.objects.get_mut(&id).unwrap();
                     o.tapped = *tapped;
-                    if !*tapped {
-                        combat::end_attack(state, id);
-                    }
                 }
                 Change::Counter { name, delta } => {
                     let o = state.objects.get_mut(&id).unwrap();

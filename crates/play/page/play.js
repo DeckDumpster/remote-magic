@@ -225,6 +225,11 @@ export function unblock(ids) {
   act({ combat: { unblock: { cards: ids } } }, guess.unblock(ids));
 }
 
+// Out of the attack, and still tapped if attacking tapped it.
+export function withdraw(ids) {
+  act({ combat: { withdraw: { cards: ids } } }, guess.withdraw(ids));
+}
+
 export function endCombat() {
   act({ combat: "end" }, guess.endCombat());
 }

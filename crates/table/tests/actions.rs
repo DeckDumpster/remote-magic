@@ -890,12 +890,28 @@ fn combat_attack_block_untap_and_end_combat() {
             .any(|l| l.name == "blocks" && l.to == Target::Object(bear))
     );
 
-    // Untapping the attacker ends its attack and the blocks on it; undoing brings both back.
-    let untap = act(&mut table, 0, change(&[bear], Change::Tap(false)));
-    assert!(!table.state().objects[&bear].tapped);
+    // Untapped and tapped again, it still attacks, and is still blocked.
+    let taps = [false, true].map(|tapped| {
+        let line = act(&mut table, 0, change(&[bear], Change::Tap(tapped)));
+        assert!(!table.state().objects[&bear].links.is_empty());
+        assert!(!table.state().objects[&wall].links.is_empty());
+        line
+    });
+    for line in taps.into_iter().rev() {
+        undo(&mut table, 0, line, None);
+    }
+
+    // Taken out of the attack it stays as it is, and the blocks on it go; undoing brings both back.
+    let withdraw = Action::Combat(Combat::Withdraw { cards: vec![bear] });
+    let left = act(&mut table, 0, withdraw);
+    assert_eq!(
+        table.text_for(1, left).unwrap(),
+        "p0 took Bear out of the attack"
+    );
+    assert!(table.state().objects[&bear].tapped);
     assert!(table.state().objects[&bear].links.is_empty());
     assert!(table.state().objects[&wall].links.is_empty());
-    undo(&mut table, 0, untap, None);
+    undo(&mut table, 0, left, None);
     assert!(table.state().objects[&bear].tapped);
     assert!(
         table.state().objects[&bear]
@@ -1558,4 +1574,27 @@ fn a_name_is_changed_by_its_own_seat_and_put_back_until_it_changes_again() {
         table.text_for(1, first).unwrap(),
         format!("{was} changed their name to Annie")
     );
+}
+
+#[test]
+fn a_vigilant_creature_attacks_untapped() {
+    let mut start = game(2);
+    let angel = add(&mut start, 0, Battlefield, "Angel", "Creature");
+    let bear = add(&mut start, 0, Battlefield, "Bear", "Creature");
+    let elf = add(&mut start, 0, Battlefield, "Elf", "Creature");
+    let printed = &mut start.objects.get_mut(&angel).unwrap().looks.abilities;
+    printed.push("Vigilance".into());
+    let mut table = Table::new(start, 1).unwrap();
+    let given = Change::Mark {
+        name: "vIGILANCE".into(),
+        until_end_of_turn: true,
+    };
+    act(&mut table, 0, change(&[bear], given));
+    let attack = Combat::Attack {
+        cards: vec![angel, bear, elf],
+        target: Target::Player(1),
+    };
+    act(&mut table, 0, Action::Combat(attack));
+    let tapped = |id| table.state().objects[&id].tapped;
+    assert!(!tapped(angel) && !tapped(bear) && tapped(elf));
 }

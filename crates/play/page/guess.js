@@ -184,13 +184,23 @@ export const nextTurn = (turn, active) => (view) => {
 
 const unlinked = (o, name) => (o.links = (o.links ?? []).filter((l) => l.name !== name));
 
+const vigilant = (o) => [...(o.looks.abilities ?? []), ...Object.keys(o.facts?.markers?.value ?? {})].some((name) => name.toLowerCase() === "vigilance");
+
 export const attack = (ids, target) =>
   each(ids, (o) => {
-    o.tapped = true;
+    o.tapped ||= !vigilant(o);
     unlinked(o, "attacks").push({ name: "attacks", to: target });
   });
 
 export const block = (ids, attacker) => (view, now) => each(ids, (o) => unlinked(o, "blocks").push({ name: "blocks", to: { object: now(attacker) } }))(view, now);
+
+export const withdraw = (ids) => (view, now) => {
+  const out = new Set(ids.map(now));
+  for (const [id, o] of Object.entries(view.objects)) {
+    if (out.has(Number(id))) unlinked(o, "attacks");
+    else o.links = (o.links ?? []).filter((l) => l.name !== "blocks" || !out.has(l.to?.object));
+  }
+};
 
 export const unblock = (ids) => each(ids, (o) => unlinked(o, "blocks"));
 

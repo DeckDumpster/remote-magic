@@ -2614,6 +2614,70 @@ async fn a_planeswalker_is_attacked_and_one_opponent_is_attacked_at_once() {
     }
 }
 
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_vigilant_attacker_stays_upright_and_an_attacker_can_leave_combat() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let mut state = players(2);
+    let captain = add(&mut state, 0, Battlefield, "Captain Lannery Storm");
+    let looks = &mut state.objects.get_mut(&captain).unwrap().looks;
+    looks.abilities = vec!["Vigilance".into()];
+    add(&mut state, 0, Battlefield, "Nighthawk Scavenger");
+    add(&mut state, 1, Battlefield, "Mirror Entity");
+    let (mine, theirs) = pair(&live, &browser, state, 1).await;
+    mine.bring_to_front().await.unwrap();
+    let vigilant = on(0, "Captain Lannery Storm");
+    let other = on(0, "Nighthawk Scavenger");
+    let clash = "#arrows .clash";
+
+    // One attack with both.
+    pick(&mine, &vigilant).await;
+    let at = centre(&mine, &other).await;
+    click_with(&mine, at, 4).await;
+    tap_on(&mine, "#bar [data-do=attack]").await;
+    for page in [&mine, &theirs] {
+        until(page, &there(&format!("{other}.attack.tapped"))).await;
+        until(page, &there(&format!("{vigilant}.attack:not(.tapped)"))).await;
+    }
+    settled(&mine).await;
+
+    for state in [":not(.tapped)", ".tapped"] {
+        pick(&mine, &other).await;
+        tap_on(&mine, "#bar [data-do=tap]").await;
+        for page in [&mine, &theirs] {
+            until(page, &there(&format!("{other}.attack{state}"))).await;
+        }
+        settled(&mine).await;
+    }
+
+    theirs.bring_to_front().await.unwrap();
+    pick(&theirs, &on(1, "Mirror Entity")).await;
+    tap_on(&theirs, "#bar [data-do=block]").await;
+    tap_on(&theirs, &other).await;
+    for page in [&theirs, &mine] {
+        until(page, &there(clash)).await;
+    }
+
+    mine.bring_to_front().await.unwrap();
+    pick(&mine, &other).await;
+    tap_on(&mine, "#bar [data-do=withdraw]").await;
+    for page in [&mine, &theirs] {
+        until(page, &gone(clash)).await;
+        until(page, &there(&format!("{other}.tapped:not(.attack)"))).await;
+        until(page, &there(&format!("{vigilant}.attack"))).await;
+    }
+    settled(&mine).await;
+
+    pick(&mine, &other).await;
+    tap_on(&mine, "#bar [data-do=undo]:not(:disabled)").await;
+    for page in [&mine, &theirs] {
+        until(page, &there(clash)).await;
+        until(page, &there(&format!("{other}.attack.tapped"))).await;
+        until(page, &there(&format!("{vigilant}.attack"))).await;
+    }
+}
+
 /// Four seats: attacks on two players at once, two creatures blocking one, and End combat.
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
