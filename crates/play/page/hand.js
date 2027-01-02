@@ -4,16 +4,40 @@ import { face, pile } from "./card.js";
 import { esc } from "./text.js";
 import { paint } from "./paint.js";
 
-// Places the raised row, as the hand rises, so that the card reached for stays under the pointer.
+// Places the raised row, wider than the screen may be, for one card: its middle stands where it does in the tucked row, so
+// every card can be reached and the middle one is in the middle. The row moves only on going on to another card, as far
+// from the middle on either side, and past halfway to the next, so that a pointer resting on the line moves nothing.
 // Worked from the tucked places: the slots may already be on their way.
-document.querySelector("#hand").addEventListener("pointerenter", (event) => {
-  const el = event.currentTarget, x = event.clientX - el.getBoundingClientRect().left, slots = [...el.children];
-  const px = (slot, name) => parseFloat(slot.style.getPropertyValue(name));
-  const slot = slots.findLast((s) => px(s, "--l0") <= x) ?? slots[0];
-  if (!slot) return;
-  const across = Math.max(0, Math.min(1, (x - px(slot, "--l0")) / px(slot, "--w0")));
-  el.shift = x - across * px(slot, "--w1") - px(slot, "--l1");
-  el.style.setProperty("--shift", `${el.shift}px`);
+const hand = document.querySelector("#hand"), REACH = 0.625, SLACK = 4;
+let over, left, right;
+const px = (slot, name) => parseFloat(slot.style.getPropertyValue(name));
+function follow(event) {
+  if (document.body.classList.contains("dragging")) return;
+  const slots = [...hand.children], last = slots.at(-1);
+  if (!last) return;
+  const small = px(last, "--w0"), big = px(last, "--w1"), gap = px(slots[0], "--w0");
+  const middle = (slot) => px(slot, "--l0") + small / 2, x = event.clientX - hand.getBoundingClientRect().left;
+  const known = slots.includes(over), from = known && x - middle(over);
+  if (!known || from < left || from > right) {
+    // Reached for, it is the card seen under the pointer, which may be near its edge; going along, the nearest.
+    const next = known
+      ? slots.reduce((a, b) => (Math.abs(x - middle(b)) < Math.abs(x - middle(a)) ? b : a))
+      : (slots.findLast((s) => px(s, "--l0") <= x) ?? slots[0]);
+    over?.classList.remove("over");
+    next.classList.add("over");
+    over = next;
+    const at = x - middle(over);
+    left = Math.min(-gap * REACH, at - SLACK);
+    right = Math.max(gap * REACH, at + SLACK);
+  }
+  hand.shift = middle(over) - big / 2 - px(over, "--l1");
+  hand.style.setProperty("--shift", `${hand.shift}px`);
+}
+hand.addEventListener("pointerenter", follow);
+hand.addEventListener("pointermove", follow);
+hand.addEventListener("pointerleave", () => {
+  over?.classList.remove("over");
+  over = undefined;
 });
 
 export function drawHand(view, W) {
