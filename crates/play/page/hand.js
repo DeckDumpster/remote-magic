@@ -4,27 +4,41 @@ import { face, pile } from "./card.js";
 import { esc } from "./text.js";
 import { paint } from "./paint.js";
 
-// Places the raised row, wider than the screen may be, for the card whose place in the tucked row the pointer is over: that
-// card stands where it does in the tucked row, so every card can be reached and the middle one is in the middle. The row
-// moves only on going on to another card, and a few pixels past the line, so that a hand resting on it moves nothing.
+// Places the raised row, wider than the screen may be, for one card: its middle stands where it does in the tucked row, so
+// every card can be reached and the middle one is in the middle. The row moves only on going on to another card, as far
+// from the middle on either side, and past halfway to the next, so that a pointer resting on the line moves nothing.
 // Worked from the tucked places: the slots may already be on their way.
-const hand = document.querySelector("#hand"), SLACK = 4;
-let over;
+const hand = document.querySelector("#hand"), REACH = 0.625, SLACK = 4;
+let over, left, right;
+const px = (slot, name) => parseFloat(slot.style.getPropertyValue(name));
 function follow(event) {
   if (document.body.classList.contains("dragging")) return;
-  const px = (slot, name) => parseFloat(slot.style.getPropertyValue(name)), slots = [...hand.children];
-  if (!slots.length) return;
-  const x = event.clientX - hand.getBoundingClientRect().left;
-  const still = slots.includes(over) && x >= px(over, "--l0") - SLACK && x <= px(over, "--l0") + px(over, "--w0") + SLACK;
-  if (!still) over = slots.findLast((s) => px(s, "--l0") <= x) ?? slots[0];
-  const [l0, w0, l1, w1] = ["--l0", "--w0", "--l1", "--w1"].map((name) => px(over, name)), last = slots.at(-1);
-  // In a large hand little of each card shows: what shows of this one must still reach past the pointer.
-  hand.shift = Math.max(l0 - (px(last, "--w1") - px(last, "--w0")) / 2, l0 + w0 + SLACK + 1 - w1) - l1;
+  const slots = [...hand.children], last = slots.at(-1);
+  if (!last) return;
+  const small = px(last, "--w0"), big = px(last, "--w1"), gap = px(slots[0], "--w0");
+  const middle = (slot) => px(slot, "--l0") + small / 2, x = event.clientX - hand.getBoundingClientRect().left;
+  const known = slots.includes(over), from = known && x - middle(over);
+  if (!known || from < left || from > right) {
+    // Reached for, it is the card seen under the pointer, which may be near its edge; going along, the nearest.
+    const next = known
+      ? slots.reduce((a, b) => (Math.abs(x - middle(b)) < Math.abs(x - middle(a)) ? b : a))
+      : (slots.findLast((s) => px(s, "--l0") <= x) ?? slots[0]);
+    over?.classList.remove("over");
+    next.classList.add("over");
+    over = next;
+    const at = x - middle(over);
+    left = Math.min(-gap * REACH, at - SLACK);
+    right = Math.max(gap * REACH, at + SLACK);
+  }
+  hand.shift = middle(over) - big / 2 - px(over, "--l1");
   hand.style.setProperty("--shift", `${hand.shift}px`);
 }
 hand.addEventListener("pointerenter", follow);
 hand.addEventListener("pointermove", follow);
-hand.addEventListener("pointerleave", () => (over = undefined));
+hand.addEventListener("pointerleave", () => {
+  over?.classList.remove("over");
+  over = undefined;
+});
 
 export function drawHand(view, W) {
   // The opening hand lies in the middle of the table until the game begins.
