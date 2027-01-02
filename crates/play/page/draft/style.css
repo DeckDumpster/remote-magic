@@ -30,6 +30,7 @@ input{background:#0b090e;border:1px solid var(--line);border-radius:8px;padding:
 /* the board of packs */
 .top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}.turn{margin:0;color:var(--ink);font-size:22px;font-weight:800;overflow-wrap:anywhere}.turn.me{color:var(--gold)}
 .order{display:flex;gap:6px;flex-wrap:wrap;align-items:center;min-width:0}
+nav{margin-bottom:6px;font-size:14px}nav a{color:var(--dim)}nav a:hover{color:var(--ink)}
 .soon{margin-bottom:14px;color:var(--gold)}
 .invite{display:flex;gap:8px;margin-bottom:14px}.invite input{flex:1}
 .seats{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-bottom:18px}
@@ -52,7 +53,7 @@ dialog{color:var(--ink);background:var(--panel);border:1px solid #000;border-rad
 
 @media(max-width:700px){
   #app{padding:14px 12px}.panel{padding:16px 14px}.cube i{height:70px}.set{grid-template-columns:1fr;gap:6px}.set>*+span{margin-top:8px}
-  .top{gap:8px;margin-bottom:12px}.turn{font-size:19px}.chip{font-size:12px;padding:1px 8px}
+  .top{gap:8px;margin-bottom:12px}.turn{font-size:19px}.order{flex-basis:100%}.chip{font-size:12px;padding:1px 8px}
   .board{grid-template-columns:1fr 1fr;gap:10px}.pack i{height:96px}.pack b{font-size:14px;padding:7px 9px 2px}.pack span{font-size:12px;margin:0 9px 9px;-webkit-line-clamp:3}
   .seats{grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}.seat{padding:7px 9px}.cards{grid-template-columns:repeat(3,1fr)}
 }
