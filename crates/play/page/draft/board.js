@@ -2,6 +2,7 @@
 import { esc } from "../text.js";
 import { hint } from "../hint.js";
 import { app, art_of, ask, chip, player, put, say } from "./common.js";
+import { drawBooster, pressBooster, resetBooster, syncBooster } from "./booster.js";
 import { decks, forget, pressed } from "./done.js";
 
 const dlg = document.querySelector("#pack"), question = document.querySelector("#ask");
@@ -28,10 +29,13 @@ const wanted = () => view.settings.laid ?? view.packs.length;
 // A seat may be given up while it has taken nothing and the draft goes on.
 const mayVacate = (seat) => !view.over && !has(seat).length;
 
+const isBooster = () => view && (view.kind === "booster" || view.kind === "pick2");
+
 // Says why there is no draft here, and the way to another.
 function gone(line) {
   view = null;
   forget();
+  resetBooster();
   dlg.close();
   question.close();
   say("");
@@ -85,6 +89,7 @@ function tile(pack) {
 }
 
 function draw() {
+  if (isBooster()) return drawBooster(view, name, soon);
   if (seeing && view.over) decks(view, draw, name);
   else board();
   if (!dlg.open) return;
@@ -138,10 +143,18 @@ function open(pack) {
   dlg.showModal();
 }
 
-// Makes a move; the connection brings what came of it.
+// Makes a move; the connection brings what came of it in order, or the answer when offline.
 async function move(made) {
   const answer = await ask(url("/move"), made);
-  if (!answer.ok) hint(await answer.text());
+  if (!answer.ok) {
+    hint(await answer.text());
+    return false;
+  }
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    const told = await answer.json().catch(() => null);
+    if (told && view) show(told);
+  }
+  return true;
 }
 
 // Asks once before doing `yes`.
@@ -172,18 +185,29 @@ function clicks() {
     const button = event.target.closest("button");
     if (!button || !view) return;
     const d = button.dataset;
+    if (d.copy !== undefined) {
+      navigator.clipboard.writeText(app.querySelector(".invite input").value).then(() => (button.textContent = "Copied"), () => app.querySelector(".invite input").select());
+      return;
+    }
+    if (d.leave !== undefined) {
+      confirm("Leave this draft?", view.seats.length === 1 ? "The draft is deleted." : "Your seat is free for someone else.", "Leave", leave);
+      return;
+    }
+    if (d.free !== undefined) {
+      const seat = Number(d.free);
+      confirm(`Free ${name(seat)}’s seat?`, "The seat is free for someone else.", "Free", () => free(seat));
+      return;
+    }
+    if (isBooster()) {
+      pressBooster(button, view, draw, move);
+      return;
+    }
     if (d.pack) open(view.packs.find((p) => p.id === Number(d.pack)));
     if (d.see !== undefined) {
       seeing = true;
       draw();
     } else if (seeing) pressed(button);
-    if (d.copy !== undefined) navigator.clipboard.writeText(app.querySelector(".invite input").value).then(() => (button.textContent = "Copied"), () => app.querySelector(".invite input").select());
     if (d.layOut !== undefined) move({ lay: [...marked] });
-    if (d.leave !== undefined) confirm("Leave this draft?", view.seats.length === 1 ? "The draft is deleted." : "Your seat is free for someone else.", "Leave", leave);
-    if (d.free !== undefined) {
-      const seat = Number(d.free);
-      confirm(`Free ${name(seat)}’s seat?`, "The seat is free for someone else.", "Free", () => free(seat));
-    }
   };
   dlg.onclick = (event) => {
     const button = event.target.closest("button");
@@ -206,6 +230,7 @@ function clicks() {
 
 function show(next) {
   view = next;
+  if (isBooster()) syncBooster(view);
   say("");
   draw();
 }
