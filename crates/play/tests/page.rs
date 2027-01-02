@@ -1992,6 +1992,20 @@ async fn send(live: &Live, table: &StartedTable, seat: Seat, action: Value) {
     }
 }
 
+/// What the server shows a seat as it connects.
+async fn view_of(live: &Live, table: &StartedTable, seat: Seat) -> Value {
+    let url = format!("ws://{}/api/tables/{}/ws", live.addr, table.join_id);
+    let mut request = url.into_client_request().unwrap();
+    let cookie = format!("{BROWSER_COOKIE}={}", table.seats[seat as usize].1);
+    let headers = request.headers_mut();
+    headers.insert("cookie", cookie.parse().unwrap());
+    let (mut socket, _) = async_tungstenite::tokio::connect_async(request)
+        .await
+        .unwrap();
+    let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
 fn id_of(state: &State, seat: Seat, name: &str) -> record::ObjectId {
     let mut all = state.objects.iter();
     let found = all.find(|(_, o)| o.controller == seat && o.looks.name == name);
@@ -7049,5 +7063,360 @@ async fn the_start_page_carries_the_fan_content_notice() {
             until(&page, &holds("#lobby .notice", NOTICE)).await;
             until(&page, NOTICE_AT_BOTTOM).await;
         }
+    }
+}
+
+const ARRANGED: [&str; 5] = [
+    "Mount Doom",
+    "Mirror Entity",
+    "Boros Charm",
+    "Deadly Dispute",
+    "Lightning Greaves",
+];
+
+/// A hand of five to put in order, and a card to draw.
+fn to_arrange() -> State {
+    let mut state = players(2);
+    add(&mut state, 0, Battlefield, "Swamp");
+    add(&mut state, 0, Library, "Sol Ring");
+    for name in ARRANGED {
+        add(&mut state, 0, Hand, name);
+    }
+    state
+}
+
+/// `ARRANGED` in the order of `at`.
+fn in_order(at: &[usize]) -> Vec<String> {
+    at.iter().map(|&n| ARRANGED[n].to_string()).collect()
+}
+
+async fn hand_of(page: &Page) -> Vec<String> {
+    serde_json::from_value(eval(page, NAMES_HELD).await).unwrap()
+}
+
+async fn holds_hand(page: &Page, names: &[String]) {
+    let names = serde_json::to_string(names).unwrap();
+    until(
+        page,
+        &format!("JSON.stringify({NAMES_HELD}) === JSON.stringify({names})"),
+    )
+    .await;
+}
+
+/// Where the middle of each card of the hand stands, by its place in the row.
+async fn middles(page: &Page) -> Vec<f64> {
+    let tucked: Vec<[f64; 2]> = serde_json::from_value(eval(page, TUCKED).await).unwrap();
+    tucked.into_iter().map(|[_, middle]| middle).collect()
+}
+
+/// The one card of the hand that is up, or -1.
+const UP: &str = "(() => { const all = [...document.querySelectorAll('#hand .slot')], up = all.filter((s) => getComputedStyle(s).zIndex !== 'auto'); return up.length === 1 ? all.indexOf(up[0]) : -1; })()";
+/// Where in the row the gap of the card held is, or -1 without a gap.
+const GAP: &str = "(() => { const all = [...document.querySelectorAll('#hand .slot')], at = all.findIndex((s) => s.matches('.held')); return at >= 0 && getComputedStyle(all[at].querySelector('.hc')).opacity === '0' ? at : -1; })()";
+/// Nothing is left of a card that was held in the hand.
+const LET_GO: &str = "!document.querySelector('.ghost, .held, body.dragging') && [...document.querySelectorAll('#hand .slot')].every((s) => !s.firstElementChild.style.opacity)";
+
+async fn move_held(page: &Page, at: Point) {
+    mouse(page, DispatchMouseEventType::MouseMoved, at, true, 0).await;
+}
+
+async fn let_go(page: &Page, at: Point) {
+    mouse(page, DispatchMouseEventType::MouseReleased, at, false, 0).await;
+}
+
+/// Reaches for the `nth` card of the hand `across` pixels into what shows of it, and presses there.
+/// Says where, and how far that is from the middle of the card.
+async fn take(page: &Page, nth: usize, across: f64) -> (Point, f64) {
+    let away = Point { x: 583.0, y: 20.0 };
+    mouse(page, DispatchMouseEventType::MouseMoved, away, false, 0).await;
+    hand_down(page).await;
+    let tucked: Vec<[f64; 2]> = serde_json::from_value(eval(page, TUCKED).await).unwrap();
+    let at = Point {
+        x: tucked[nth][0] + across,
+        y: f64::from(SIZE[1]) - 20.0,
+    };
+    mouse(page, DispatchMouseEventType::MouseMoved, at, false, 0).await;
+    until(page, &format!("{HAND_DONE} && {UP} === {nth}")).await;
+    let middle = centre(page, &format!("#hand .slot:nth-child({}) .hc", nth + 1)).await;
+    mouse(page, DispatchMouseEventType::MousePressed, at, true, 0).await;
+    (at, at.x - middle.x)
+}
+
+/// Drags the `from`th card of the hand to the `to`th place, and lets it go there.
+async fn rearrange(page: &Page, from: usize, to: usize) {
+    let (at, off) = take(page, from, 30.0).await;
+    let goal = Point {
+        x: middles(page).await[to] + off,
+        y: at.y,
+    };
+    // Past the slop even where it is to stay.
+    move_held(page, by(at, 12.0, 0.0)).await;
+    move_held(page, goal).await;
+    assert_eq!(number(page, GAP).await, to as i64, "{from} to {to}");
+    assert_eq!(count(page, ".hc.ghost").await, 1);
+    let raised = "!document.querySelector('body.dragging') && document.querySelector('.hc.ghost').offsetWidth > 190";
+    assert_eq!(eval(page, raised).await, json!(true), "{from} to {to}");
+    let_go(page, goal).await;
+    until(page, LET_GO).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_card_dragged_along_the_hand_stays_where_it_is_put_and_only_this_browser_knows() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(to_arrange());
+    let theirs = view_of(&live, &table, 1).await;
+    let page = slow(&browser, live.url(&table, 0)).await;
+    holds_hand(&page, &in_order(&[0, 1, 2, 3, 4])).await;
+    let sent = requests(&page).await;
+    let keep = r#"window.__sent = []; const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (m) { if (!m.includes('"pong"')) window.__sent.push(m); send.call(this, m); };"#;
+    eval(&page, keep).await;
+
+    for (from, to, order) in [
+        (0, 4, [1, 2, 3, 4, 0]),
+        (4, 0, [0, 1, 2, 3, 4]),
+        (1, 2, [0, 2, 1, 3, 4]),
+        (2, 2, [0, 2, 1, 3, 4]),
+    ] {
+        rearrange(&page, from, to).await;
+        assert_eq!(hand_of(&page).await, in_order(&order), "{from} to {to}");
+    }
+    assert_eq!(eval(&page, "window.__sent").await, json!([]));
+    // The held card's picture is fetched again, as any card drawn is, and nothing else is.
+    for request in sent.lock().unwrap().iter() {
+        let picture = request["url"].as_str().unwrap().contains("/pictures/");
+        assert!(picture && request["method"] == "GET", "{request}");
+    }
+    assert_eq!(view_of(&live, &table, 1).await, theirs);
+
+    visit(&page, live.url(&table, 0)).await;
+    until(&page, DRAWN).await;
+    holds_hand(&page, &in_order(&[0, 2, 1, 3, 4])).await;
+
+    // A drawn card goes to the right end.
+    press(&page, "d").await;
+    let mut drawn = in_order(&[0, 2, 1, 3, 4]);
+    drawn.push("Sol Ring".into());
+    holds_hand(&page, &drawn).await;
+    settled(&page).await;
+
+    // So does one played and put back, whether by Undo or by hand.
+    take(&page, 0, 30.0).await;
+    let field = bare(&page, "#me .field").await;
+    move_held(&page, field).await;
+    let_go(&page, field).await;
+    until(&page, &there(&card("Mount Doom"))).await;
+    settled(&page).await;
+    press(&page, "z").await;
+    until(&page, &gone(&card("Mount Doom"))).await;
+    drawn.rotate_left(1);
+    holds_hand(&page, &drawn).await;
+    settled(&page).await;
+
+    take(&page, 1, 30.0).await;
+    move_held(&page, field).await;
+    let_go(&page, field).await;
+    let second = drawn.remove(1);
+    until(&page, &there(&card(&second))).await;
+    settled(&page).await;
+    let from = centre(&page, &card(&second)).await;
+    let left = Point {
+        x: middles(&page).await[0],
+        y: f64::from(SIZE[1]) - 20.0,
+    };
+    drag(&page, from, left, 0).await;
+    settled(&page).await;
+    drawn.push(second);
+    holds_hand(&page, &drawn).await;
+}
+
+/// Taken near either edge and let go off the middle of the gap, the card stays the one that is up.
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_card_let_go_in_the_hand_is_the_one_up_until_the_pointer_goes_on() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(to_arrange());
+    let page = slow(&browser, live.url(&table, 0)).await;
+    holds_hand(&page, &in_order(&[0, 1, 2, 3, 4])).await;
+    let shows = eval(&page, TUCKED).await;
+    let tucked: Vec<[f64; 2]> = serde_json::from_value(shows).unwrap();
+    let shown = tucked[1][0] - tucked[0][0];
+
+    for across in [4.0, shown - 4.0] {
+        for (aside, way) in [(-25.0, 1.0), (25.0, -1.0), (-25.0, -1.0), (25.0, 1.0)] {
+            let what = format!("taken {across} in, let go {aside} aside, going {way}");
+            let (at, off) = take(&page, 1, across).await;
+            let mut x = middles(&page).await[2] + off + aside;
+            let to = |x| Point { x, y: at.y };
+            move_held(&page, to(x)).await;
+            let_go(&page, to(x)).await;
+            assert_eq!(number(&page, UP).await, 2, "{what}");
+            for nudge in [4.0, -4.0, 0.0] {
+                mouse(
+                    &page,
+                    DispatchMouseEventType::MouseMoved,
+                    to(x + nudge),
+                    false,
+                    0,
+                )
+                .await;
+                assert_eq!(number(&page, UP).await, 2, "{what}: {nudge}");
+            }
+            let mut up = 2;
+            for _ in 0..100 {
+                x += 4.0 * way;
+                mouse(&page, DispatchMouseEventType::MouseMoved, to(x), false, 0).await;
+                up = number(&page, UP).await;
+                if up != 2 {
+                    break;
+                }
+            }
+            assert_eq!(up, 2 + way as i64, "{what}");
+            // Back where they were, for the next.
+            rearrange(&page, 2, 1).await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_card_lifted_out_of_the_hand_is_dragged_as_any_other() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(to_arrange());
+    let page = slow(&browser, live.url(&table, 0)).await;
+    let mut hand = in_order(&[0, 1, 2, 3, 4]);
+    holds_hand(&page, &hand).await;
+
+    // Lifted out, and put back in elsewhere.
+    let (at, _) = take(&page, 0, 30.0).await;
+    move_held(&page, by(at, 0.0, -400.0)).await;
+    assert_eq!(count(&page, "body.dragging .ghost").await, 1);
+    assert_eq!(count(&page, "#hand .held").await, 0);
+    let goal = Point {
+        x: middles(&page).await[3],
+        y: at.y,
+    };
+    move_held(&page, goal).await;
+    assert_eq!(number(&page, GAP).await, 3);
+    let_go(&page, goal).await;
+    hand = in_order(&[1, 2, 3, 0, 4]);
+    assert_eq!(hand_of(&page).await, hand);
+
+    // Let go nowhere, it goes back.
+    let (at, _) = take(&page, 0, 30.0).await;
+    move_held(
+        &page,
+        Point {
+            x: middles(&page).await[3],
+            y: at.y,
+        },
+    )
+    .await;
+    let nowhere = centre(&page, "#me .face").await;
+    move_held(&page, nowhere).await;
+    let_go(&page, nowhere).await;
+    until(&page, LET_GO).await;
+    assert_eq!(hand_of(&page).await, hand);
+    assert_eq!(number(&page, "window.__asked").await, 0);
+
+    // Straight to the graveyard, along the bottom.
+    let (at, _) = take(&page, 0, 30.0).await;
+    let grave = centre(&page, "[data-pile=\"graveyard:0\"] .img").await;
+    for step in 1..=10 {
+        let x = at.x + (grave.x - at.x) * f64::from(step) / 10.0;
+        move_held(&page, Point { x, y: at.y }).await;
+    }
+    move_held(&page, grave).await;
+    let_go(&page, grave).await;
+    until(&page, LET_GO).await;
+    hand.remove(0);
+    assert_eq!(hand_of(&page).await, hand);
+    settled(&page).await;
+    assert_eq!(
+        eval(&page, &shown("[data-pile=\"graveyard:0\"] b")).await,
+        json!("1")
+    );
+
+    // Onto the board.
+    take(&page, 2, 30.0).await;
+    let field = bare(&page, "#me .field").await;
+    move_held(&page, field).await;
+    let_go(&page, field).await;
+    let played = hand.remove(2);
+    until(&page, &there(&card(&played))).await;
+    holds_hand(&page, &hand).await;
+    settled(&page).await;
+
+    // A card drawn while one is held goes to the right of the others, and one that leaves while it
+    // is held leaves nothing behind.
+    let (at, off) = take(&page, 0, 30.0).await;
+    move_held(&page, by(at, 12.0, 0.0)).await;
+    press(&page, "d").await;
+    hand.push("Sol Ring".into());
+    holds_hand(&page, &hand).await;
+    let end = Point {
+        x: middles(&page).await[hand.len() - 1] + off,
+        y: at.y,
+    };
+    move_held(&page, end).await;
+    let_go(&page, end).await;
+    hand.rotate_left(1);
+    assert_eq!(hand_of(&page).await, hand);
+    settled(&page).await;
+
+    let (at, _) = take(&page, 0, 30.0).await;
+    move_held(&page, by(at, 12.0, 0.0)).await;
+    let id = object(&page, "#hand .slot:first-child .hc").await;
+    let id: u64 = id.parse().unwrap();
+    let away = json!({ "move": { "from": { "cards": [id] }, "to": { "seat": 0, "zone": "exile", "place": "top", "face_down": false } } });
+    send(&live, &table, 0, away).await;
+    hand.remove(0);
+    holds_hand(&page, &hand).await;
+    let_go(&page, at).await;
+    until(&page, LET_GO).await;
+    assert_eq!(hand_of(&page).await, hand);
+    assert_eq!(count(&page, "#hand .put").await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_finger_puts_the_hand_in_order_and_a_cancelled_touch_does_not() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let table = live.table(to_arrange());
+    let page = ipad(&browser, live.url(&table, 0)).await;
+    let mut hand = in_order(&[0, 1, 2, 3, 4]);
+    holds_hand(&page, &hand).await;
+    for cancel in [true, false] {
+        hand_down(&page).await;
+        let last = *middles(&page).await.last().unwrap();
+        let from = centre(&page, &in_hand(ARRANGED[0])).await;
+        finger_down(&page, from).await;
+        // How far from the middle of the card it was taken is read off the card held.
+        finger_to(&page, by(from, 20.0, 0.0)).await;
+        until(&page, &there(".hc.ghost")).await;
+        let off = from.x + 20.0 - centre(&page, ".hc.ghost").await.x;
+        finger_to(
+            &page,
+            Point {
+                x: last + off,
+                y: from.y,
+            },
+        )
+        .await;
+        // A touch is heard of after it is sent.
+        until(&page, &format!("{GAP} === 4")).await;
+        if cancel {
+            touch(&page, DispatchTouchEventType::TouchCancel, &[]).await;
+        } else {
+            finger_up(&page).await;
+            hand = in_order(&[1, 2, 3, 4, 0]);
+        }
+        until(&page, LET_GO).await;
+        assert_eq!(hand_of(&page).await, hand);
     }
 }

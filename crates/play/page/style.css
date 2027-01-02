@@ -84,13 +84,17 @@ input[type=checkbox]{appearance:none;width:18px;height:18px;padding:0;border-rad
 .slot{position:absolute;bottom:0;height:100%;left:var(--l0);width:var(--w0);pointer-events:auto;cursor:grab;transition:left .2s cubic-bezier(.2,.9,.3,1)}
 .hc{position:absolute;left:0;bottom:calc(var(--peek) - var(--hw)*1.395);width:var(--hw);height:calc(var(--hw)*1.395);border-radius:calc(var(--hw)*.05);overflow:hidden;box-shadow:0 -2px 12px #000c;transform-origin:0 100%;rotate:var(--r);translate:0 var(--y);pointer-events:none;transition:bottom .2s cubic-bezier(.2,.9,.3,1),translate .2s cubic-bezier(.2,.9,.3,1),rotate .2s,scale .2s cubic-bezier(.2,.9,.3,1)}
 #hand::before{content:"";position:fixed;left:0;right:0;bottom:0;height:46vh;background:linear-gradient(transparent,#000c 55%);opacity:0;transition:opacity .2s;pointer-events:none}
-body:not(.dragging) #hand:has(.slot:hover){z-index:25}body:not(.dragging) #hand:has(.slot:hover)::before{opacity:1}
-body:not(.dragging) #hand:has(.slot:hover) .slot{left:calc(var(--l1) + var(--shift));width:var(--w1);height:var(--tall)}
-body:not(.dragging) #hand:has(.slot:hover) .hc{bottom:0;translate:var(--aside,0px) calc(var(--down) + var(--y)*var(--s));scale:var(--s)}
+body:not(.dragging) #hand:has(.slot:is(:hover,.held,.put)){z-index:25}body:not(.dragging) #hand:has(.slot:is(:hover,.held,.put))::before{opacity:1}
+body:not(.dragging) #hand:has(.slot:is(:hover,.held,.put)) .slot{left:calc(var(--l1) + var(--shift));width:var(--w1);height:var(--tall)}
+body:not(.dragging) #hand:has(.slot:is(:hover,.held,.put)) .hc{bottom:0;translate:var(--aside,0px) calc(var(--down) + var(--y)*var(--s));scale:var(--s)}
 /* The card that is up is pointed at over its whole width, not only where the next one leaves it showing (see hand.js). */
-body:not(.dragging) #hand:has(.slot:hover) .over{z-index:6}body:not(.dragging) #hand:has(.slot:hover) .over::after{content:"";position:absolute;inset:0 auto 0 0;width:calc(var(--hw)*var(--s))}
-body:not(.dragging) #hand .slot:hover{z-index:5}body:not(.dragging) #hand .slot:hover .hc{rotate:0deg;scale:calc(var(--s)*1.14);translate:calc(var(--hw)*var(--s)*-.07) -10px;box-shadow:0 0 0 1.5px #fff,0 0 22px #fff6,0 14px 30px #000}
-body:not(.dragging) #hand .slot:hover~.slot{--aside:var(--push)}body:not(.dragging) #hand .slot:has(~.slot:hover){--aside:calc(var(--push)*-1)}
+body:not(.dragging) #hand:has(.slot:is(:hover,.held,.put)) .over{z-index:6}body:not(.dragging) #hand:has(.slot:is(:hover,.held,.put)) .over::after{content:"";position:absolute;inset:0 auto 0 0;width:calc(var(--hw)*var(--s))}
+body:not(.dragging) #hand .slot:is(:hover,.held,.put){z-index:5}body:not(.dragging) #hand .slot:is(:hover,.held,.put) .hc{rotate:0deg;scale:calc(var(--s)*1.14);translate:calc(var(--hw)*var(--s)*-.07) -10px;box-shadow:0 0 0 1.5px #fff,0 0 22px #fff6,0 14px 30px #000}
+body:not(.dragging) #hand .slot:is(:hover,.held,.put)~.slot{--aside:var(--push)}body:not(.dragging) #hand .slot:has(~.slot:is(:hover,.held,.put)){--aside:calc(var(--push)*-1)}
+/* A card just let go is the one pointed at, whichever the pointer is over. */
+body:not(.dragging) #hand:has(.put) .slot.put.over::after{inset:-40px -100vw 0;width:auto}
+/* A card held over the hand leaves a gap, and nothing else there is pointed at. */
+#hand:has(.held){cursor:grabbing}#hand:has(.held) .slot,.dragging .slot{pointer-events:none}#hand .held .hc{opacity:0}body:has(#hand .held),body:has(#hand .held) #table{cursor:grabbing}body:has(#hand .held) #bar{display:none}
 
 /* a card held large: its name and numbers lie under its picture */
 .hc,.sc,#peek .full,.grid .card{background:linear-gradient(#3a3444,#1b1820);border:1px solid #000}
@@ -130,7 +134,7 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 #windows{position:fixed;inset:0;z-index:48;pointer-events:none;display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:center;gap:14px;padding:36px 24px 24px}#windows:empty{display:none}
 .win{pointer-events:auto;max-width:min(960px,90vw);max-height:82vh;display:flex;flex-direction:column}.win .grid{max-height:58vh}
 #box{position:fixed;border:1px solid var(--sel);background:#a78bff26;z-index:20;pointer-events:none}.ghost{position:fixed!important;z-index:70;pointer-events:none;margin:0;translate:none!important;scale:1!important;filter:drop-shadow(0 14px 14px #000a);transition:none!important}.hc.ghost{rotate:0deg}
-.dragging #hand{pointer-events:auto}.dragging #hand .slot{pointer-events:none}.dragging .field::before,.dragging .pile::before{content:"";position:absolute;inset:5px;border:2px dashed #ffffff3d;border-radius:12px;pointer-events:none}.dragging .pile::before{inset:-4px}.dragging .field.over::before,.dragging .pile.over::before{border:2px solid var(--gold);background:#f0c5651f}body.dragging #bar{display:none}
+.dragging #hand{pointer-events:auto}.dragging .field::before,.dragging .pile::before{content:"";position:absolute;inset:5px;border:2px dashed #ffffff3d;border-radius:12px;pointer-events:none}.dragging .pile::before{inset:-4px}.dragging .field.over::before,.dragging .pile.over::before{border:2px solid var(--gold);background:#f0c5651f}body.dragging #bar{display:none}
 #toast{position:fixed;left:50%;bottom:190px;translate:-50% 0;background:var(--ink);color:#111;border-radius:9px;padding:8px 14px;opacity:0;transition:opacity .2s;z-index:80;pointer-events:none;font-weight:600}#toast.on{opacity:1}
 /* A spread pile: cards keep their order under the pointer, and picked ones stand up. */
 .tile.fanned:hover{z-index:var(--z)!important;translate:0 -5px}.tile.fanned.sel,.tile.fanned.sel:hover{translate:0 -12px}.tile.fanned .in{box-shadow:inset 0 1px 0 #ffffff80,-5px 3px 12px #000c}.tile.fanned.sel .in{box-shadow:0 0 0 3px var(--sel),0 0 20px var(--sel)}
