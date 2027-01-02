@@ -8,8 +8,11 @@ import { esc, PLAYER } from "./text.js";
 const root = document.querySelector("#lobby");
 const $ = (q) => root.querySelector(q);
 
+// What Wizards' Fan Content Policy asks to be said, word for word.
+const NOTICE = "remote-magic is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.";
+
 const open = (html) => {
-  root.innerHTML = `<div class="panel">${html}</div>`;
+  root.innerHTML = `<div class="panel">${html}</div><p class="notice">${NOTICE}</p>`;
   root.hidden = false;
 };
 export const close = () => {

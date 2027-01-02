@@ -17,11 +17,18 @@ use chromiumoxide::cdp::browser_protocol::emulation::{
     MediaFeature, SetDeviceMetricsOverrideParams, SetEmulatedMediaParams,
     SetTouchEmulationEnabledParams,
 };
+use chromiumoxide::cdp::browser_protocol::fetch::{
+    EnableParams as FetchEnableParams, EventRequestPaused, FailRequestParams, FulfillRequestParams,
+    HeaderEntry, RequestPattern,
+};
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
     DispatchTouchEventParams, DispatchTouchEventType, MouseButton, TouchPoint,
 };
-use chromiumoxide::cdp::browser_protocol::network::{EventRequestWillBeSent, SetCookieParams};
+use chromiumoxide::cdp::browser_protocol::network::{
+    ErrorReason, EventRequestWillBeSent, SetCookieParams,
+};
+use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
 use chromiumoxide::layout::Point;
 use chromiumoxide::types::{Command as CdpCommand, Method, MethodId};
 use chromiumoxide::{Browser, BrowserConfig, Page};
@@ -6846,5 +6853,172 @@ async fn a_finger_held_on_a_card_shows_it_large_and_a_tap_opens_its_menu() {
         finger_down(&page, empty).await;
         finger_up(&page).await;
         hand_down(&page).await;
+    }
+}
+
+const BACK_SMALL: &str =
+    "https://backs.scryfall.io/small/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg";
+const BACK_NORMAL: &str =
+    "https://backs.scryfall.io/normal/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg";
+
+/// Answers for Scryfall's card backs in `page`, with a plain green picture or, unless `served`,
+/// with a failure. Gives the addresses asked for.
+async fn stand_in_backs(page: &Page, served: bool) -> Arc<Mutex<Vec<String>>> {
+    // <svg xmlns="http://www.w3.org/2000/svg" width="146" height="204"><rect width="146" height="204" fill="#0f0"/></svg>
+    const GREEN: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDYiIGhlaWdodD0iMjA0Ij48cmVjdCB3aWR0aD0iMTQ2IiBoZWlnaHQ9IjIwNCIgZmlsbD0iIzBmMCIvPjwvc3ZnPg==";
+    let mut paused = page.event_listener::<EventRequestPaused>().await.unwrap();
+    let pattern = RequestPattern {
+        url_pattern: Some("https://backs.scryfall.io/*".into()),
+        resource_type: None,
+        request_stage: None,
+    };
+    let enable = FetchEnableParams::builder().pattern(pattern).build();
+    page.execute(enable).await.unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (kept, page) = (asked.clone(), page.clone());
+    tokio::spawn(async move {
+        while let Some(event) = paused.next().await {
+            kept.lock().unwrap().push(event.request.url.clone());
+            let id = event.request_id.clone();
+            if served {
+                let mut answer = FulfillRequestParams::new(id, 200);
+                answer.response_headers =
+                    Some(vec![HeaderEntry::new("content-type", "image/svg+xml")]);
+                answer.body = Some(GREEN.to_string().into());
+                page.execute(answer).await.unwrap();
+            } else {
+                let answer = FailRequestParams::new(id, ErrorReason::Failed);
+                page.execute(answer).await.unwrap();
+            }
+        }
+    });
+    asked
+}
+
+async fn shot(page: &Page, css: &str) -> Vec<u8> {
+    until(page, STILL).await;
+    let element = page.find_element(css).await.unwrap();
+    element
+        .screenshot(CaptureScreenshotFormat::Png)
+        .await
+        .unwrap()
+}
+
+/// The back at `css` asks for `address`, over the drawn one, which is all that shows unless the
+/// picture was `served`.
+async fn assert_back(page: &Page, css: &str, address: &str, served: bool) {
+    until(page, &there(css)).await;
+    let image = format!("getComputedStyle(document.querySelector(`{css}`)).backgroundImage");
+    let image = eval(page, &image).await;
+    let image = image.as_str().unwrap();
+    let layers = format!("url(\"{address}\"), radial-gradient(");
+    assert!(image.starts_with(&layers), "{css}: {image}");
+
+    let drawn = "document.head.insertAdjacentHTML('beforeend', '<style id=drawn>*{--back:var(--drawn)!important;--back-large:var(--drawn)!important}.tile.down .art{background:var(--drawn)!important}</style>')";
+    eval(page, drawn).await;
+    let drawn = shot(page, css).await;
+    eval(page, "document.querySelector('#drawn').remove()").await;
+    if !served {
+        assert!(shot(page, css).await == drawn, "{css}: not the drawn back");
+        return;
+    }
+    let arrived = async {
+        while shot(page, css).await == drawn {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), arrived)
+        .await
+        .unwrap_or_else(|_| panic!("{css}: the picture never showed"));
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn every_card_back_is_scryfalls_and_the_drawn_one_shows_without_it() {
+    let live = serve().await;
+    let mut state = dealt(2, false);
+    let hidden = add(&mut state, 1, Battlefield, "Sol Ring");
+    let exiled = add(&mut state, 1, Exile, "Sol Ring");
+    for id in [hidden, exiled] {
+        let o = state.objects.get_mut(&id).unwrap();
+        o.facts.insert("face_down".into(), fact(1));
+        let secret = json!({ "art": "/pictures/secret.jpg", "image": "/pictures/full/secret.jpg" });
+        o.facts.insert("pictures".into(), fact(secret));
+        o.looks = Default::default();
+        o.card_known = Known::Only([1].into());
+    }
+    for served in [true, false] {
+        let browser = live.browser_keeping(&format!("served-{served}")).await;
+        let table = live.table(state.clone());
+        let theirs = open(&browser, live.url(&table, 1), [1440, 800]).await;
+        until(&theirs, DRAWN).await;
+        let page = open(&browser, "about:blank", [1440, 800]).await;
+        let asked = stand_in_backs(&page, served).await;
+        let sent = requests(&page).await;
+        visit(&page, live.url(&table, 0)).await;
+        until(&page, DRAWN).await;
+        page.bring_to_front().await.unwrap();
+
+        let library = "#me .pile[data-pile=\"library:0\"] .img";
+        assert_back(&page, library, BACK_SMALL, served).await;
+        let held = ".seat[data-seat=\"1\"] .back";
+        assert_back(&page, held, BACK_SMALL, served).await;
+        let down = ".seat[data-seat=\"1\"] .tile.down";
+        assert_back(&page, &format!("{down} .art"), BACK_NORMAL, served).await;
+
+        // Shown whole.
+        point(&page, &format!("{down} h6")).await;
+        assert_back(&page, "#peek .full .b", BACK_NORMAL, served).await;
+        page.move_mouse(Point { x: 2.0, y: 2.0 }).await.unwrap();
+
+        // A card the other player draws is a back on its way.
+        let watch = "window.__moved = []; new MutationObserver((all) => all.forEach((m) => m.addedNodes.forEach((n) => n.classList.contains('back') && window.__moved.push(getComputedStyle(n).backgroundImage)))).observe(document.querySelector('#fx'), { childList: true })";
+        eval(&page, watch).await;
+        theirs.bring_to_front().await.unwrap();
+        press(&theirs, "d").await;
+        page.bring_to_front().await.unwrap();
+        until(&page, "window.__moved.length > 0").await;
+        let moved = eval(&page, "window.__moved[0]").await;
+        let layers = format!("url(\"{BACK_SMALL}\"), radial-gradient(");
+        assert!(moved.as_str().unwrap().starts_with(&layers), "{moved}");
+
+        // A card this seat can't see, in a pile looked through.
+        tap_on(&page, "[data-pile='exile:1'] .img").await;
+        assert_back(&page, "#dlg .card .b", BACK_NORMAL, served).await;
+
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort();
+        asked.dedup();
+        assert_eq!(asked, [BACK_NORMAL, BACK_SMALL]);
+        // Nothing this seat asked for says which card lies face down.
+        for request in sent.lock().unwrap().iter() {
+            let url = request["url"].as_str().unwrap();
+            assert!(!url.contains("secret"), "{url}");
+        }
+    }
+}
+
+/// The notice is whole, small, under the panel and on the screen once scrolled to the bottom.
+const NOTICE_AT_BOTTOM: &str = "(() => { const lobby = document.querySelector('#lobby'), n = lobby.querySelector('.notice'); lobby.scrollTop = lobby.scrollHeight; const r = n.getBoundingClientRect(), p = lobby.querySelector('.panel').getBoundingClientRect(); return parseFloat(getComputedStyle(n).fontSize) < 14 && r.top >= p.bottom && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && innerHeight - r.bottom <= 30; })()";
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_start_page_carries_the_fan_content_notice() {
+    const NOTICE: &str = "remote-magic is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.";
+    assert!(include_str!("../../../README.md").contains(NOTICE));
+    let live = serve().await;
+    let browser = live.browser().await;
+    for size in [[1440, 900], [390, 844]] {
+        // `/?left` stays put; `/` goes on to a table that waits.
+        for (path, there_yet) in [
+            ("?left", "!!document.querySelector('#lobby [data-new]')"),
+            ("", PASTING),
+        ] {
+            let url = format!("http://{}/{path}", live.addr);
+            let page = open(&browser, &url, size).await;
+            until(&page, there_yet).await;
+            until(&page, &holds("#lobby .notice", NOTICE)).await;
+            until(&page, NOTICE_AT_BOTTOM).await;
+        }
     }
 }
