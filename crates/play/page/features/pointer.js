@@ -3,6 +3,7 @@
 // something is being aimed, a click on a card says which. A finger does what the mouse does.
 import { face } from "../card.js";
 import { spots } from "../field.js";
+import { endMove, moveAlong, raised } from "../hand.js";
 import * as motion from "../motion.js";
 import * as play from "../play.js";
 import { redraw, shut, ui } from "../table.js";
@@ -13,6 +14,8 @@ import { at as menuAt, choose } from "./menu.js";
 const $ = (q) => document.querySelector(q), $$ = (q) => [...document.querySelectorAll(q)];
 export const SLOP = 6; // how far a press moves before it is a drag
 const PEEK = 62; // the height kept at the bottom for the hand
+const LIFT = 30; // how far a card held near its top is lifted before it leaves the hand
+const PAST = 30; // how far past an end of the hand a card is still held in it: the piles are not far beyond
 const WIDE = 1.12;
 const table = $("#table"), box = $("#box"), pop = $("#pop");
 const idsOf = (el) => el.dataset.ids.split(",").map(Number);
@@ -58,13 +61,14 @@ table.addEventListener("pointerdown", (e) => {
   } else if (e.target.closest(".field")) held = { pointer: e.pointerId, x: e.clientX, y: e.clientY };
 });
 
-// The card under the pointer while it is dragged: as it lies on a board, or as it is held in a hand.
+// The card under the pointer while it is dragged: as it lies on a board, or as it is held in a hand, which is large while
+// the hand is raised.
 function ghost(look) {
   const id = held.ids[0], c = play.card(id);
-  const w = look === "tile" ? held.w0 || [...(spots.get(ui.view.you)?.values() ?? [])][0]?.w || 130 : 134, h = look === "tile" ? w / WIDE : 187;
-  if (!held.w0) held.grab = [0, 0];
+  const w = look === "tile" ? held.w0 || [...(spots.get(ui.view.you)?.values() ?? [])][0]?.w || 130 : look === "raised" ? raised().w : 134, h = look === "tile" ? w / WIDE : w * 1.395;
+  if (!held.w0 && look !== "raised") held.grab = [0, 0];
   const ids = held.one && !held.alone ? held.all : held.ids;
-  document.body.insertAdjacentHTML("beforeend", look === "tile" ? tile(ids, c, { x: 0, y: 0, w, z: 70, cls: "ghost", portraits: ui.portraits, names: ui.names }) : `<div class="hc ghost" style="--hw:134px">${face(c)}</div>`);
+  document.body.insertAdjacentHTML("beforeend", look === "tile" ? tile(ids, c, { x: 0, y: 0, w, z: 70, cls: "ghost", portraits: ui.portraits, names: ui.names }) : `<div class="hc ghost" style="--hw:${w}px">${face(c)}</div>`);
   held.ghost?.remove();
   Object.assign(held, { look, w, h, ghost: document.body.lastElementChild });
   delete held.ghost.dataset.ids;
@@ -81,18 +85,29 @@ addEventListener("pointermove", (e) => {
     return;
   }
   if (!held.ids.every((id) => ui.view.objects[id])) return;
-  if (!held.ghost) {
+  // One of your hand can be moved along it. The hand stays raised until the card is lifted out of it or taken past its
+  // end; then it goes down, and shows what it covered.
+  const own = held.ids.length === 1 && ui.view.objects[held.ids[0]].zone === "hand";
+  if (own && !held.ghost) held.line = Math.min(raised().line, held.y - LIFT);
+  const r = $("#hand").getBoundingClientRect();
+  held.raised = own && held.line !== undefined && e.clientY > held.line && e.clientX > r.left - PAST && e.clientX < r.right + PAST;
+  if (!held.raised) {
+    held.line = undefined;
     document.body.classList.add("dragging");
-    held.el.style.opacity = 0.25;
   }
-  const look = e.clientY > innerHeight - PEEK ? "hand" : "tile";
+  const look = held.raised ? "raised" : e.clientY > innerHeight - PEEK ? "hand" : "tile";
   if (held.look !== look) ghost(look);
+  held.along = own && (held.raised || dropAt(e.clientX, e.clientY)?.zone === "hand");
+  if (held.along) moveAlong(held.ids[0], e.clientX - held.grab[0]);
+  else endMove(false);
+  held.el.style.opacity = held.along ? "" : 0.25;
   held.ghost.style.left = `${e.clientX - held.grab[0] - held.w / 2}px`;
   held.ghost.style.top = `${e.clientY - held.grab[1] - held.h / 2}px`;
+  clearOver();
+  if (held.raised) return;
   // The table may have been drawn again since the last move.
   const targets = aims(held.ids[0]);
   $$("#table .tile[data-ids]").forEach((t) => t.classList.toggle("target", targets.includes(idsOf(t).at(-1))));
-  clearOver();
   (targetAt(e.clientX, e.clientY) ?? dropAt(e.clientX, e.clientY)?.el)?.classList.add("over");
 });
 
@@ -205,11 +220,13 @@ function click(h) {
   redraw();
 }
 
-// Puts down whatever is held and leaves the table as it was. Says what was held.
-export function putDown() {
+// Puts down whatever is held and leaves the table as it was, but for a card to keep where it is in the hand. Says what
+// was held.
+export function putDown(keep = false, at) {
   const h = held;
   held = null;
   if (!h) return h;
+  endMove(Boolean(keep), at);
   h.ghost?.remove();
   document.body.classList.remove("dragging");
   $$(".target").forEach((t) => t.classList.remove("target"));
@@ -225,9 +242,15 @@ addEventListener("pointerup", (e) => {
   if (e.pointerId !== held?.pointer) return;
   // Look before the menu comes back, or it catches the card.
   const dragged = held.going && held.ids, b = box.getBoundingClientRect();
-  const target = dragged ? targetAt(e.clientX, e.clientY) : null;
+  const along = dragged && held.along && ui.view.objects[held.ids[0]];
+  const target = dragged && !along ? targetAt(e.clientX, e.clientY) : null;
   const spot = dragged ? dropAt(e.clientX, e.clientY) : null;
-  const h = putDown();
+  // A finger is gone once it lifts; a mouse is still there.
+  const h = putDown(along, e.pointerType === "touch" ? undefined : e.clientX);
+  if (along) {
+    motion.dropped({ ids: h.ids, at: [e.clientX - h.grab[0], e.clientY - h.grab[1]], w: h.w, rot: 0 });
+    return redraw();
+  }
   if (h.going && !h.ids) {
     shut();
     menuAt.card = null;
