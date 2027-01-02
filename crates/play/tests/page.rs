@@ -6904,7 +6904,26 @@ async fn shot(page: &Page, css: &str) -> Vec<u8> {
         .unwrap()
 }
 
-/// The back at `css` asks for `address`, over the drawn one, which is all that shows unless the
+/// How far apart two screenshots of one size are: the mean difference of a colour, out of 255.
+/// Their bytes are not compared, as Chrome does not always smooth an edge the same way twice.
+async fn difference(page: &Page, a: &[u8], b: &[u8]) -> f64 {
+    let js = format!(
+        "(async () => {{
+          const pixels = async (png) => {{
+            const image = await createImageBitmap(new Blob([new Uint8Array(png)]));
+            const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d');
+            canvas.drawImage(image, 0, 0);
+            return canvas.getImageData(0, 0, image.width, image.height).data;
+          }};
+          const a = await pixels({a:?}), b = await pixels({b:?});
+          if (a.length !== b.length) return 255;
+          return a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / (a.length * 3 / 4);
+        }})()"
+    );
+    eval(page, &js).await.as_f64().unwrap()
+}
+
+/// The back at `css` asks for `address`, over the drawn one, which is what shows unless the
 /// picture was `served`.
 async fn assert_back(page: &Page, css: &str, address: &str, served: bool) {
     until(page, &there(css)).await;
@@ -6914,24 +6933,24 @@ async fn assert_back(page: &Page, css: &str, address: &str, served: bool) {
     let layers = format!("url(\"{address}\"), radial-gradient(");
     assert!(image.starts_with(&layers), "{css}: {image}");
 
-    // The reference has a first layer that paints nothing, as a failed picture does: Chrome smooths
-    // the rounded corners of two layers differently from one.
+    // The reference has a first layer that paints nothing, as a failed picture does.
     let drawn = "document.head.insertAdjacentHTML('beforeend', '<style id=drawn>*{--back:url(data:,),var(--drawn)!important;--back-large:url(data:,),var(--drawn)!important}.tile.down .art{background:url(data:,),var(--drawn)!important}</style>')";
-    eval(page, drawn).await;
-    let drawn = shot(page, css).await;
-    eval(page, "document.querySelector('#drawn').remove()").await;
-    if !served {
-        assert!(shot(page, css).await == drawn, "{css}: not the drawn back");
-        return;
-    }
-    let arrived = async {
-        while shot(page, css).await == drawn {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        eval(page, drawn).await;
+        let reference = shot(page, css).await;
+        eval(page, "document.querySelector('#drawn').remove()").await;
+        let far = difference(page, &shot(page, css).await, &reference).await;
+        // The stand-in is bright green, far from the drawn brown.
+        if if served { far > 20.0 } else { far < 2.0 } {
+            return;
         }
-    };
-    tokio::time::timeout(Duration::from_secs(20), arrived)
-        .await
-        .unwrap_or_else(|_| panic!("{css}: the picture never showed"));
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{css}: {far} from the drawn back, with the picture served: {served}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
