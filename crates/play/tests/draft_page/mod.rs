@@ -1159,6 +1159,48 @@ async fn a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open() {
     }
 }
 
+/// Counts in `window.told` the drafts a page's socket has given it.
+const TOLD: &str = "window.told = 0; const Real = WebSocket; window.WebSocket = class extends Real { set onmessage(f) { super.onmessage = f && ((e) => { f(e); if (JSON.parse(e.data).type === 'draft') window.told++; }); } };";
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_press_on_a_card_chooses_it_though_the_page_changes_before_the_release() {
+    use DispatchMouseEventType::{MouseMoved, MousePressed, MouseReleased};
+    let (_dd, live, browsers) = drafting(2).await;
+    let ann = browsers[0].new_page("about:blank").await.unwrap();
+    ann.evaluate_on_new_document(TOLD).await.unwrap();
+    let link = start_card_draft(&ann, live.addr, "pick2", 2, 3).await;
+    let bo = open(&browsers[1], &link, DESKTOP).await;
+    until(&ann, &says(".bar2", "1 booster waiting")).await;
+    until(&bo, &counts(".cards.open .cardb", 15)).await;
+
+    // Its picture goes, as one that does not come does.
+    let card = ".cards.open .cardb";
+    let picture = format!(
+        "document.querySelector(`{card} .card`).appendChild(new Image()).id = 'pressed'"
+    );
+    eval(&ann, &picture).await;
+    let at = centre(&ann, card).await;
+    mouse(&ann, MouseMoved, at, false, 0).await;
+    mouse(&ann, MousePressed, at, true, 0).await;
+    eval(&ann, "document.querySelector('#pressed').remove()").await;
+    mouse(&ann, MouseReleased, at, false, 0).await;
+    until(&ann, &counts(".cards.open .cardb.held", 1)).await;
+
+    // A friend's pick changes how many boosters wait.
+    let at = centre(&ann, ".cards.open .cardb:not(.held)").await;
+    mouse(&ann, MouseMoved, at, false, 0).await;
+    mouse(&ann, MousePressed, at, true, 0).await;
+    let told = number(&ann, "window.told").await;
+    tap(&bo, ".cards.open .cardb:not(.held)").await;
+    tap(&bo, ".cards.open .cardb:not(.held)").await;
+    tap(&bo, "#app [data-pick]:not(:disabled)").await;
+    until(&ann, &format!("window.told > {told}")).await;
+    mouse(&ann, MouseReleased, at, false, 0).await;
+    until(&ann, &counts(".cards.open .cardb.held", 2)).await;
+    until(&ann, &says(".bar2", "2 boosters waiting")).await;
+}
+
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
 async fn on_a_phone_all_fifteen_cards_fit_in_four_columns_with_confirm_in_view_and_touch_hold_peeks()
