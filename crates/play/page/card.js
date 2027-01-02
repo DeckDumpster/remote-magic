@@ -57,6 +57,8 @@ export function read(view, id) {
     tapped: o.tapped ?? false,
     marks: Object.entries(fact(o, "markers") ?? {}),
     creatureTypes: Object.values(fact(o, "creature_types") ?? {}),
+    // The same markers whatever capitals they were typed in, to tell twins by.
+    markKeys: Object.entries(fact(o, "markers") ?? {}).map(([name, lasts]) => [name.toLowerCase(), lasts]).sort(),
     // The same types whatever capitals they were typed in, to tell twins by.
     typeKeys: Object.keys(fact(o, "creature_types") ?? {}).sort(),
     note: fact(o, "note") ?? "",

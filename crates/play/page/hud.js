@@ -1,5 +1,5 @@
-// A player's portrait and piles: life, name, the commander damage and poison taken, the hand's
-// backs, and command, graveyard, exile and library.
+// A player's portrait, hand and piles: life, name, the commander damage and poison taken, another
+// player's backs, and command, graveyard, exile and library.
 import { pile, who } from "./card.js";
 import { esc, picture, PLAYER, tip } from "./text.js";
 
@@ -20,12 +20,20 @@ export function hud(view, seat, size, portraits, zoom, { away, over }) {
     .join("") + Object.entries(p.counters ?? {})
     .map(([counter, n]) => (counter === "poison" ? `<i style="--p:#7bd66b" ${tip(`${n} of 10 poison`)}>☠ ${n}</i>` : `<i style="--p:var(--line)" ${tip(`${n} ${counter}`)}>${esc(counter)} ${n}</i>`))
     .join("");
-  const hand = mine ? 0 : pile(view, "hand", seat).length;
   const label = zoom?.on ? "Show everyone" : `Zoom in on ${name}`;
   const quick = (by, cls, does, sign) => (over ? "" : `<button class="lifeB ${cls}" data-quick="${seat}:${by}" aria-label="${esc(name)} ${does} 1 life">${sign}</button>`);
   return `<div class="facewrap">${quick(-1, "m", "loses", "−")}<div class="face" role="img" data-face="${seat}" style="--s:${size}px;--p:${PLAYER[seat]};${picture(portraits[seat])}" aria-label="${esc(name)}, ${p.life} life"><span class="lifeN">${p.life}</span></div>${away ? `<i class="away" aria-label="${esc(name)} has lost connection" ${tip("Connection lost")}>${OFF}</i>` : ""}${quick(1, "p", "gains", "+")}</div>
-    <div class="who">${mine ? "" : `<span>${esc(name)}</span>`}${zoom ? `<button class="zoom icon" data-zoom="${seat}" aria-label="${esc(label)}" ${tip(label, `Key ${zoom.on ? "Esc" : zoom.key}`)}>${zoom.on ? BACK : EYE}</button>` : ""}${hits ? `<div class="cmdr">${hits}</div>` : ""}</div>
-    ${mine ? "" : `<div class="backs" data-hand="${seat}" ${tip(`${hand} in hand`)}>${`<div class="back"></div>`.repeat(Math.min(hand, 9))}<b>${hand}</b></div>`}`;
+    <div class="who">${mine ? "" : `<span>${esc(name)}</span>`}${zoom ? `<button class="zoom icon" data-zoom="${seat}" aria-label="${esc(label)}" ${tip(label, `Key ${zoom.on ? "Esc" : zoom.key}`)}>${zoom.on ? BACK : EYE}</button>` : ""}${hits ? `<div class="cmdr">${hits}</div>` : ""}</div>`;
+}
+
+// Another player's hand: backs fanned in from the top of their board, as yours is from the bottom.
+export function backs(view, seat) {
+  const hand = pile(view, "hand", seat).length, n = Math.min(hand, 9), c = (n - 1) / 2;
+  const back = (_, k) => {
+    const u = c ? (k - c) / c : 0;
+    return `<div class="back" style="--r:${-u * Math.min(7, c * 2.2)}deg;--y:${-u * u * Math.min(8, c * 3)}px"></div>`;
+  };
+  return `<div class="backs" data-hand="${seat}" ${tip(`${hand} in hand`)}>${Array.from({ length: n }, back).join("")}<b>${hand}</b></div>`;
 }
 
 // The card a pile shows: an emblem does not hide what else lies there.

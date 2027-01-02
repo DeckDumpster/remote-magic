@@ -44,6 +44,8 @@ pub enum Change {
         name: String,
         delta: i32,
     },
+    /// An ability or effect by any name, with how long it lasts. One name in any capitals is one
+    /// marker, which keeps the wording first given.
     Mark {
         name: String,
         until_end_of_turn: bool,
@@ -128,6 +130,21 @@ pub fn markers(o: &Object) -> BTreeMap<String, String> {
         .get(MARKERS)
         .and_then(|f| serde_json::from_value(f.value.clone()).ok())
         .unwrap_or_default()
+}
+
+/// A card's markers by name in small letters, as one name in any capitals is one marker: the name as
+/// given, and how long it lasts.
+pub(crate) fn folded_markers(o: &Object) -> BTreeMap<String, (String, String)> {
+    markers(o)
+        .into_iter()
+        .map(|(name, long)| (name.to_lowercase(), (name, long)))
+        .collect()
+}
+
+/// Takes the marker of this name, in any capitals, off a map.
+pub(crate) fn take_marker(map: &mut BTreeMap<String, String>, name: &str) {
+    let name = name.to_lowercase();
+    map.retain(|given, _| given.to_lowercase() != name);
 }
 
 pub(crate) fn write_markers(o: &mut Object, map: BTreeMap<String, String>) {
@@ -451,13 +468,17 @@ impl CardChange {
                     } else {
                         LASTING
                     };
-                    map.insert(name.clone(), dur.into());
+                    let low = name.to_lowercase();
+                    let given = map.keys().find(|given| given.to_lowercase() == low);
+                    let given = given.unwrap_or(name).clone();
+                    take_marker(&mut map, name);
+                    map.insert(given, dur.into());
                     write_markers(o, map);
                 }
                 Change::Unmark { name } => {
                     let o = state.objects.get_mut(&id).unwrap();
                     let mut map = markers(o);
-                    map.remove(name);
+                    take_marker(&mut map, name);
                     write_markers(o, map);
                 }
                 Change::AddType { name } => {

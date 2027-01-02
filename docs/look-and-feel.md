@@ -13,11 +13,12 @@ Decided by the owner on the mock-up, 2026-12-31. `mockup/` shows each of these w
 - **No messages pop up** about what happened. The log opens on request. A short hint is fine when something cannot be done.
 - **Attached cards lie behind their host**, peeking out at the upper right, readable on pointing. They move and turn with it.
 - **Combat shows attackers and blockers**, and nothing else.
-- **The hand stays tucked away** at the bottom. Reaching for it opens the whole hand, large enough to read.
+- **The hand stays tucked away** at the bottom. Reaching for it raises and enlarges the whole arc, which keeps its tilt, curve and overlap. The card pointed at stands upright and whole, large enough to read; those beside it may still be partly below the edge.
 - **Every player's piles are drawn like your own**: command, graveyard, exile, library, each with its count.
 - **Zooming in on a player** gives them the whole top area; the others shrink to strips with portrait, hand count and piles.
 - **A counter named as a signed power and toughness** (`+1/+0`, `+0/+1`, `+2/+2`, `−1/−0`) changes the numbers shown by that much for each counter. A typed hyphen is the minus sign. `+1/+1`, `−1/−1`, `+1/+0` and `+0/+1` stand ready in the card's menu.
 - **Players can give a card creature types** by any name, in its menu, where a click takes one off. They show as words on the card to every player, not as icons, and stay until taken off. A type too long for the card is cut short there, and pointing lists them all. Cards that differ in them do not share a pile.
+- **Players can give a card any ability or effect** by typing its name under **Abilities and effects** in its menu, for whatever the pictured ones do not cover. It is given like them, until end of turn or kept, and those on a card are listed there, where a click takes one off. They show as words on the card to every player, in the purple of anything gained, each outlined if it ends with the turn. One too long is cut short, and pointing lists them all and says how long each lasts. The name of a pictured one, in any capitals, gives that one. Cards that differ in them do not share a pile. The table does nothing with what was typed.
 - **Every icon explains itself** on pointing.
 - **Every dialog and menu** looks like the rest of the table.
 - **A game starts as it does in person.** Everyone rolls a d20, and every player sees all the rolls in the middle of the table; ties for highest roll again. The highest chooses: **Play first** or **Draw first** with two players, and who goes first with more. Anyone may choose for a winner who has lost connection. No hand is dealt until then. The rolls then leave the table, and are read in the log. Nothing is skipped or drawn for anyone on turn 1.
@@ -34,6 +35,12 @@ Asked for on 2027-01-01, after the live site was tried; the mock-up does not sho
 Asked for in issue #40; the mock-up does not show it.
 
 - **Settings holds what concerns the whole table.** One button on your side of the table, and beside your name while the table waits, opens a menu: your name, sound, every key and what it does, **Leave the table** while it waits, and **Leave the game** and **End the game** once it has begun. Leaving and ending each ask once, and the page says who ended a game. Card actions stay on the cards.
+
+Asked for in issue #56; `mockup/round-2` on the branch `design/opening-hand-and-board` pictures it.
+
+- **Every side is laid out alike.** A player's hand is in the middle of its edge and their cards in play in the middle below it: yours from the bottom, another's a fan of backs from the top with the count under its middle. Portrait, life and name are always at the left: yours at the bottom, another's at the top, as large as yours with two players and smaller on a narrow board.
+- **Rows are centred on the board.** A row, like your own hand, moves off the middle only as far as it must to stay clear of the portrait, the piles and the buttons. A board arranged by hand is left as it was put.
+- **Nothing of a side overlaps** with three or four players: a long name is cut short and the fan grows narrower. A strip keeps portrait, name, hand and piles from top to bottom.
 
 Asked for in issue #61; the mock-up does not show it.
 

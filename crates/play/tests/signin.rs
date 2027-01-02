@@ -414,6 +414,85 @@ async fn a_seat_is_its_accounts_alone_and_lasts_a_restart() {
     );
 }
 
+#[tokio::test]
+async fn nothing_on_the_way_keeps_a_copy_of_any_answer() {
+    let dir = TempDir::new().unwrap();
+    let site = Site::start(dir.path()).await;
+    let ann = site.sign_in("ann").await;
+    let table = create(&site, &ann, "Ann").await;
+
+    // The page's files, which a browser may keep and asks about before using, and all else.
+    const FILE: &str = "private, no-cache";
+    const NEVER: &str = "no-store";
+
+    let signed_in = [("cookie", ann.as_str())];
+    for route in Server::route_paths() {
+        let file = if route.starts_with("/page/open/") {
+            "deck.js"
+        } else {
+            "main.js"
+        };
+        let path = route.replace("{join_id}", &table).replace("{*file}", file);
+        let kept = if route == "/healthz" || route.starts_with("/api/") {
+            NEVER
+        } else {
+            FILE
+        };
+        let mut answer = get(site.addr, &path, &signed_in).await;
+        if answer.status == 405 {
+            answer = post(site.addr, &path, &signed_in, json!({})).await;
+        }
+        assert_ne!(answer.status, 405, "{route}");
+        assert_eq!(answer.header("cache-control"), kept, "{route}");
+        if kept == FILE {
+            assert_eq!(answer.status, 200, "{route}");
+        }
+
+        // Signed out, what is open is as before and the rest is a refusal nobody keeps.
+        let mut answer = get(site.addr, &path, &[]).await;
+        if answer.status == 405 {
+            answer = post(site.addr, &path, &[], json!({})).await;
+        }
+        let refused = matches!(answer.status, 303 | 401);
+        let kept = if refused { NEVER } else { kept };
+        assert_eq!(answer.header("cache-control"), kept, "signed out: {route}");
+    }
+
+    // The sign-in kit's own routes, and what no route answers.
+    let others = [
+        "/auth/login",
+        "/auth/callback",
+        "/auth/logout",
+        "/signed-out",
+        "/page/no-such.js",
+        "/no-such",
+    ];
+    for path in others {
+        let answer = get(site.addr, path, &signed_in).await;
+        assert_eq!(answer.header("cache-control"), NEVER, "{path}");
+    }
+    let sent_away = get(site.addr, "/page/main.js", &[]).await;
+    assert_eq!(sent_away.status, 303);
+    assert_eq!(sent_away.header("cache-control"), NEVER);
+
+    // A file that has not changed is not sent again.
+    let first = get(site.addr, "/page/main.js", &signed_in).await;
+    let tag = first.header("etag");
+    assert!(!first.body.is_empty());
+    for held in [tag.clone(), format!("\"old\", W/{tag}")] {
+        let headers = [("cookie", ann.as_str()), ("if-none-match", &held)];
+        let again = get(site.addr, "/page/main.js", &headers).await;
+        assert_eq!((again.status, again.body.as_str()), (304, ""), "{held}");
+        assert_eq!(again.header("etag"), tag);
+        assert_eq!(again.header("cache-control"), FILE);
+    }
+    let headers = [("cookie", ann.as_str()), ("if-none-match", "\"old\"")];
+    let changed = get(site.addr, "/page/main.js", &headers).await;
+    assert_eq!((changed.status, changed.body), (200, first.body));
+    let other = get(site.addr, "/page/style.css", &signed_in).await;
+    assert_ne!(other.header("etag"), tag);
+}
+
 /// What `join` with `body` answers.
 async fn ask(site: &Site, cookie: &str, table: &str, body: serde_json::Value) -> Answer {
     let path = format!("/api/tables/{table}/join");
