@@ -6169,11 +6169,14 @@ async fn a_finger_held_on_a_card_shows_it_large_and_a_tap_opens_its_menu() {
         until(&page, &format!("{words}.includes(`{name}`)")).await;
         finger_up(&page).await;
         until(&page, &closed).await;
-        // The raised hand covers the pile.
-        until(&page, HAND_DOWN).await;
         assert_eq!(buttons().await, 0, "{name}");
         assert_eq!(count(&page, "#pop:not([hidden])").await, 0, "{name}");
         assert_eq!(count(&page, "dialog[open]").await, 0, "{name}");
         assert_eq!(count(&page, ".tile.sel").await, 0, "{name}");
+        // The hand stays up after a finger lifts from it, over the pile, until one goes elsewhere.
+        let empty = bare(&page, "#me .field").await;
+        finger_down(&page, empty).await;
+        finger_up(&page).await;
+        until(&page, HAND_DOWN).await;
     }
 }
