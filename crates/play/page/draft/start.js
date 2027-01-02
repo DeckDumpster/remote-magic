@@ -113,6 +113,7 @@ async function readCubes() {
   else without = "None of your cubes in deckdumpster has packs.";
   draw();
   for (const cube of cubes ?? []) {
+    if (read.has(cube.id)) continue;
     theirs(`/${cube.id}`).then((full) => {
       if (!full?.packs) return;
       read.set(cube.id, full);

@@ -129,13 +129,12 @@ async fn lay_out(page: &Page, n: usize) {
 #[ignore = "needs Chrome: gate.sh runs it"]
 async fn a_whole_draft_each_way_with_two_players_and_with_four() {
     let (_dd, live, browsers) = drafting(4).await;
-    // Seats as `(you, them)` count from whoever goes first, which is drawn by chance.
     let cases: [&[(&str, &str)]; 5] = [
-        &[("how", "order"), ("order", "snake"), ("by", "random")],
-        &[("how", "order"), ("order", "turns")],
-        &[("how", "first")],
-        &[("how", "dealt")],
-        &[("how", "order"), ("order", "snake"), ("by", "host")],
+        &[("how", "order"), ("by", "random"), ("order", "snake")],
+        &[("how", "order"), ("by", "random"), ("order", "turns")],
+        &[("how", "first"), ("by", "random")],
+        &[("how", "dealt"), ("by", "random")],
+        &[("how", "order"), ("by", "host"), ("order", "snake")],
     ];
     for players in [2, 4] {
         for case in cases {
@@ -143,11 +142,8 @@ async fn a_whole_draft_each_way_with_two_players_and_with_four() {
             let laid = if players == 2 { "5" } else { "9" };
             let mut settings = vec![("seats", seats.as_str()), ("laid", laid)];
             settings.extend(case);
-            let by_host = case.contains(&("by", "host"));
-            if !by_host && case[0] != ("how", "dealt") {
-                // The last settings are remembered, so this one is said again.
-                settings.push(("by", "random"));
-            }
+            let by_host = case[1] == ("by", "host");
+            let dealt = case[0] == ("how", "dealt");
             let host = open(
                 &browsers[0],
                 &format!("http://{}/draft", live.addr),
@@ -166,11 +162,11 @@ async fn a_whole_draft_each_way_with_two_players_and_with_four() {
                 until(page, &counts(".board .pack", laid.parse().unwrap())).await;
                 until(page, &gone(".invite")).await;
             }
-            if case[0] != ("how", "dealt") {
+            if !dealt {
                 let took = take_turns(&pages, players * 2).await;
                 if case[0] == ("how", "order") {
                     let mut round = took[..players].to_vec();
-                    if case[1] == ("order", "snake") {
+                    if case[2] == ("order", "snake") {
                         round.reverse();
                     }
                     assert_eq!(took[players..], round, "{case:?}");
@@ -343,6 +339,7 @@ async fn the_board_fits_a_desktop_and_a_phone() {
         let settings = [("seats", seats.as_str()), ("laid", laid), ("how", "order")];
         let (pages, _) = seated_draft(live.addr, &browsers[..players], &settings, DESKTOP).await;
         let page = &pages[0];
+        eval(page, "scrollTo(0, 0)").await;
         assert_eq!(number(page, &on_screen(".seat")).await, players as i64);
         if players == 2 {
             assert_eq!(number(page, &on_screen(".board .pack")).await, 5);
@@ -350,6 +347,7 @@ async fn the_board_fits_a_desktop_and_a_phone() {
         let screen = SetDeviceMetricsOverrideParams::new(PHONE[0], PHONE[1], 1.0, false);
         page.execute(screen).await.unwrap();
         until(page, "innerWidth === 390").await;
+        eval(page, "scrollTo(0, 0)").await;
         assert_eq!(eval(page, NARROW).await, json!(true));
         let shown = number(page, &on_screen(".board .pack")).await;
         assert!(shown >= 4, "{players} players: {shown} packs");
