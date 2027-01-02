@@ -929,8 +929,7 @@ async fn a_table_that_has_gone_is_opened_anew_and_a_copied_list_gives_the_same_d
     // Cards that can't be looked up say so, and no table is left behind.
     let mut cube = real_cube(4);
     for pack in cube["packs"].as_array_mut().unwrap() {
-        pack["cards"][0]["name"] = json!("Unreachable Card");
-        pack["cards"][0]["number"] = json!("999");
+        pack["cards"][0]["number"] = json!("unreachable");
     }
     let body = json!({ "cube": cube, "settings": settings(2, None, "random", "dealt") });
     let (_, said) = live.post("ann", "/api/drafts", body).await;
