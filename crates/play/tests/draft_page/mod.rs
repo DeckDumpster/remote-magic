@@ -675,9 +675,14 @@ async fn the_host_alone_saves_every_deck_in_deckdumpster_with_two_and_with_four(
         to_the_decks(&pages).await;
         let host = &pages[0];
         until(host, &there(".handover")).await;
-        until(host, &says("#app", "Only you see the button to save and pull")).await;
+        until(
+            host,
+            &says("#app", "Only you see the button to save and pull"),
+        )
+        .await;
         for page in &pages[1..] {
-            let asked = "performance.getEntriesByType('resource').some((e) => e.name.endsWith('/api/drafts') || e.name.endsWith('/table'))";
+            let asked =
+                "performance.getEntriesByType('resource').some((e) => e.name.endsWith('/table'))";
             until(page, asked).await;
             assert_eq!(count(page, ".handover, [data-keep]").await, 0);
             let told = "document.querySelector('#app').textContent.includes('Only you see')";
@@ -721,7 +726,10 @@ async fn the_host_alone_saves_every_deck_in_deckdumpster_with_two_and_with_four(
         let (_, fragment) = first.split_once('#').unwrap();
         let sent = sent.lock().unwrap().clone();
         let to_there = format!("{}/draft", dd.address);
-        assert!(sent.iter().any(|r| r["url"] == to_there.as_str()), "{sent:?}");
+        assert!(
+            sent.iter().any(|r| r["url"] == to_there.as_str()),
+            "{sent:?}"
+        );
         for request in &sent {
             let all = request.to_string();
             assert!(!all.contains(&fragment[..40]), "{all}");
@@ -766,7 +774,11 @@ async fn with_no_deckdumpster_set_there_is_nothing_to_save_to() {
     });
     let made = eval(&host, &post("/api/drafts", body)).await;
     let draft = made["draft"].as_str().unwrap();
-    let joined = eval(&friend, &post(&format!("/api/drafts/{draft}/join"), json!({}))).await;
+    let joined = eval(
+        &friend,
+        &post(&format!("/api/drafts/{draft}/join"), json!({})),
+    )
+    .await;
     assert_eq!(joined["over"], true);
 
     visit(&host, format!("{front}/{draft}").as_str()).await;
