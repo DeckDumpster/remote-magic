@@ -1176,9 +1176,8 @@ async fn a_press_on_a_card_chooses_it_though_the_page_changes_before_the_release
 
     // Its picture goes, as one that does not come does.
     let card = ".cards.open .cardb";
-    let picture = format!(
-        "document.querySelector(`{card} .card`).appendChild(new Image()).id = 'pressed'"
-    );
+    let picture =
+        format!("document.querySelector(`{card} .card`).appendChild(new Image()).id = 'pressed'");
     eval(&ann, &picture).await;
     let at = centre(&ann, card).await;
     mouse(&ann, MouseMoved, at, false, 0).await;
