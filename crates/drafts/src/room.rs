@@ -265,6 +265,10 @@ impl Room {
             return refused(500, "could not save the draft");
         }
         self.file = next;
+        // A seat given up is let go of before anyone is told, so that it is not.
+        let seats = &self.file.seats;
+        self.clients
+            .retain(|_, c| seats.iter().any(|s| s.seat == c.seat));
         for client in self.clients.values() {
             let _ = client.tx.send(message(&self.file, client.seat));
         }
@@ -345,7 +349,6 @@ impl Room {
         let mut next = self.file.clone();
         next.seats.retain(|s| s.seat != seat);
         rules_mut(&mut next).vacate();
-        self.clients.retain(|_, c| c.seat != seat);
         self.save(dir, next, now)
     }
 

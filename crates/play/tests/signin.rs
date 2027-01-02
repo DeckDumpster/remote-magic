@@ -695,6 +695,27 @@ async fn the_check_fails_on_a_draft_that_cannot_be_read() {
     assert_eq!(std::fs::read(&damaged).unwrap(), b"not a draft");
 }
 
+#[tokio::test]
+async fn with_drafting_off_someone_signed_out_is_told_404_and_not_to_sign_in() {
+    let dir = TempDir::new().unwrap();
+    let site = Site::start(dir.path()).await;
+    let config = site.provider.config();
+    site.task.abort();
+    let _ = site.task.await;
+    let listener = tokio::net::TcpListener::from_std(site.port.try_clone().unwrap()).unwrap();
+    let (server, _) = Server::open(Config {
+        dir: dir.path().to_path_buf(),
+        sign_in: Some(SignIn::discover(config).await.unwrap()),
+        drafting: false,
+        ..Config::default()
+    })
+    .unwrap();
+    tokio::spawn(server.serve(listener));
+    for path in ["/api/drafts", "/api/drafts/any"] {
+        assert_eq!(get(site.addr, path, &[]).await.status, 404, "{path}");
+    }
+}
+
 /// Every POST and the socket, from elsewhere and then from the site itself, as `who`.
 async fn other_sites_are_refused(addr: SocketAddr, own: &str, who: &str, table: &str) {
     for elsewhere in ["http://evil.example", "null"] {

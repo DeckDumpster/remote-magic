@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_tungstenite::tokio::{ConnectStream, connect_async};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use play::{BROWSER_COOKIE, Config, Server, StartupReport, parse_listen_addr};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -380,6 +380,33 @@ async fn only_the_host_is_ever_sent_a_pack_that_was_not_laid_out() {
 }
 
 #[tokio::test]
+async fn a_draft_connection_is_pinged_and_one_that_goes_silent_is_closed() {
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(Hands::default());
+    let live = Live::start(dir.path(), &clock, true).await;
+    let draft = live
+        .create("ann", 4, settings(2, None, "random", "order"))
+        .await;
+    assert_eq!(live.join("bo", &draft).await.0, 200);
+    let mut ann = live.socket("ann", &draft).await.ok().unwrap();
+    let mut bo = live.socket("bo", &draft).await.ok().unwrap();
+    ann.hear().await.unwrap();
+    bo.hear().await.unwrap();
+
+    // Ann answers each ping and Bo says nothing. The server looks at its clock by itself.
+    for _ in 0..2 {
+        clock.pass(5);
+        assert_eq!(ann.hear().await.unwrap().0, json!({ "type": "ping" }));
+        let pong = tungstenite::Message::text(r#"{"type":"pong"}"#);
+        ann.0.send(pong).await.unwrap();
+    }
+    clock.pass(5);
+    assert_eq!(ann.hear().await.unwrap().0["type"], "ping");
+    while bo.hear().await.is_some() {}
+    live.stop().await;
+}
+
+#[tokio::test]
 async fn a_seat_is_left_or_freed_only_before_it_has_moved() {
     let dir = TempDir::new().unwrap();
     let clock = Arc::new(Hands::default());
@@ -417,6 +444,14 @@ async fn a_seat_is_left_or_freed_only_before_it_has_moved() {
     let idle = if first == 2 { 1 } else { 2 };
     let mut freed = live.socket(seats[idle], &draft).await.ok().unwrap();
     freed.hear().await.unwrap();
+    // A freeing that can't be saved changes nothing: the seat is still sent to.
+    let in_the_way = dir.path().join("drafts/00001.json.tmp");
+    fs::create_dir(&in_the_way).unwrap();
+    let (status, said) = live.post("ann", &free, json!({ "seat": idle })).await;
+    assert_eq!(status, 500, "{said}");
+    fs::remove_dir(&in_the_way).unwrap();
+    clock.pass(5);
+    assert_eq!(freed.hear().await.unwrap().0["type"], "ping");
     let (status, said) = live.post("ann", &free, json!({ "seat": idle })).await;
     assert_eq!(status, 200, "{said}");
     assert!(freed.hear().await.is_none(), "the freed seat is let go");
