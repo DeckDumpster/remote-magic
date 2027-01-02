@@ -1002,6 +1002,24 @@ async fn a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open() {
         until(page, &there("#app [data-pick]:disabled")).await;
     }
 
+    // Even in pick-2 (wider confirm button), all 15 cards and confirm fit on a phone screen.
+    bo.execute(SetDeviceMetricsOverrideParams::new(
+        PHONE[0], PHONE[1], 1.0, false,
+    ))
+    .await
+    .unwrap();
+    until(&bo, "innerWidth === 390").await;
+    eval(&bo, "scrollTo(0, 0)").await;
+    assert_eq!(eval(&bo, NARROW).await, json!(true));
+    assert_eq!(number(&bo, &on_screen(".cards.open .cardb")).await, 15);
+    assert_eq!(number(&bo, &on_screen("#app [data-pick]")).await, 1);
+    bo.execute(SetDeviceMetricsOverrideParams::new(
+        DESKTOP[0], DESKTOP[1], 1.0, false,
+    ))
+    .await
+    .unwrap();
+    until(&bo, "innerWidth === 1280").await;
+
     // Hovering a double-faced card shows both faces large, and clicking still chooses it.
     eval(&ann, "window.peekWait = 50").await;
     point(&ann, ".cards.open .cardb[data-back]").await;

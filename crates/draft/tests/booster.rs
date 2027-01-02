@@ -44,6 +44,7 @@ fn rarity_of(entries: &[Entry], card: usize) -> Rarity {
 fn check_views(draft: &Draft, seats: u8, entries: &[Entry]) {
     let over = draft.is_over();
     let mut seen_front_ids = BTreeSet::new();
+    let mut all_taken_ids = BTreeSet::new();
     for seat in 0..seats {
         let view = draft.view(seat);
         assert_eq!(view.over, over);
@@ -53,12 +54,16 @@ fn check_views(draft: &Draft, seats: u8, entries: &[Entry]) {
                 "seat {seat} saw pools before the draft was over"
             );
         }
-        // Every card in the front booster is distinct from cards already taken by this seat, and
-        // no card can be at the front of two seats' queues at once.
-        let taken_ids: BTreeSet<CardId> = view.taken.iter().map(|c| c.id).collect();
-        assert_eq!(taken_ids.len(), view.taken.len());
+        // Every card taken by a seat is unique across all seats.
+        for card in &view.taken {
+            assert!(
+                all_taken_ids.insert(card.id),
+                "card {} in two seats' taken piles",
+                card.id
+            );
+        }
+        // No card can be at the front of two seats' queues at once.
         for card in &view.booster {
-            assert!(!taken_ids.contains(&card.id));
             assert!(seen_front_ids.insert(card.id));
             assert!(card.card < entries.len());
         }
@@ -67,6 +72,8 @@ fn check_views(draft: &Draft, seats: u8, entries: &[Entry]) {
         assert_eq!(view.progress[usize::from(seat)].waiting, view.queued);
         assert_eq!(view.progress[usize::from(seat)].taken, view.taken.len());
     }
+    // No card in any seat's front booster has already been taken by any seat.
+    assert!(seen_front_ids.is_disjoint(&all_taken_ids));
 }
 
 /// Plays one draft to its end with seats acting in random order, checking booster composition,
@@ -419,4 +426,55 @@ fn later_round_boosters_wait_unseen_until_the_player_finishes_their_round() {
     assert_eq!(next0.pick, 1);
     assert_eq!(next0.queued, 2);
     assert_eq!(next0.booster.len(), BOOSTER_SIZE);
+}
+
+#[test]
+fn boosters_pass_left_right_left_across_rounds() {
+    let entries = pool(120, 36, 12, 4);
+    let settings = Settings {
+        seats: 3,
+        boosters: 3,
+        picks: 2,
+    };
+    let mut draft = Draft::new(settings, &entries, 5).unwrap();
+    draft.fill();
+
+    // Round 0 passes left (0 -> 1), Round 1 passes right (0 -> 2), Round 2 passes left (0 -> 1).
+    for (round, expected_next) in [(0u8, 1u8), (1, 2), (2, 1)] {
+        assert_eq!(draft.view(0).round, round);
+        assert_eq!(draft.view(0).pass_to, expected_next);
+        let opened: BTreeSet<CardId> = draft.view(0).booster.iter().map(|c| c.id).collect();
+        let picked: Vec<CardId> = draft.view(0).booster.iter().take(2).map(|c| c.id).collect();
+        draft.apply(0, &Move::Pick(picked.clone())).unwrap();
+        // `expected_next` picks from its own booster, then receives seat 0's remaining 13 cards.
+        let own: Vec<CardId> = draft
+            .view(expected_next)
+            .booster
+            .iter()
+            .take(2)
+            .map(|c| c.id)
+            .collect();
+        draft.apply(expected_next, &Move::Pick(own)).unwrap();
+        let passed: BTreeSet<CardId> = draft
+            .view(expected_next)
+            .booster
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        let mut expected_passed = opened;
+        for id in picked {
+            expected_passed.remove(&id);
+        }
+        assert_eq!(passed, expected_passed, "round {round} pass direction");
+        // Finish this round for all 3 seats before checking the next round.
+        while (0..3).any(|s| draft.view(s).round == round) {
+            for s in 0..3 {
+                let v = draft.view(s);
+                if v.round == round && !v.booster.is_empty() {
+                    let ids: Vec<CardId> = v.booster.iter().take(v.need).map(|c| c.id).collect();
+                    draft.apply(s, &Move::Pick(ids)).unwrap();
+                }
+            }
+        }
+    }
 }
