@@ -19,6 +19,10 @@ pub struct File {
     pub id: String,
     /// When a seat was last taken, left or freed, or a move made, in seconds since 1970.
     pub touched: u64,
+    /// When the draft was started, in seconds since 1970. A file saved before this was kept has
+    /// none, and reads as 0.
+    #[serde(default)]
+    pub made: u64,
     pub cube: Cube,
     pub seats: Vec<SeatRecord>,
     pub draft: Draft,

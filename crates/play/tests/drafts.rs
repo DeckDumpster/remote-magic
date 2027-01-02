@@ -968,10 +968,12 @@ async fn the_host_starts_a_finished_draft_again_with_everyones_seat_held() {
     let dir = TempDir::new().unwrap();
     let clock = Arc::new(Hands::default());
     let live = Live::start(dir.path(), &clock, true).await;
+    clock.pass(3 * DAY);
     let draft = live
         .create("ann", 5, settings(2, None, "random", "first"))
         .await;
     assert_eq!(live.join("bo", &draft).await.0, 200);
+    clock.pass(DAY);
     let waiting = async |who: &str| {
         let (_, said) = live.get(who, "/api/me").await;
         serde_json::from_str::<Value>(&said).unwrap()["drafts"].clone()
@@ -982,11 +984,16 @@ async fn the_host_starts_a_finished_draft_again_with_everyones_seat_held() {
     assert_eq!(live.post("ann", &again, json!({})).await.0, 409);
     for who in ["ann", "bo", "ann", "bo"] {
         let view = live.see(who, &draft).await;
+        assert_eq!(view.get("made"), None);
         let take = json!({ "take": free_pack(&view) });
         assert_eq!(live.make(who, &draft, take).await.0, 200);
     }
     // Finished drafts are not counted.
     assert_eq!(waiting("ann").await, 0);
+    // The host alone is told when it was started, which later days do not change.
+    clock.pass(DAY);
+    assert_eq!(live.see("ann", &draft).await["made"], 3 * DAY);
+    assert_eq!(live.see("bo", &draft).await.get("made"), None);
 
     assert_eq!(live.post("bo", &again, json!({})).await.0, 403);
     let (status, said) = live.post("ann", &again, json!({})).await;
@@ -1006,6 +1013,33 @@ async fn the_host_starts_a_finished_draft_again_with_everyones_seat_held() {
         (&json!([]), &json!([0, 1]))
     );
     assert_eq!(waiting("bo").await, 1);
+    // The new one is a draft of its own day.
+    for who in ["ann", "bo", "ann", "bo"] {
+        let view = live.see(who, &next).await;
+        let take = json!({ "take": free_pack(&view) });
+        assert_eq!(live.make(who, &next, take).await.0, 200);
+    }
+    assert_eq!(live.see("ann", &next).await["made"], 5 * DAY);
+    // A draft saved before the day was kept has the day it was last touched.
+    live.stop().await;
+    for entry in fs::read_dir(dir.path().join("drafts")).unwrap() {
+        let path = entry.unwrap().path();
+        let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let touched = file["touched"].clone();
+        file.as_object_mut().unwrap().remove("made").unwrap();
+        fs::write(&path, file.to_string()).unwrap();
+        assert_eq!(touched, 5 * DAY, "the old one was led to the new one then");
+    }
+    let live = Live::start(dir.path(), &clock, true).await;
+    clock.pass(DAY);
+    assert_eq!(live.see("ann", &draft).await["made"], 5 * DAY);
+    let again = format!("/api/drafts/{next}/again");
+    let (status, said) = live.post("ann", &again, json!({})).await;
+    assert_eq!(status, 200, "{said}");
+    let next = serde_json::from_str::<Value>(&said).unwrap()["draft"]
+        .as_str()
+        .unwrap()
+        .to_string();
     // A seat nobody takes up is freed, as in any draft.
     let free = format!("/api/drafts/{next}/free");
     assert_eq!(live.post("ann", &free, json!({ "seat": 1 })).await.0, 200);

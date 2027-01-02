@@ -2,6 +2,7 @@
 import { esc } from "../text.js";
 import { hint } from "../hint.js";
 import { app, ask, put } from "./common.js";
+import { link } from "./link.js";
 
 // How often it is asked whether the draft's table is waiting.
 const ASK_EVERY = 2000;
@@ -10,6 +11,8 @@ const ASK_EVERY = 2000;
 let view = null, draw = null, name = null;
 // Whether a table waits, unknown until told; the life asked for; and what came of asking for one.
 let open = null, life = "20", busy = false, said = "";
+// Where the host may save the decks, if a deckdumpster is set.
+let dumpster = null;
 
 const url = (what) => `/api/drafts/${view.draft}${what}`;
 
@@ -36,21 +39,39 @@ function deck({ seat, cards, list }) {
     ${mine && said ? `<p class="said" role="status">${esc(said)}</p>` : ""}</section>`;
 }
 
+async function whereToKeep() {
+  const answer = await ask("/api/me");
+  if (!answer.ok) return;
+  dumpster = (await answer.json().catch(() => null))?.deckdumpster;
+  if (dumpster && view) draw();
+}
+
+// Hands every finished deck to deckdumpster, which saves them when asked there. Pressed again, it
+// names the same draft.
+function keep() {
+  const players = view.seats.map(({ seat, name }) => ({ seat, name, packs: view.taken.filter((t) => t.seat === seat).map((t) => t.pack) }));
+  location.assign(link(dumpster, { draft: view.draft, cube: view.cube.id, kind: view.kind, made: view.made, players }));
+}
+
 // The page of the decks, as `told` has the draft.
 export function decks(told, redraw, who) {
   const first = !view;
   [view, draw, name] = [told, redraw, who];
   if (first) {
     look();
+    // The cube is the host's, so only they save its decks.
+    if (view.you === 0) whereToKeep();
     setInterval(look, ASK_EVERY);
   }
   // The host starts the next one; the others follow once there is one.
   const again = view.you === 0 ? `<button type="button" data-again data-key="again">Draft again</button>`
     : view.next ? `<a class="button" href="/draft/${esc(view.next)}" data-key="next">Join the next draft</a>` : "";
+  const panel = dumpster ? `<div class="panel handover"><div class="grow"><b>Keep these decks</b><p>Save them in your deckdumpster and see which cards to pull for a game in person.</p></div><button type="button" class="go" data-keep data-key="keep">Save and pull</button></div>` : "";
   put(app, `<nav><a href="/draft" data-key="back">All drafts</a></nav>
     <div class="top"><h1 class="grow">Ready to play</h1>${again}</div>
+    ${panel}
     <div class="decks">${view.decks.map(deck).join("")}</div>
-    <p>Each player sees this page, and takes their own deck to the table.</p>`);
+    <p>Each player sees this page, and takes their own deck to the table.${panel ? " Only you see the button to save and pull, because it’s your cube." : ""}</p>`);
 }
 
 // The draft has gone from under the page.
@@ -80,6 +101,7 @@ export function pressed(button) {
   const d = button.dataset;
   if (d.table !== undefined) take();
   if (d.again !== undefined) again();
+  if (d.keep !== undefined) keep();
   if (d.copyList !== undefined) {
     const { list } = view.decks.find((deck) => deck.seat === Number(d.copyList));
     navigator.clipboard.writeText(list).then(() => (button.textContent = "Copied"), () => hint("The list could not be copied."));

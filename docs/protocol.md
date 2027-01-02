@@ -386,6 +386,11 @@ has every player's deck, and, once the host has started it again, the new draft'
 `list` is the whole deck, as the deck box takes it: each card by the cube's printing, as many as the
 cube may deal, a card of two faces by its front. `cards` is how many it asks for.
 
+Seat 0, the host, is also sent `made`, when the draft was started (for one started again, when that
+was) in seconds since 1970. A draft saved before this was kept gives when it was last touched. The
+host's page puts its day in the link that saves the decks in deckdumpster ([drafting.md](drafting.md),
+"The draft, to deckdumpster"); the page makes that link itself, and this server is sent none of it.
+
 ### Take a draft to the table
 
 `POST /api/drafts/{draft}/table`, for the caller's own seat of a finished draft.

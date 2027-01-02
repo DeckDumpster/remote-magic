@@ -45,6 +45,7 @@ nav{margin-bottom:6px;font-size:14px}nav a{color:var(--dim)}nav a:hover{color:va
 .pack.took{box-shadow:0 0 0 3px var(--p)}.pack.took i,.pack.took span{filter:grayscale(.8) brightness(.55)}.pack em{position:absolute;top:10px;left:10px;max-width:calc(100% - 20px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-style:normal;background:var(--p);color:#120e08;border-radius:99px;padding:2px 12px;font-weight:800;font-size:13px}
 
 /* the decks of a finished draft */
+.handover{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .decks{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px;margin:16px 0}.deckc{border-top:4px solid var(--p);display:grid;gap:8px;align-content:start;min-width:0}.deckc h2,.deckc>button{overflow-wrap:anywhere;min-width:0}.deckc .row button{flex:1}
 .life{display:flex;align-items:center;gap:6px;color:var(--dim)}.life input{width:5em}
 

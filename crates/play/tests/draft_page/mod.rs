@@ -652,6 +652,196 @@ async fn a_finished_draft_is_copied_and_started_again_and_fits_a_phone() {
     }
 }
 
+/// Presses Save and pull, and gives the link it went to.
+async fn hand_over(page: &Page, dd: &deckdumpster::StandIn) -> String {
+    tap(page, "#app [data-keep]").await;
+    let there = format!(
+        "location.origin === `{}` && location.pathname === '/draft'",
+        dd.address
+    );
+    until(page, &there).await;
+    let link = eval(page, "location.href").await;
+    link.as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_host_alone_saves_every_deck_in_deckdumpster_with_two_and_with_four() {
+    let (dd, live, browsers) = drafting(4).await;
+    for players in [2, 4] {
+        let seats = players.to_string();
+        let laid = if players == 2 { "5" } else { "9" };
+        let settings = [("seats", seats.as_str()), ("laid", laid), ("how", "first")];
+        let (pages, link) = seated_draft(live.addr, &browsers[..players], &settings, DESKTOP).await;
+        to_the_decks(&pages).await;
+        let host = &pages[0];
+        until(host, &there(".handover")).await;
+        until(
+            host,
+            &says("#app", "Only you see the button to save and pull"),
+        )
+        .await;
+        for page in &pages[1..] {
+            let asked =
+                "performance.getEntriesByType('resource').some((e) => e.name.endsWith('/table'))";
+            until(page, asked).await;
+            assert_eq!(count(page, ".handover, [data-keep]").await, 0);
+            let told = "document.querySelector('#app').textContent.includes('Only you see')";
+            assert_eq!(eval(page, told).await, json!(false));
+        }
+
+        // What each deck on the page holds is what the link says it holds.
+        let shown = eval(
+            host,
+            "[...document.querySelectorAll('[data-deck]')].map((d) => ({ seat: Number(d.dataset.deck), packs: [...d.querySelectorAll('[data-pack]')].map((p) => Number(p.dataset.pack)) }))",
+        )
+        .await;
+        let seen = "fetch(`/api/drafts/${location.pathname.split('/')[2]}`).then((a) => a.json())";
+        let view = eval(host, seen).await;
+        let mut expected = shown.as_array().unwrap().clone();
+        for (deck, seat) in expected.iter_mut().zip(view["seats"].as_array().unwrap()) {
+            assert_eq!(deck["seat"], seat["seat"]);
+            deck["name"] = seat["name"].clone();
+            for empty in ["main", "side"] {
+                deck[empty] = json!([]);
+            }
+            deck["basics"] = json!({});
+        }
+
+        let sent = requests(host).await;
+        let first = hand_over(host, &dd).await;
+        let handed = dd.read_draft(&first).unwrap();
+        assert_eq!(handed["draft"], view["draft"]);
+        assert_eq!(handed["cube"], view["cube"]["id"]);
+        assert_eq!(handed["kind"], "packs");
+        assert_eq!(handed["players"], json!(expected));
+        assert_eq!(handed["players"][0]["name"], "Ann of Dumpster");
+        assert_eq!(handed["players"].as_array().unwrap().len(), players);
+
+        // Back is the draft again, and pressed again it hands over the same one.
+        eval(host, "setTimeout(() => history.back())").await;
+        tap(host, "#app [data-see]").await;
+        assert_eq!(hand_over(host, &dd).await, first);
+
+        // No request, to this server or to that one, says what followed the `#`.
+        let (_, fragment) = first.split_once('#').unwrap();
+        let sent = sent.lock().unwrap().clone();
+        let to_there = format!("{}/draft", dd.address);
+        assert!(
+            sent.iter().any(|r| r["url"] == to_there.as_str()),
+            "{sent:?}"
+        );
+        for request in &sent {
+            let all = request.to_string();
+            assert!(!all.contains(&fragment[..40]), "{all}");
+        }
+
+        visit(host, link.as_str()).await;
+        tap(host, "#app [data-see]").await;
+        until(host, &there(".handover")).await;
+        let screen = SetDeviceMetricsOverrideParams::new(PHONE[0], PHONE[1], 1.0, false);
+        host.execute(screen).await.unwrap();
+        until(host, "innerWidth === 390").await;
+        assert_eq!(eval(host, NARROW).await, json!(true));
+        for page in pages {
+            page.close().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn with_no_deckdumpster_set_there_is_nothing_to_save_to() {
+    let live = serve().await;
+    let browsers = [
+        live.browser_keeping("host").await,
+        live.browser_keeping("friend").await,
+    ];
+    let front = format!("http://{}/draft", live.addr);
+    let host = open(&browsers[0], &front, DESKTOP).await;
+    let friend = open(&browsers[1], &front, DESKTOP).await;
+    // No cube can be read here, so the draft is handed over by the test.
+    let post = |url: &str, body: Value| {
+        format!(
+            "fetch(`{url}`, {{ method: 'POST', headers: {{ 'content-type': 'application/json' }}, body: JSON.stringify({body}) }}).then((a) => a.json())"
+        )
+    };
+    let packs: Vec<Value> = (1..=4)
+        .map(|id| json!({ "id": id, "name": format!("Pack {id}"), "description": "", "cards": [] }))
+        .collect();
+    let body = json!({
+        "cube": { "id": 1, "name": "Empty", "order": "rarity", "packs": packs, "cards": [] },
+        "settings": { "seats": 2, "by": "random", "how": "dealt", "order": "snake" },
+    });
+    let made = eval(&host, &post("/api/drafts", body)).await;
+    let draft = made["draft"].as_str().unwrap();
+    let joined = eval(
+        &friend,
+        &post(&format!("/api/drafts/{draft}/join"), json!({})),
+    )
+    .await;
+    assert_eq!(joined["over"], true);
+
+    visit(&host, format!("{front}/{draft}").as_str()).await;
+    tap(&host, "#app [data-see]").await;
+    until(&host, &counts(".deckc", 2)).await;
+    let asked = "performance.getEntriesByType('resource').some((e) => e.name.endsWith('/api/me'))";
+    until(&host, asked).await;
+    assert_eq!(count(&host, ".handover, [data-keep]").await, 0);
+    let told = "document.querySelector('#app').textContent.includes('Only you see')";
+    assert_eq!(eval(&host, told).await, json!(false));
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn four_card_decks_fit_in_the_link_and_arrive_whole() {
+    let dd = deckdumpster::StandIn::start().await;
+    let live = serve().await;
+    let browser = live.browser().await;
+    let page = open(&browser, &format!("http://{}/draft", live.addr), DESKTOP).await;
+    // Forty printings to play and twenty left out, each id as long as a real one.
+    let cards = |seat: u32, from: u32, n: u32| -> Vec<Value> {
+        let card = |i| json!([format!("{seat:08}-0000-4000-8000-{i:012}"), "nonfoil", 1]);
+        (from..from + n).map(card).collect()
+    };
+    let long = "Zoë 🐉 Ōkami ".repeat(8);
+    let names = ["Ann", long.as_str(), "Chloë <b>&?#", "Дмитрий"];
+    let players: Vec<Value> = (0..4)
+        .map(|seat| {
+            json!({
+                "seat": seat, "name": names[seat as usize],
+                "main": cards(seat, 0, 40), "side": cards(seat, 40, 20),
+                "basics": { "W": 9, "U": 8 },
+            })
+        })
+        .collect();
+    let draft = json!({
+        "draft": "0123456789abcdef0123456789abcdef", "cube": 2, "kind": "quick",
+        // The last second of 2027-01-01 in UTC.
+        "made": 1_798_847_999, "players": players,
+    });
+    let js = format!(
+        "import('/page/draft/link.js').then((m) => m.link('{}', {draft}))",
+        dd.address
+    );
+    let link = eval(&page, &js).await;
+    let handed = dd.read_draft(link.as_str().unwrap()).unwrap();
+
+    let mut expected = draft.clone();
+    expected["v"] = json!(1);
+    expected["made"] = json!("2027-01-01");
+    for player in expected["players"].as_array_mut().unwrap() {
+        player["packs"] = json!([]);
+    }
+    // A name deckdumpster would refuse is cut to what it takes.
+    expected["players"][1]["name"] = json!(long.chars().take(60).collect::<String>());
+    assert_eq!(handed, expected);
+
+    // And the browser takes it there whole.
+    visit(&page, link.as_str().unwrap()).await;
+    assert_eq!(eval(&page, "location.href").await, link);
+}
+
 #[tokio::test]
 #[ignore = "needs Chrome: gate.sh runs it"]
 async fn the_start_page_leads_to_drafting_with_how_many_wait_unless_it_is_off() {
