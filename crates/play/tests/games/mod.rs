@@ -216,7 +216,7 @@ struct Game {
 }
 
 impl Game {
-    /// Starts a table at 40 life in the first browser, seats the others at its link, begins once
+    /// Starts a table in the first browser, seats the others at its link, begins once
     /// each has pasted a Commander list, and has the winner of the roll choose.
     async fn start(seats: Seat) -> Self {
         let dir = TempDir::new().unwrap();
@@ -238,7 +238,7 @@ impl Game {
 
         let ann = &pages[0];
         visit(ann, &format!("http://{}/", wires[0].addr)).await;
-        start_table(ann, 40).await;
+        start_table(ann).await;
         call(ann, NAMES[0]).await;
         let path = eval(ann, "location.pathname").await;
         for seat in 1..usize::from(seats) {

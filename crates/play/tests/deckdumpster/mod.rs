@@ -138,6 +138,10 @@ async fn deck(Path(id): Path<u32>, headers: HeaderMap) -> Response {
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
         let mut deck = json!({ "name": "A deck", "list": list });
+        // The types of those a deckdumpster that gives one gives.
+        if let Some(format) = [(2, "brawl"), (3, "commander")].iter().find(|f| f.0 == id) {
+            deck["format"] = json!(format.1);
+        }
         if id >= 20 {
             deck["half"] = json!(id != 23);
         }

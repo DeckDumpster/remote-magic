@@ -228,6 +228,7 @@ impl Server {
                 browsers: Vec::new(),
                 chosen_name: false,
                 joined: self.next_join(),
+                starter: false,
                 deck: None,
             });
             tokens.push((seat, token));
@@ -531,9 +532,6 @@ async fn create_table(
         Ok(name) => name.unwrap_or_else(|| place_name(0)),
         Err(said) => return (StatusCode::BAD_REQUEST, said).into_response(),
     };
-    if ![20, 40].contains(&req.life) {
-        return (StatusCode::BAD_REQUEST, "life must be 20 or 40").into_response();
-    }
     let id = server.inner.next_game_id.fetch_add(1, Ordering::SeqCst);
     let join_id = server.next_token(16);
     let seat_rec = SeatRecord {
@@ -543,12 +541,13 @@ async fn create_table(
         browsers: person.browser.into_iter().collect(),
         chosen_name: false,
         joined: server.next_join(),
+        starter: true,
         deck: None,
     };
     let sf = SeatsFile {
         id,
         join_id: join_id.clone(),
-        life: req.life,
+        life: opening::NO_DECK_LIFE,
         seats: vec![seat_rec],
         open_at: Some(server.inner.clock.now().as_secs()),
     };
@@ -708,6 +707,8 @@ async fn set_deck(
             Err(refused) => return refusal(refused),
         }
     };
+    // An empty second box is no second list.
+    let lists = req.lists.iter().filter(|l| !l.trim().is_empty()).count();
     let scryfall = server.inner.scryfall.clone();
     let read = tokio::task::spawn_blocking(move || read_lists(&scryfall, &req.lists)).await;
     let deck = match read {
@@ -720,7 +721,8 @@ async fn set_deck(
     if !room.is_latest_list(seat, number) {
         return (StatusCode::CONFLICT, "a newer list was sent").into_response();
     }
-    match room.set_deck(seat, Some(deck)) {
+    let life = opening::life(&deck, lists, req.format.as_deref());
+    match room.set_deck(seat, Some(deck), life) {
         Ok(()) => Json(summary).into_response(),
         Err(refused) => refusal(refused),
     }

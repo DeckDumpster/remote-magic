@@ -55,6 +55,20 @@ pub(crate) fn state(seats: &[SeatRecord], life: i32) -> State {
     state
 }
 
+/// The life a deck starts a table at: by its type, or without one by whether it has a commander.
+/// `lists` is how many lists made it, two being two half-decks.
+pub(crate) fn life(deck: &Deck, lists: usize, format: Option<&str>) -> i32 {
+    match (lists, format) {
+        (1, Some("commander")) => 40,
+        (1, Some("brawl")) => 25,
+        (1, None) if !deck.commanders.is_empty() => 40,
+        _ => NO_DECK_LIFE,
+    }
+}
+
+/// The life of a table whose starter has no deck.
+pub(crate) const NO_DECK_LIFE: i32 = 20;
+
 /// What a player is told of their own deck.
 pub(crate) fn summary(deck: &Deck) -> DeckSummary {
     let all = deck.commanders.iter().chain(&deck.cards);
