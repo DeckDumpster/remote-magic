@@ -5,11 +5,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use draft::Seat;
-use draft::packs::{self, Move};
-use serde::Serialize;
+use draft::booster;
+use draft::packs;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::cube::{self, Cube, Pack};
+use crate::cube::{self, Card, Cube, Pack};
 use crate::saved::{self, File, SeatRecord};
 use crate::{Caller, Drafter, Finished, KEPT_FOR, names};
 
@@ -23,6 +24,19 @@ pub(crate) type Refused = (u16, String);
 
 fn refused<T>(status: u16, said: &str) -> Result<T, Refused> {
     Err((status, said.to_string()))
+}
+
+pub(crate) enum StartSettings {
+    Packs(packs::Settings),
+    Booster(booster::Settings),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Move {
+    Lay(Vec<packs::Pack>),
+    Take(packs::Pack),
+    Pick(Vec<booster::CardId>),
 }
 
 struct Client {
@@ -54,12 +68,67 @@ struct CubeName<'a> {
     order: &'a str,
 }
 
-/// A seat's deck, once the draft is over.
+/// A seat's deck, once a pack draft is over.
 #[derive(Serialize)]
 pub(crate) struct Deck {
     seat: Seat,
     cards: u32,
     list: String,
+}
+
+/// One card as a booster or pick-2 seat sees it: only its face, never how many the cube holds.
+#[derive(Serialize)]
+struct DraftCard<'a> {
+    id: booster::CardId,
+    name: &'a str,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    cost: &'a str,
+    value: &'a serde_json::Number,
+    colors: &'a [String],
+    rarity: &'a str,
+    picture: &'a str,
+    back: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct SeatPool<'a> {
+    seat: Seat,
+    cards: Vec<DraftCard<'a>>,
+}
+
+#[derive(Serialize)]
+struct PacksSeen<'a> {
+    /// The packs the seat may know of.
+    packs: Vec<&'a Pack>,
+    /// Every deck, once the draft is over.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    decks: Vec<Deck>,
+    #[serde(flatten)]
+    rules: packs::View,
+}
+
+#[derive(Serialize)]
+struct BoosterSeen<'a> {
+    settings: booster::Settings,
+    round: u8,
+    pick: u8,
+    need: usize,
+    pass_to: Seat,
+    queued: usize,
+    booster: Vec<DraftCard<'a>>,
+    taken: Vec<DraftCard<'a>>,
+    progress: Vec<booster::SeatProgress>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pools: Vec<SeatPool<'a>>,
+    over: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum RulesSeen<'a> {
+    Packs(PacksSeen<'a>),
+    Booster(BoosterSeen<'a>),
 }
 
 /// What a seat is sent of its draft.
@@ -79,15 +148,10 @@ pub(crate) struct Seen<'a> {
     /// says the day.
     #[serde(skip_serializing_if = "Option::is_none")]
     made: Option<u64>,
-    /// The packs the seat may know of.
-    packs: Vec<&'a Pack>,
-    /// Every deck, once the draft is over.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    decks: Vec<Deck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<&'a str>,
     #[serde(flatten)]
-    rules: packs::View,
+    body: RulesSeen<'a>,
 }
 
 /// What someone with no seat is told: only what joining needs.
@@ -114,6 +178,9 @@ pub(crate) struct Listed {
     you: Vec<Seat>,
     started: bool,
     waiting: Vec<Seat>,
+    /// For booster and pick-2 drafts, how many boosters wait for the caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_boosters: Option<usize>,
     over: bool,
     deleted_at: u64,
 }
@@ -122,16 +189,6 @@ pub(crate) struct Room {
     pub number: u64,
     pub file: File,
     clients: HashMap<u64, Client>,
-}
-
-fn rules(file: &File) -> &packs::Draft {
-    let saved::Draft::Packs(draft) = &file.draft;
-    draft
-}
-
-fn rules_mut(file: &mut File) -> &mut packs::Draft {
-    let saved::Draft::Packs(draft) = &mut file.draft;
-    draft
 }
 
 fn public(file: &File) -> Vec<Public> {
@@ -143,7 +200,7 @@ fn public(file: &File) -> Vec<Public> {
 }
 
 fn is_full(file: &File) -> bool {
-    file.seats.len() == usize::from(rules(file).settings().seats)
+    file.seats.len() == usize::from(file.draft.players())
 }
 
 /// The seat this browser shows.
@@ -165,19 +222,19 @@ fn seats_held(file: &File, key: &str) -> Vec<Seat> {
 }
 
 /// The list of the packs `seat` has, and how many cards it asks for.
-fn deck_of(file: &File, seat: Seat) -> (u32, String) {
-    let taken = rules(file).view().taken;
+fn deck_of(file: &File, draft: &packs::Draft, seat: Seat) -> (u32, String) {
+    let taken = draft.view().taken;
     let mine = taken.iter().filter(|t| t.seat == seat);
     let packs = mine.filter_map(|t| file.cube.packs.iter().find(|p| p.id == t.pack));
     cube::list(&packs.collect::<Vec<_>>())
 }
 
-fn decks(file: &File) -> Vec<Deck> {
-    if !rules(file).is_over() {
+fn decks(file: &File, draft: &packs::Draft) -> Vec<Deck> {
+    if !draft.is_over() {
         return Vec::new();
     }
     let decks = file.seats.iter().map(|s| {
-        let (cards, list) = deck_of(file, s.seat);
+        let (cards, list) = deck_of(file, draft, s.seat);
         Deck {
             seat: s.seat,
             cards,
@@ -187,13 +244,64 @@ fn decks(file: &File) -> Vec<Deck> {
     decks.collect()
 }
 
+fn draft_card<'a>(cards: &'a [Card], dealt: booster::Card) -> DraftCard<'a> {
+    let card = &cards[dealt.card];
+    DraftCard {
+        id: dealt.id,
+        name: &card.name,
+        kind: &card.kind,
+        cost: &card.cost,
+        value: &card.value,
+        colors: &card.colors,
+        rarity: &card.rarity,
+        picture: &card.picture,
+        back: card.back.as_deref(),
+    }
+}
+
 fn seen(file: &File, you: Seat) -> Seen<'_> {
-    let draft = rules(file);
-    let known = draft.known_to(you);
-    let packs = file.cube.packs.iter().filter(|p| known.contains(&p.id));
+    let body = match &file.draft {
+        saved::Draft::Packs(draft) => {
+            let known = draft.known_to(you);
+            let packs = file.cube.packs.iter().filter(|p| known.contains(&p.id));
+            RulesSeen::Packs(PacksSeen {
+                packs: packs.collect(),
+                decks: decks(file, draft),
+                rules: draft.view(),
+            })
+        }
+        saved::Draft::Booster(draft) => {
+            let view = draft.view(you);
+            let cards = &file.cube.cards;
+            let map =
+                |list: Vec<booster::Card>| list.into_iter().map(|c| draft_card(cards, c)).collect();
+            let pools = view
+                .pools
+                .into_iter()
+                .enumerate()
+                .map(|(seat, pool)| SeatPool {
+                    seat: seat as Seat,
+                    cards: map(pool),
+                })
+                .collect();
+            RulesSeen::Booster(BoosterSeen {
+                settings: view.settings,
+                round: view.round,
+                pick: view.pick,
+                need: view.need,
+                pass_to: view.pass_to,
+                queued: view.queued,
+                booster: map(view.booster),
+                taken: map(view.taken),
+                progress: view.progress,
+                pools,
+                over: view.over,
+            })
+        }
+    };
     Seen {
         draft: &file.id,
-        kind: "packs",
+        kind: file.draft.kind_name(),
         cube: CubeName {
             id: file.cube.id,
             name: &file.cube.name,
@@ -201,15 +309,13 @@ fn seen(file: &File, you: Seat) -> Seen<'_> {
         },
         you,
         seats: public(file),
-        players: draft.settings().seats,
-        started: draft.is_started(),
-        waiting: draft.waiting(),
+        players: file.draft.players(),
+        started: file.draft.is_started(),
+        waiting: file.draft.waiting(),
         deleted_at: file.touched + KEPT_FOR,
-        made: (you == 0 && draft.is_over()).then_some(file.made),
-        packs: packs.collect(),
-        decks: decks(file),
+        made: (you == 0 && file.draft.is_over()).then_some(file.made),
         next: file.next.as_deref(),
-        rules: draft.view(),
+        body,
     }
 }
 
@@ -228,14 +334,24 @@ fn message(file: &File, seat: Seat) -> String {
 pub(crate) fn start(
     id: String,
     cube: Cube,
-    settings: packs::Settings,
+    settings: StartSettings,
     name: Option<String>,
     caller: &Caller,
     seed: u64,
     now: Duration,
 ) -> Result<File, Refused> {
-    let packs = cube.packs.iter().map(|p| p.id).collect();
-    let draft = packs::Draft::new(settings, packs, seed).map_err(|said| (400, said))?;
+    let draft = match settings {
+        StartSettings::Packs(settings) => {
+            let packs = cube.packs.iter().map(|p| p.id).collect();
+            let draft = packs::Draft::new(settings, packs, seed).map_err(|said| (400, said))?;
+            saved::Draft::Packs(draft)
+        }
+        StartSettings::Booster(settings) => {
+            let pool = cube.booster_pool();
+            let draft = booster::Draft::new(settings, &pool, seed).map_err(|said| (400, said))?;
+            saved::Draft::Booster(draft)
+        }
+    };
     let host = SeatRecord {
         seat: 0,
         name: name.unwrap_or_else(|| names::place_name(0)),
@@ -249,7 +365,7 @@ pub(crate) fn start(
         made: now.as_secs(),
         cube,
         seats: vec![host],
-        draft: saved::Draft::Packs(draft),
+        draft,
         next: None,
     })
 }
@@ -276,7 +392,7 @@ impl Room {
 
     /// Whether the draft waits for a seat of the account or browser `key`.
     pub fn waits_for(&self, key: &str) -> bool {
-        let waiting = rules(&self.file).waiting();
+        let waiting = self.file.draft.waiting();
         seats_held(&self.file, key)
             .iter()
             .any(|seat| waiting.contains(seat))
@@ -285,14 +401,17 @@ impl Room {
     /// Every player's deck, for the caller who has a seat, once the draft is over.
     pub fn finished(&self, caller: &Caller) -> Result<Finished, Refused> {
         let you = self.seat_of(caller)?;
-        if !rules(&self.file).is_over() {
+        if !self.file.draft.is_over() {
             return refused(409, "the draft is not over");
         }
+        let saved::Draft::Packs(draft) = &self.file.draft else {
+            return refused(409, "this draft has no built decks yet");
+        };
         let players = self.file.seats.iter().map(|s| Drafter {
             seat: s.seat,
             name: s.name.clone(),
             person: s.person.clone(),
-            list: deck_of(&self.file, s.seat).1,
+            list: deck_of(&self.file, draft, s.seat).1,
         });
         Ok(Finished {
             you,
@@ -312,13 +431,23 @@ impl Room {
         if self.seat_of(caller)? != 0 {
             return refused(403, "only the host can start it again");
         }
-        let was = rules(&self.file);
-        if !was.is_over() {
+        if !self.file.draft.is_over() {
             return refused(409, "the draft is not over");
         }
-        let packs = self.file.cube.packs.iter().map(|p| p.id).collect();
-        let mut draft =
-            packs::Draft::new(was.settings(), packs, seed).map_err(|said| (400, said))?;
+        let mut draft = match &self.file.draft {
+            saved::Draft::Packs(was) => {
+                let packs = self.file.cube.packs.iter().map(|p| p.id).collect();
+                let draft =
+                    packs::Draft::new(was.settings(), packs, seed).map_err(|said| (400, said))?;
+                saved::Draft::Packs(draft)
+            }
+            saved::Draft::Booster(was) => {
+                let pool = self.file.cube.booster_pool();
+                let draft =
+                    booster::Draft::new(was.settings(), &pool, seed).map_err(|said| (400, said))?;
+                saved::Draft::Booster(draft)
+            }
+        };
         draft.fill();
         let seats = self.file.seats.iter().map(|s| SeatRecord {
             // Each other player's browser is new to the draft until they come to it.
@@ -337,7 +466,7 @@ impl Room {
             made: now.as_secs(),
             cube: self.file.cube.clone(),
             seats: seats.collect(),
-            draft: saved::Draft::Packs(draft),
+            draft,
             next: None,
         })
     }
@@ -354,12 +483,11 @@ impl Room {
     }
 
     pub fn door(&self, caller: &Caller) -> Door<'_> {
-        let draft = rules(&self.file);
         Door {
             draft: &self.file.id,
             seats: public(&self.file),
-            players: draft.settings().seats,
-            started: draft.is_started(),
+            players: self.file.draft.players(),
+            started: self.file.draft.is_started(),
             you: None,
             held: seats_held(&self.file, &caller.key),
         }
@@ -367,17 +495,23 @@ impl Room {
 
     pub fn listed(&self, caller: &Caller) -> Option<Listed> {
         let you = seats_held(&self.file, &caller.key);
-        let draft = rules(&self.file);
+        let waiting_boosters = match &self.file.draft {
+            saved::Draft::Packs(_) => None,
+            saved::Draft::Booster(draft) => {
+                Some(you.iter().map(|&seat| draft.waiting_boosters(seat)).sum())
+            }
+        };
         (!you.is_empty()).then(|| Listed {
             draft: self.file.id.clone(),
-            kind: "packs",
+            kind: self.file.draft.kind_name(),
             cube: self.file.cube.name.clone(),
             seats: public(&self.file),
-            players: draft.settings().seats,
+            players: self.file.draft.players(),
             you,
-            started: draft.is_started(),
-            waiting: draft.waiting(),
-            over: draft.is_over(),
+            started: self.file.draft.is_started(),
+            waiting: self.file.draft.waiting(),
+            waiting_boosters,
+            over: self.file.draft.is_over(),
             deleted_at: self.file.touched + KEPT_FOR,
         })
     }
@@ -448,7 +582,7 @@ impl Room {
                 };
                 next.seats.insert(at, record);
                 if is_full(&next) {
-                    rules_mut(&mut next).fill();
+                    next.draft.fill();
                 }
                 seat
             }
@@ -459,11 +593,10 @@ impl Room {
 
     /// Whether `seat` may be given up: only while it has made no move.
     fn may_vacate(&self, seat: Seat) -> Result<(), Refused> {
-        let draft = rules(&self.file);
-        if draft.is_over() {
+        if self.file.draft.is_over() {
             return refused(409, "the draft is over");
         }
-        if draft.has_moved(seat) {
+        if self.file.draft.has_moved(seat) {
             return refused(409, "that seat has made a move");
         }
         Ok(())
@@ -472,7 +605,7 @@ impl Room {
     fn vacate(&mut self, dir: &Path, seat: Seat, now: Duration) -> Result<(), Refused> {
         let mut next = self.file.clone();
         next.seats.retain(|s| s.seat != seat);
-        rules_mut(&mut next).vacate();
+        next.draft.vacate();
         self.save(dir, next, now)
     }
 
@@ -521,9 +654,19 @@ impl Room {
         now: Duration,
     ) -> Result<(), Refused> {
         let mut next = self.file.clone();
-        rules_mut(&mut next)
-            .apply(seat, made)
-            .map_err(|why| (409, why.to_string()))?;
+        let applied = match (&mut next.draft, made) {
+            (saved::Draft::Packs(draft), Move::Lay(packs)) => draft
+                .apply(seat, &packs::Move::Lay(packs.clone()))
+                .map_err(|why| (409, why.to_string())),
+            (saved::Draft::Packs(draft), Move::Take(pack)) => draft
+                .apply(seat, &packs::Move::Take(*pack))
+                .map_err(|why| (409, why.to_string())),
+            (saved::Draft::Booster(draft), Move::Pick(ids)) => draft
+                .apply(seat, &booster::Move::Pick(ids.clone()))
+                .map_err(|why| (409, why.to_string())),
+            _ => return refused(400, "that move is not for this draft"),
+        };
+        applied?;
         self.save(dir, next, now)
     }
 

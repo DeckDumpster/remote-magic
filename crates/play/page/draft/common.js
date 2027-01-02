@@ -33,24 +33,74 @@ export async function player() {
   } catch {}
 }
 
-// Puts `html` in `into`, keeping the keyboard where it was: elements are known by `data-key`.
+// A browser makes no click of a press whose button is replaced before the release, so what would
+// replace the one pressed waits until then.
+let down = null, letGo = 0;
+const waiting = new Map();
+
+// Puts `html` in `into`, keeping the keyboard where it was, elements being known by `data-key`, and
+// each row of columns where it was scrolled to.
 export function put(into, html) {
+  if (down && into.contains(down)) return void waiting.set(into, html);
+  waiting.delete(into);
+  paint(into, html);
+}
+
+function paint(into, html) {
   if (into.painted === html) return;
   const held = into.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+  const scrolls = [...into.querySelectorAll(".mine")].map((m) => m.scrollLeft);
   into.innerHTML = into.painted = html;
+  into.querySelectorAll(".mine").forEach((m, i) => (m.scrollLeft = scrolls[i] ?? 0));
   if (held !== undefined) into.querySelector(`[data-key="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
 }
 
-const RARITY = ["common", "uncommon", "rare", "special", "mythic", "bonus"];
-const basic = (card) => /\bBasic\b.*\bLand\b/.test(card.type);
+function release() {
+  clearTimeout(letGo);
+  down = null;
+  for (const [into, html] of waiting) paint(into, html);
+  waiting.clear();
+}
 
-// A pack's picture: the art of its rarest card that is not a basic land, the first listed of those.
-export function art(pack) {
+addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0) return;
+  clearTimeout(letGo);
+  down = event.target.closest?.("button") ?? null;
+  if (!down) release();
+}, true);
+// After the click's own handlers. A finger's click comes a moment after its lift, and some presses
+// make none.
+addEventListener("click", release);
+for (const end of ["pointerup", "pointercancel"]) {
+  addEventListener(end, () => down && (letGo = setTimeout(release, 300)), true);
+}
+
+const RARITY = ["common", "uncommon", "rare", "special", "mythic", "bonus"];
+export const basic = (card) => /\bBasic\b.*\bLand\b/.test(card.type);
+
+// The art of the rarest card in `cards` that is not a basic land, the first listed of those.
+export function artCards(cards) {
   let best = null;
-  for (const card of pack.cards) {
+  for (const card of cards) {
     if (card.picture && !basic(card) && (!best || RARITY.indexOf(card.rarity) > RARITY.indexOf(best.rarity))) best = card;
   }
   return best ? picture(best.picture.replace("/normal/", "/art_crop/")) : "";
+}
+
+// A pack's picture.
+export const art = (pack) => artCards(pack.cards);
+
+// How many boosters a cube's loose cards can make: the least of commons / 11, uncommons / 3, and
+// rares and mythics together, rounded down, excluding basic lands and other rarities.
+export function maxBoosters(cards) {
+  let commons = 0, uncommons = 0, rares = 0;
+  for (const card of cards) {
+    if (!card.deal || basic(card)) continue;
+    if (card.rarity === "common") commons += card.deal;
+    else if (card.rarity === "uncommon") uncommons += card.deal;
+    else if (card.rarity === "rare" || card.rarity === "mythic") rares += card.deal;
+  }
+  return Math.min(Math.floor(commons / 11), Math.floor(uncommons / 3), rares);
 }
 
 export const art_of = (pack) => {

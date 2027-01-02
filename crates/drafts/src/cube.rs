@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
+use draft::booster::{Entry, Rarity};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
@@ -68,6 +69,14 @@ pub(crate) fn list(packs: &[&Pack]) -> (u32, String) {
     (count, text)
 }
 
+/// Whether a card's type line is a basic land (on its front face, before any subtype dash).
+pub(crate) fn is_basic_land(kind: &str) -> bool {
+    let front = kind.split("//").next().unwrap_or(kind);
+    let types = front.split(['\u{2014}', '-']).next().unwrap_or(front);
+    let has = |word| types.split_whitespace().any(|w| w == word);
+    has("Basic") && has("Land")
+}
+
 impl Cube {
     /// Whether what has the form of a cube also holds together as one.
     pub fn check(&self) -> Result<(), &'static str> {
@@ -80,5 +89,31 @@ impl Cube {
             return Err("the cube deals more copies of a card than it holds");
         }
         Ok(())
+    }
+
+    /// The loose cards (`cards`, not those in `packs`) that may be dealt into boosters: only
+    /// `deal` copies, only the four booster rarities, and no basic lands.
+    pub(crate) fn booster_pool(&self) -> Vec<Entry> {
+        self.cards
+            .iter()
+            .enumerate()
+            .filter_map(|(index, card)| {
+                if card.deal == 0 || is_basic_land(&card.kind) {
+                    return None;
+                }
+                let rarity = match card.rarity.as_str() {
+                    "common" => Rarity::Common,
+                    "uncommon" => Rarity::Uncommon,
+                    "rare" => Rarity::Rare,
+                    "mythic" => Rarity::Mythic,
+                    _ => return None,
+                };
+                Some(Entry {
+                    card: index,
+                    rarity,
+                    copies: card.deal,
+                })
+            })
+            .collect()
     }
 }

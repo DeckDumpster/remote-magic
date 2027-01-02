@@ -258,6 +258,12 @@ async fn a_cube_says_why_it_cannot_be_drafted_and_so_does_a_deckdumpster() {
     let page = open(&browsers[0], &list, DESKTOP).await;
     // Cubes with no packs are left out, and a picture is of the rarest card that is no basic land.
     until(&page, &counts(".cube", 2)).await;
+    let body = eval(&page, "document.querySelector('#app').textContent").await;
+    let body = body.as_str().unwrap();
+    assert!(
+        !body.contains("Booster draft") && !body.contains("Pick-2"),
+        "{body}"
+    );
     until(&page, &says(".cube", "10 packs of 20")).await;
     let art =
         "document.querySelector('.cube i').style.backgroundImage.includes('art_crop/1-angel')";
@@ -878,4 +884,383 @@ async fn the_start_page_leads_to_drafting_with_how_many_wait_unless_it_is_off() 
     // The boxes for a deck show once the page has heard of itself, which is when the link would.
     until(&page, &there("#lobby .choose:not([hidden])")).await;
     assert_eq!(count(&page, ".drafting").await, 0);
+}
+
+/// A loose-card cube for browser tests, with enough cards for 2..4 players × 3 boosters and both
+/// single-faced and double-faced cards across costs and colours.
+fn card_cube_json() -> Value {
+    let mut cards = Vec::new();
+    let mut idx = 0usize;
+    let mut push = |rarity: &str, count: usize| {
+        for _ in 0..count {
+            idx += 1;
+            let dfc = idx % 3 == 0;
+            let is_land = rarity == "common" && idx % 17 == 0;
+            let kind = if is_land {
+                "Land"
+            } else if dfc {
+                "Creature — Human // Creature — Insect"
+            } else {
+                "Creature — Human"
+            };
+            let value = if is_land { 0 } else { (idx % 7) as u64 };
+            let back = if dfc {
+                json!(format!("https://cards.example/back/{idx}.jpg"))
+            } else {
+                Value::Null
+            };
+            let colors = if is_land {
+                json!([])
+            } else {
+                let color = ["W", "U", "B", "R", "G"][idx % 5];
+                json!([color])
+            };
+            cards.push(json!({
+                "printing": format!("card-{idx}"),
+                "finish": "nonfoil",
+                "count": 1,
+                "deal": 1,
+                "name": format!("Card {idx}"),
+                "set": "isd",
+                "number": idx.to_string(),
+                "rarity": rarity,
+                "type": kind,
+                "cost": format!("{{{value}}}"),
+                "value": value,
+                "colors": colors,
+                "picture": format!("https://cards.example/normal/{idx}.jpg"),
+                "back": back,
+            }));
+        }
+    };
+    push("common", 140);
+    push("uncommon", 40);
+    push("rare", 12);
+    push("mythic", 4);
+    json!({
+        "id": 3,
+        "name": "Innistrad",
+        "order": "rarity",
+        "packs": [],
+        "cards": cards,
+    })
+}
+
+/// Starts a booster or pick-2 draft directly via `/api/drafts` from `page` (since both kinds are
+/// hidden on `/draft` until #80), visits its page, and returns its link.
+async fn start_card_draft(
+    page: &Page,
+    at: SocketAddr,
+    kind: &str,
+    seats: u8,
+    boosters: u8,
+) -> String {
+    visit(page, format!("http://{at}/draft").as_str()).await;
+    until(page, &there("#app")).await;
+    let body = json!({
+        "cube": card_cube_json(),
+        "kind": kind,
+        "settings": { "seats": seats, "boosters": boosters },
+        "name": "Ann of Dumpster",
+    });
+    let js = format!(
+        r#"(async () => {{
+            const r = await fetch('/api/drafts', {{
+                method: 'POST',
+                headers: {{ 'content-type': 'application/json' }},
+                body: JSON.stringify({body}),
+            }});
+            if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+            return (await r.json()).draft;
+        }})()"#
+    );
+    let draft_id = eval(page, &js).await;
+    let link = format!("http://{at}/draft/{}", draft_id.as_str().unwrap());
+    visit(page, link.as_str()).await;
+    until(page, &there(".seats")).await;
+    link
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open() {
+    let (_dd, live, browsers) = drafting(2).await;
+    let ann = open(
+        &browsers[0],
+        &format!("http://{}/draft", live.addr),
+        DESKTOP,
+    )
+    .await;
+    let link = start_card_draft(&ann, live.addr, "pick2", 2, 3).await;
+    let bo = open(&browsers[1], &link, DESKTOP).await;
+
+    // Both seats filled: each sees a 15-card booster and 1 booster waiting.
+    for page in [&ann, &bo] {
+        until(page, &counts(".cards.open .cardb", 15)).await;
+        until(page, &says(".bar2", "Take 2 cards")).await;
+        until(page, &says(".bar2", "1 booster waiting")).await;
+        until(page, &there("#app [data-pick]:disabled")).await;
+    }
+
+    // Even in pick-2 (wider confirm button), all 15 cards and confirm fit on a phone screen.
+    bo.execute(SetDeviceMetricsOverrideParams::new(
+        PHONE[0], PHONE[1], 1.0, false,
+    ))
+    .await
+    .unwrap();
+    until(&bo, "innerWidth === 390").await;
+    eval(&bo, "scrollTo(0, 0)").await;
+    assert_eq!(eval(&bo, NARROW).await, json!(true));
+    assert_eq!(number(&bo, &on_screen(".cards.open .cardb")).await, 15);
+    assert_eq!(number(&bo, &on_screen("#app [data-pick]")).await, 1);
+    bo.execute(SetDeviceMetricsOverrideParams::new(
+        DESKTOP[0], DESKTOP[1], 1.0, false,
+    ))
+    .await
+    .unwrap();
+    until(&bo, "innerWidth === 1280").await;
+
+    // Hovering a double-faced card shows both faces large, and clicking still chooses it.
+    eval(&ann, "window.peekWait = 50").await;
+    point(&ann, ".cards.open .cardb[data-back]").await;
+    until(&ann, "!document.querySelector('#peek').hidden").await;
+    assert_eq!(count(&ann, "#peek.two .card").await, 2);
+    assert_eq!(
+        eval(
+            &ann,
+            "getComputedStyle(document.querySelector('#peek')).pointerEvents"
+        )
+        .await,
+        json!("none")
+    );
+    tap(&ann, ".cards.open .cardb[data-back]").await;
+    until(&ann, "document.querySelector('#peek').hidden").await;
+    until(&ann, &counts(".cards.open .cardb.held", 1)).await;
+
+    // Choosing a third card when 2 are already chosen drops the first.
+    let first = eval(
+        &ann,
+        "document.querySelector('.cards.open .cardb.held').dataset.hold",
+    )
+    .await;
+    let first = first.as_str().unwrap().to_string();
+    tap(&ann, ".cards.open .cardb:not(.held)").await;
+    until(&ann, &counts(".cards.open .cardb.held", 2)).await;
+    until(&ann, &says("#app [data-pick]", "Take these (2 of 2)")).await;
+    tap(&ann, ".cards.open .cardb:not(.held)").await;
+    until(&ann, &counts(".cards.open .cardb.held", 2)).await;
+    assert_eq!(
+        eval(
+            &ann,
+            &format!("document.querySelector('.cards.open [data-hold=\"{first}\"]').classList.contains('held')")
+        )
+        .await,
+        json!(false)
+    );
+
+    // Confirm pick 1 for Ann: Ann now waits for others while seeing her 2 cards by cost,
+    // and Bo now has 2 boosters waiting.
+    tap(&ann, "#app [data-pick]:not(:disabled)").await;
+    until(&ann, &says(".turn", "Waiting for the others")).await;
+    assert_eq!(count(&ann, ".cards.open").await, 0);
+    until(&ann, &says("#app", "Your cards, by cost · 2")).await;
+    assert_eq!(count(&ann, ".mine .cardb").await, 2);
+    until(&bo, &says(".bar2", "2 boosters waiting")).await;
+
+    // Drafts under way shows how many boosters wait for Bo.
+    let bo_list = open(
+        &browsers[1],
+        &format!("http://{}/draft", live.addr),
+        DESKTOP,
+    )
+    .await;
+    until(&bo_list, &says(".drafts .under", "Innistrad, Pick-2")).await;
+    until(
+        &bo_list,
+        &says(".drafts .under .mine", "2 boosters waiting"),
+    )
+    .await;
+    bo_list.close().await.unwrap();
+
+    // Finish the rest of the pick-2 draft, alternating players taking all waiting boosters.
+    let pick_all = async |page: &Page| loop {
+        let has_booster = eval(
+            page,
+            "document.querySelectorAll('.cards.open .cardb').length",
+        )
+        .await;
+        if has_booster.as_i64().unwrap_or(0) == 0 {
+            break;
+        }
+        let need = eval(
+            page,
+            "document.querySelector('.turn')?.textContent.includes('2') ? 2 : 1",
+        )
+        .await
+        .as_i64()
+        .unwrap();
+        let before = eval(
+            page,
+            "[...document.querySelectorAll('.cards.open .cardb')].map((b) => b.dataset.hold).join(',')",
+        )
+        .await;
+        for _ in 0..need {
+            tap(page, ".cards.open .cardb:not(.held)").await;
+        }
+        tap(page, "#app [data-pick]:not(:disabled)").await;
+        until(
+            page,
+            &format!(
+                "[...document.querySelectorAll('.cards.open .cardb')].map((b) => b.dataset.hold).join(',') !== `{}`",
+                before.as_str().unwrap()
+            ),
+        )
+        .await;
+    };
+
+    let mut turn = 1usize;
+    let pages = [&ann, &bo];
+    let mut saw_early_finish = false;
+    loop {
+        if eval(
+            &ann,
+            "document.querySelector('h1')?.textContent === 'Everyone is done'",
+        )
+        .await
+            == json!(true)
+        {
+            break;
+        }
+        pick_all(pages[turn]).await;
+        if eval(
+            &bo,
+            "document.querySelector('.turn')?.textContent === 'You finished drafting'",
+        )
+        .await
+            == json!(true)
+        {
+            saw_early_finish = true;
+            until(&bo, &says("#app", "Waiting for Ann of Dumpster")).await;
+            until(&bo, &says("#app", "Your cards, by cost · 45")).await;
+            assert_eq!(count(&bo, ".pool").await, 0);
+        }
+        turn = 1 - turn;
+    }
+    assert!(saw_early_finish, "Bo should finish before Ann's last pick");
+
+    // Once all are done, everyone sees every player's 45 cards and no Take it to the table button.
+    for page in [&ann, &bo] {
+        until(page, &says("h1", "Everyone is done")).await;
+        until(page, &counts(".pool", 2)).await;
+        assert_eq!(count(page, "[data-pool=\"0\"] .cardb").await, 45);
+        assert_eq!(count(page, "[data-pool=\"1\"] .cardb").await, 45);
+        assert_eq!(count(page, "#app [data-table]").await, 0);
+        assert_eq!(eval(page, NARROW).await, json!(true));
+    }
+}
+
+/// Counts in `window.told` the drafts a page's socket has given it.
+const TOLD: &str = "window.told = 0; const Real = WebSocket; window.WebSocket = class extends Real { set onmessage(f) { super.onmessage = f && ((e) => { f(e); if (JSON.parse(e.data).type === 'draft') window.told++; }); } };";
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn a_press_on_a_card_chooses_it_though_the_page_changes_before_the_release() {
+    use DispatchMouseEventType::{MouseMoved, MousePressed, MouseReleased};
+    let (_dd, live, browsers) = drafting(2).await;
+    let ann = browsers[0].new_page("about:blank").await.unwrap();
+    ann.evaluate_on_new_document(TOLD).await.unwrap();
+    let link = start_card_draft(&ann, live.addr, "pick2", 2, 3).await;
+    let bo = open(&browsers[1], &link, DESKTOP).await;
+    until(&ann, &says(".bar2", "1 booster waiting")).await;
+    until(&bo, &counts(".cards.open .cardb", 15)).await;
+
+    // Its picture goes, as one that does not come does.
+    let card = ".cards.open .cardb";
+    let picture =
+        format!("document.querySelector(`{card} .card`).appendChild(new Image()).id = 'pressed'");
+    eval(&ann, &picture).await;
+    let at = centre(&ann, card).await;
+    mouse(&ann, MouseMoved, at, false, 0).await;
+    mouse(&ann, MousePressed, at, true, 0).await;
+    eval(&ann, "document.querySelector('#pressed').remove()").await;
+    mouse(&ann, MouseReleased, at, false, 0).await;
+    until(&ann, &counts(".cards.open .cardb.held", 1)).await;
+
+    // A friend's pick changes how many boosters wait.
+    let at = centre(&ann, ".cards.open .cardb:not(.held)").await;
+    mouse(&ann, MouseMoved, at, false, 0).await;
+    mouse(&ann, MousePressed, at, true, 0).await;
+    let told = number(&ann, "window.told").await;
+    tap(&bo, ".cards.open .cardb:not(.held)").await;
+    tap(&bo, ".cards.open .cardb:not(.held)").await;
+    tap(&bo, "#app [data-pick]:not(:disabled)").await;
+    until(&ann, &format!("window.told > {told}")).await;
+    mouse(&ann, MouseReleased, at, false, 0).await;
+    until(&ann, &counts(".cards.open .cardb.held", 2)).await;
+    until(&ann, &says(".bar2", "2 boosters waiting")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn on_a_phone_all_fifteen_cards_fit_in_four_columns_with_confirm_in_view_and_touch_hold_peeks()
+ {
+    let (_dd, live, browsers) = drafting(2).await;
+    let ann = open(&browsers[0], &format!("http://{}/draft", live.addr), PHONE).await;
+    let link = start_card_draft(&ann, live.addr, "booster", 2, 3).await;
+    let bo = open(&browsers[1], &link, PHONE).await;
+
+    until(&ann, &counts(".cards.open .cardb", 15)).await;
+    until(&ann, &says(".bar2", "Take 1 card")).await;
+    assert_eq!(eval(&ann, NARROW).await, json!(true));
+
+    // Four columns: the first four cards have four distinct x positions, and card 4 aligns with card 0.
+    let cols = eval(
+        &ann,
+        r#"(() => {
+            const xs = [...document.querySelectorAll('.cards.open .cardb')].slice(0, 5).map((e) => Math.round(e.getBoundingClientRect().left));
+            return new Set(xs.slice(0, 4)).size === 4 && Math.abs(xs[4] - xs[0]) <= 1;
+        })()"#,
+    )
+    .await;
+    assert_eq!(cols, json!(true));
+
+    // All 15 cards AND the confirm button are wholly inside the phone screen.
+    eval(&ann, "scrollTo(0, 0)").await;
+    assert_eq!(number(&ann, &on_screen(".cards.open .cardb")).await, 15);
+    assert_eq!(number(&ann, &on_screen("#app [data-pick]")).await, 1);
+
+    // Even when scrolled down, the sticky confirm button stays in view.
+    eval(&ann, "scrollTo(0, document.body.scrollHeight)").await;
+    assert_eq!(number(&ann, &on_screen("#app [data-pick]")).await, 1);
+    eval(&ann, "scrollTo(0, 0)").await;
+
+    // Touch hold on a double-faced card opens both faces large and lifting does NOT choose it;
+    // a quick tap DOES choose it.
+    ann.execute(SetTouchEmulationEnabledParams::new(true))
+        .await
+        .unwrap();
+    eval(&ann, "window.hold = 80").await;
+    let dfc = ".cards.open .cardb[data-back]";
+    let at = centre(&ann, dfc).await;
+    finger_down(&ann, at).await;
+    until(&ann, "!document.querySelector('#peek').hidden").await;
+    assert_eq!(count(&ann, "#peek.two .card").await, 2);
+    finger_up(&ann).await;
+    until(&ann, "document.querySelector('#peek').hidden").await;
+    assert_eq!(count(&ann, ".cards.open .cardb.held").await, 0);
+
+    // Quick tap chooses the card and enables Take it.
+    eval(&ann, "window.hold = 3600000").await;
+    finger_down(&ann, at).await;
+    finger_up(&ann).await;
+    until(&ann, &counts(".cards.open .cardb.held", 1)).await;
+    until(&ann, &there("#app [data-pick]:not(:disabled)")).await;
+
+    // Confirm and check phone layout when waiting for the others.
+    let btn = centre(&ann, "#app [data-pick]").await;
+    finger_down(&ann, btn).await;
+    finger_up(&ann).await;
+    until(&ann, &says(".turn", "Waiting for the others")).await;
+    assert_eq!(eval(&ann, NARROW).await, json!(true));
+    bo.close().await.unwrap();
 }
