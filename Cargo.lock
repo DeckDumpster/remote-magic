@@ -385,6 +385,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "draft"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "drafts"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "draft",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "dumpster-kit-oidc"
 version = "0.2.0"
 source = "git+https://github.com/DeckDumpster/dumpster-kit?tag=v0.2.0#e57f5333ac1c3a196778de500a0362084c431618"
@@ -1115,6 +1136,7 @@ dependencies = [
  "axum",
  "chromiumoxide",
  "deck",
+ "drafts",
  "dumpster-kit-oidc",
  "flate2",
  "futures-util",
@@ -1136,6 +1158,7 @@ dependencies = [
 name = "play-deploy"
 version = "0.1.0"
 dependencies = [
+ "drafts",
  "dumpster-kit-oidc",
  "flate2",
  "getrandom 0.4.4",

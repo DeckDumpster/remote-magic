@@ -458,6 +458,16 @@ async fn nothing_on_the_way_keeps_a_copy_of_any_answer() {
         assert_eq!(answer.header("cache-control"), kept, "signed out: {route}");
     }
 
+    // Drafting's answers.
+    let draft = create_draft(&site, &ann).await;
+    for path in ["/api/drafts".to_string(), format!("/api/drafts/{draft}")] {
+        let answer = get(site.addr, &path, &signed_in).await;
+        assert_eq!(
+            (answer.status, answer.header("cache-control")),
+            (200, NEVER.into())
+        );
+    }
+
     // The sign-in kit's own routes, and what no route answers.
     let others = [
         "/auth/login",
@@ -593,6 +603,96 @@ async fn leaving_gives_up_this_browsers_seat_and_no_other_of_the_account() {
     assert_eq!(info(&site, &second, &table).await.you, Some(1));
     // The free seat is taken again before the one that stayed.
     assert_eq!(seat(&site, &ann, &table, json!({})).await, 0);
+}
+
+/// A draft for two of a cube of four empty packs.
+fn new_draft() -> serde_json::Value {
+    let packs: Vec<_> = (1..=4)
+        .map(|id| json!({ "id": id, "name": "p", "description": "", "cards": [] }))
+        .collect();
+    json!({
+        "cube": { "id": 1, "name": "c", "order": "rarity", "packs": packs, "cards": [] },
+        "settings": { "seats": 2, "by": "random", "how": "order", "order": "snake" },
+    })
+}
+
+async fn create_draft(site: &Site, cookie: &str) -> String {
+    let headers = [("cookie", cookie)];
+    let made = post(site.addr, "/api/drafts", &headers, new_draft()).await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made: serde_json::Value = serde_json::from_str(&made.body).unwrap();
+    made["draft"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_draft_seat_is_its_accounts_and_other_people_and_sites_are_refused() {
+    let dir = TempDir::new().unwrap();
+    let site = Site::start(dir.path()).await;
+    let ann = site.sign_in("ann").await;
+    let draft = create_draft(&site, &ann).await;
+    let path = format!("/api/drafts/{draft}");
+    let join = format!("{path}/join");
+
+    assert_eq!(get(site.addr, &path, &[]).await.status, 303);
+    let signed_out = post(site.addr, "/api/drafts", &[], new_draft()).await;
+    assert_eq!(signed_out.status, 401);
+    let elsewhere = [("cookie", ann.as_str()), ("origin", "http://evil.example")];
+    let refused = post(site.addr, "/api/drafts", &elsewhere, new_draft()).await;
+    assert_eq!(refused.status, 403);
+    let refused = post(site.addr, &join, &elsewhere, json!({})).await;
+    assert_eq!(refused.status, 403);
+
+    // The account's other browser has no seat until it joins: it goes back, or takes another.
+    let second = site.sign_in("ann").await;
+    let told = get(site.addr, &path, &[("cookie", &second)]).await;
+    let told: serde_json::Value = serde_json::from_str(&told.body).unwrap();
+    assert_eq!((&told["you"], &told["held"]), (&json!(null), &json!([0])));
+    let another = post(site.addr, &join, &[("cookie", &second)], json!({})).await;
+    assert_eq!(another.status, 200, "{}", another.body);
+    let another: serde_json::Value = serde_json::from_str(&another.body).unwrap();
+    assert_eq!(another["you"], 1);
+
+    let bo = site.sign_in("bo").await;
+    let not_theirs = post(site.addr, &join, &[("cookie", &bo)], json!({ "seat": 0 })).await;
+    assert_eq!(not_theirs.status, 403);
+    // A restart keeps each browser its own seat.
+    let site = site.restart(dir.path(), |_| {}).await;
+    for (cookie, seat) in [(&ann, 0), (&second, 1)] {
+        let seen = get(site.addr, &path, &[("cookie", cookie)]).await;
+        let seen: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
+        assert_eq!(seen["you"], seat);
+        assert!(!seen.to_string().contains("account-"), "{seen}");
+    }
+}
+
+#[tokio::test]
+async fn the_check_fails_on_a_draft_that_cannot_be_read() {
+    let dir = TempDir::new().unwrap();
+    let site = Site::start(dir.path()).await;
+    let ann = site.sign_in("ann").await;
+    create_draft(&site, &ann).await;
+    assert_eq!(get(site.addr, "/healthz", &[]).await.status, 200);
+    let damaged = dir.path().join("drafts/00002.json");
+    std::fs::write(&damaged, "not a draft").unwrap();
+
+    let config = site.provider.config();
+    site.task.abort();
+    let _ = site.task.await;
+    let listener = tokio::net::TcpListener::from_std(site.port.try_clone().unwrap()).unwrap();
+    let (server, report) = Server::open(Config {
+        dir: dir.path().to_path_buf(),
+        sign_in: Some(SignIn::discover(config).await.unwrap()),
+        ..Config::default()
+    })
+    .unwrap();
+    assert_eq!((report.errors.len(), report.loaded_drafts), (1, 1));
+    tokio::spawn(server.serve(listener));
+    let check = get(site.addr, "/healthz", &[]).await;
+    assert_eq!(
+        (check.status, check.body.as_str()),
+        (503, "a draft can't be read")
+    );
+    assert_eq!(std::fs::read(&damaged).unwrap(), b"not a draft");
 }
 
 /// Every POST and the socket, from elsewhere and then from the site itself, as `who`.
