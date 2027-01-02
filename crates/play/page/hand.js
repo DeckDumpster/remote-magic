@@ -4,16 +4,30 @@ import { face, pile } from "./card.js";
 import { esc } from "./text.js";
 import { paint } from "./paint.js";
 
-// Places the raised row, as the hand rises, so that the card reached for stays under the pointer.
+// Places the raised row under the pointer: where the pointer is along the tucked row is where it is along the raised
+// one, which is wider than the screen may be. So every card can be reached, and the middle one is in the middle.
 // Worked from the tucked places: the slots may already be on their way.
-document.querySelector("#hand").addEventListener("pointerenter", (event) => {
-  const el = event.currentTarget, x = event.clientX - el.getBoundingClientRect().left, slots = [...el.children];
-  const px = (slot, name) => parseFloat(slot.style.getPropertyValue(name));
-  const slot = slots.findLast((s) => px(s, "--l0") <= x) ?? slots[0];
-  if (!slot) return;
-  const across = Math.max(0, Math.min(1, (x - px(slot, "--l0")) / px(slot, "--w0")));
-  el.shift = x - across * px(slot, "--w1") - px(slot, "--l1");
-  el.style.setProperty("--shift", `${el.shift}px`);
+const hand = document.querySelector("#hand");
+function follow(event) {
+  if (document.body.classList.contains("dragging")) return;
+  const px = (slot, name) => parseFloat(slot.style.getPropertyValue(name)), slots = [...hand.children], last = slots.at(-1);
+  if (!last) return;
+  const at = event.clientX - hand.getBoundingClientRect().left;
+  const x = Math.max(px(slots[0], "--l0"), Math.min(px(last, "--l0") + px(last, "--w0"), at));
+  const slot = slots.findLast((s) => px(s, "--l0") <= x);
+  hand.shift = x - ((x - px(slot, "--l0")) / px(slot, "--w0")) * px(slot, "--w1") - px(slot, "--l1");
+  hand.style.setProperty("--shift", `${hand.shift}px`);
+}
+// The row slides into place as it rises, and from then on keeps up with the pointer.
+let risen;
+hand.addEventListener("pointerenter", (event) => {
+  follow(event);
+  risen = setTimeout(() => hand.classList.add("risen"), 200);
+});
+hand.addEventListener("pointermove", follow);
+hand.addEventListener("pointerleave", () => {
+  clearTimeout(risen);
+  hand.classList.remove("risen");
 });
 
 export function drawHand(view, W) {
