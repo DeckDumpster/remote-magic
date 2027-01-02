@@ -725,26 +725,135 @@ async fn the_hand_rises_as_an_arc_around_the_card_reached_for() {
             }
         }
 
-        // Going on to the next card moves those two and no other.
-        if cards > 2 {
-            let slot = |n: usize| format!("#hand .slot:nth-child({n})");
-            let low = async |n: usize| Point {
-                y: f64::from(SCREEN[1]) - 20.0,
-                ..centre(&page, &slot(n)).await
-            };
-            page.move_mouse(low(2).await).await.unwrap();
-            until(&page, HAND_DONE).await;
-            let was = eval(&page, ARC).await;
-            page.move_mouse(low(3).await).await.unwrap();
-            until(&page, HAND_DONE).await;
-            let now = eval(&page, ARC).await;
-            for other in (0..cards).filter(|other| ![1, 2].contains(other)) {
-                assert_eq!(now[other], was[other], "{cards} cards: {other}");
-            }
-            assert_ne!(now[1], was[1]);
-            assert_ne!(now[2], was[2]);
-        }
         page.close().await.unwrap();
+    }
+}
+
+/// For each card of the hand: where what shows of it at rest begins, and the middle of the card,
+/// which is where that middle stands when it is the one up.
+const TUCKED: &str = "(() => { const h = document.querySelector('#hand'), x = h.getBoundingClientRect().x, all = [...h.children], px = (e, n) => parseFloat(e.style.getPropertyValue(n)); return all.map((e) => [x + px(e, '--l0'), x + px(e, '--l0') + px(all.at(-1), '--w0') / 2]); })()";
+
+/// Moves the pointer along the bottom edge, and says which card is then up and how all are drawn.
+async fn along(page: &Page, x: f64, height: u32) -> (usize, Value) {
+    let at = Point {
+        x,
+        y: f64::from(height) - 20.0,
+    };
+    page.move_mouse(at).await.unwrap();
+    let up = "[...document.querySelectorAll('#hand .slot')].findIndex((s) => s.matches(':hover'))";
+    let settled = format!(
+        "{HAND_DONE} && {up} >= 0 && document.querySelector('#hand .slot:hover.over') !== null"
+    );
+    until(page, &settled).await;
+    let [card, under]: [usize; 2] = serde_json::from_value(eval(page, &under(at)).await).unwrap();
+    assert_eq!(card, under, "at {x}");
+    assert_eq!(eval(page, POINTED).await, json!(true), "card {card} at {x}");
+    (card, eval(page, ARC).await)
+}
+
+/// Goes on from `x`, a pixel at a time towards `way`, until another card is up: where, and which.
+async fn next_up(page: &Page, mut x: f64, way: f64, height: u32) -> (f64, usize) {
+    let (first, _) = along(page, x, height).await;
+    for _ in 0..300 {
+        x += way;
+        let (card, _) = along(page, x, height).await;
+        if card != first {
+            return (x, card);
+        }
+    }
+    panic!("no card after {first}");
+}
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn the_raised_hand_moves_with_the_pointer_one_card_at_a_time() {
+    let live = serve().await;
+    let browser = live.browser().await;
+    let away = Point { x: 2.0, y: 2.0 };
+    for [width, height] in [[1440, 900], [1180, 820]] {
+        for cards in [1, 7, 12] {
+            let what = format!("{cards} cards at {width} by {height}");
+            let mut state = players(2);
+            add(&mut state, 0, Battlefield, "Swamp");
+            for _ in 0..cards {
+                add(&mut state, 0, Hand, "Boros Charm");
+            }
+            let table = live.table(state);
+            let page = open(&browser, live.url(&table, 0), [width, height]).await;
+            // The slide is as for rising; without it there is nothing to wait for at each step.
+            let less = MediaFeature::new("prefers-reduced-motion", "reduce");
+            let media = SetEmulatedMediaParams::builder().feature(less).build();
+            page.execute(media).await.unwrap();
+            until(&page, DRAWN).await;
+            let held = format!("document.querySelectorAll('#hand .hc').length === {cards}");
+            until(&page, &held).await;
+            until(&page, HAND_DONE).await;
+            let tucked: Vec<[f64; 2]> = serde_json::from_value(eval(&page, TUCKED).await).unwrap();
+            let [first, last] = [tucked[0], tucked[cards - 1]];
+
+            // In at one end and along to the other, both ways.
+            for (from, to, way) in [(first[0] + 10.0, last[1], 1.0), (last[1], first[1], -1.0)] {
+                page.move_mouse(away).await.unwrap();
+                hand_down(&page).await;
+                let mut x: f64 = from;
+                let (mut card, mut drawn) = along(&page, x, height).await;
+                let mut seen = vec![card];
+                while (to - x) * way > 0.0 {
+                    x += 2.0 * way;
+                    let (now, now_drawn) = along(&page, x, height).await;
+                    if now == card {
+                        assert_eq!(now_drawn, drawn, "{what}: card {card} at {x}");
+                        continue;
+                    }
+                    (card, drawn) = (now, now_drawn);
+                    seen.push(card);
+                    for x in [x - 2.0 * way, x, x - 2.0 * way, x] {
+                        let shaken = along(&page, x, height).await;
+                        assert_eq!(shaken, (card, drawn.clone()), "{what}: shaken at {x}");
+                    }
+                }
+                let mut each: Vec<usize> = (0..cards).collect();
+                if way < 0.0 {
+                    each.reverse();
+                }
+                assert_eq!(seen, each, "{what}");
+            }
+
+            // From the middle of a card, the next one is as far to the left as to the right.
+            let between = tucked.iter().enumerate().take(cards - 1).skip(1);
+            for (card, &[begins, middle]) in between {
+                page.move_mouse(away).await.unwrap();
+                hand_down(&page).await;
+                along(&page, begins + 10.0, height).await;
+                // Come to it from the card after, as one going along does.
+                let (beyond, after) = next_up(&page, middle, 1.0, height).await;
+                let (_, back) = next_up(&page, beyond, -1.0, height).await;
+                assert_eq!((after, back), (card + 1, card), "{what}");
+                let (right, _) = next_up(&page, middle, 1.0, height).await;
+                next_up(&page, right, -1.0, height).await;
+                let (left, before) = next_up(&page, middle, -1.0, height).await;
+                assert_eq!(before, card - 1, "{what}");
+                let [right, left] = [right - middle, middle - left];
+                assert!(
+                    (right - left).abs() <= 4.0,
+                    "{what}: card {card} gives way {left} to the left and {right} to the right"
+                );
+            }
+
+            if cards % 2 == 1 {
+                let half = cards / 2;
+                page.move_mouse(away).await.unwrap();
+                hand_down(&page).await;
+                along(&page, tucked[half][0] + 10.0, height).await;
+                let (card, _) = along(&page, tucked[half][1], height).await;
+                assert_eq!(card, half, "{what}");
+                let middle = "(() => { const r = document.querySelector('#hand .slot:hover .hc').getBoundingClientRect(); return r.x + r.width / 2; })()";
+                let middle = eval(&page, middle).await.as_f64().unwrap();
+                let off = middle - f64::from(width) / 2.0;
+                assert!(off.abs() <= 4.0, "{what}: {off} from the middle");
+            }
+            page.close().await.unwrap();
+        }
     }
 }
 
@@ -1093,26 +1202,36 @@ fn moved(before: &Places, after: &Places, card: &str, [dx, dy]: [f64; 2]) {
 /// apart: a machine that draws no frame in between leaves a card standing where it set out from.
 const HAND_STILL: &str = "document.getAnimations().every((a) => !a.effect.target.matches('.slot'))";
 
-/// Reaches for the hand until the card in it holds still under the pointer, and says where.
+/// Reaches into the hand for a card where it shows at rest, then goes to the middle of it, which is
+/// where that middle stands when it is the one up. Says where.
 async fn reach(page: &Page, name: &str) -> Point {
-    let low = Point {
-        x: f64::from(SIZE[0]) / 2.0,
+    // Away first: going along a raised hand brings up the nearest card, not the one seen.
+    let away = Point { x: 583.0, y: 20.0 };
+    mouse(page, DispatchMouseEventType::MouseMoved, away, false, 0).await;
+    hand_down(page).await;
+    let slot = format!("#hand .slot:has([aria-label=\"{name}\"])");
+    let nth = format!(
+        "[...document.querySelectorAll('#hand .slot')].indexOf(document.querySelector(`{slot}`))"
+    );
+    let nth = number(page, &nth).await as usize;
+    let tucked: Vec<[f64; 2]> = serde_json::from_value(eval(page, TUCKED).await).unwrap();
+    let [begins, middle] = tucked[nth];
+    let mut at = Point {
+        x: begins + 10.0,
         y: f64::from(SIZE[1]) - 20.0,
     };
-    mouse(page, DispatchMouseEventType::MouseMoved, low, false, 0).await;
-    let slot = format!("#hand .slot:has([aria-label=\"{name}\"])");
-    let mut was = Point { x: 0.0, y: 0.0 };
-    for _ in 0..10 {
-        until(page, HAND_STILL).await;
-        let at = centre(page, &slot).await;
-        if (at.x - was.x).abs() < 0.5 && (at.y - was.y).abs() < 0.5 {
-            return at;
-        }
-        // Moving there can open or shut the hand, and so move the card again.
+    let up = format!("!!document.querySelector(`{slot}.over:hover`)");
+    for _ in 0..2 {
         mouse(page, DispatchMouseEventType::MouseMoved, at, false, 0).await;
-        was = at;
+        until(page, &format!("{HAND_STILL} && {up}")).await;
+        at = Point {
+            x: middle,
+            ..centre(page, &slot).await
+        };
     }
-    panic!("{name} never held still under the pointer");
+    mouse(page, DispatchMouseEventType::MouseMoved, at, false, 0).await;
+    until(page, &format!("{HAND_STILL} && {up}")).await;
+    at
 }
 
 /// Drags one of your cards by what is given.
