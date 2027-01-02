@@ -212,4 +212,4 @@ ssh ubuntu-mini-0 'systemctl --user start play play-backup.timer'
 
 Everything is Rust, except the page: plain HTML, CSS and JavaScript modules with no build step.
 
-Magic: The Gathering is property of Wizards of the Coast. This is an unofficial fan project, and card pictures load from Scryfall.
+remote-magic is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.
