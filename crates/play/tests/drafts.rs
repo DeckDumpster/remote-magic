@@ -1067,6 +1067,7 @@ fn loose_cube(
             } else {
                 Value::Null
             };
+            let color = ["W", "U", "B", "R", "G"][idx % 5];
             cards.push(json!({
                 "printing": format!("p-{idx}"),
                 "finish": "nonfoil",
@@ -1079,7 +1080,7 @@ fn loose_cube(
                 "type": kind,
                 "cost": format!("{{{}}}", (idx % 6) + 1),
                 "value": (idx % 6) + 1,
-                "colors": [["W", "U", "B", "R", "G"][idx % 5]],
+                "colors": [color],
                 "picture": format!("https://cards.example/normal/{idx}.jpg"),
                 "back": back,
             }));

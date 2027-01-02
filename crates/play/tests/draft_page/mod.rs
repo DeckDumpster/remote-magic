@@ -909,6 +909,12 @@ fn card_cube_json() -> Value {
             } else {
                 Value::Null
             };
+            let colors = if is_land {
+                json!([])
+            } else {
+                let color = ["W", "U", "B", "R", "G"][idx % 5];
+                json!([color])
+            };
             cards.push(json!({
                 "printing": format!("card-{idx}"),
                 "finish": "nonfoil",
@@ -921,7 +927,7 @@ fn card_cube_json() -> Value {
                 "type": kind,
                 "cost": format!("{{{value}}}"),
                 "value": value,
-                "colors": if is_land { json!([]) } else { json!([["W", "U", "B", "R", "G"][idx % 5]]) },
+                "colors": colors,
                 "picture": format!("https://cards.example/normal/{idx}.jpg"),
                 "back": back,
             }));
