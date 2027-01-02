@@ -42,3 +42,10 @@ Asked for in issue #56; `mockup/round-2` on the branch `design/opening-hand-and-
 - **Every side is laid out alike.** A player's hand is in the middle of its edge and their cards in play in the middle below it: yours from the bottom, another's a fan of backs from the top with the count under its middle. Portrait, life and name are always at the left: yours at the bottom, another's at the top, as large as yours with two players and smaller on a narrow board.
 - **Rows are centred on the board.** A row, like your own hand, moves off the middle only as far as it must to stay clear of the portrait, the piles and the buttons. A board arranged by hand is left as it was put.
 - **Nothing of a side overlaps** with three or four players: a long name is cut short and the fan grows narrower. A strip keeps portrait, name, hand and piles from top to bottom.
+
+Asked for in issue #61; the mock-up does not show it.
+
+- **A finger plays as a mouse does**, on an iPad held sideways: a tap opens a card's menu, and a drag moves a card, out of the hand too. A touch the browser cancels puts what was dragged back where it was. A second finger is ignored.
+- **A finger held still on a card shows it large**, after a little under half a second, with the lines pointing shows: on a board, on the stack, on top of a pile and in your hand, also when the card is selected. Lifting closes it and does nothing else. Moving before then is a drag.
+- **The browser keeps its hands off the table.** No long-press menu, text selection, magnifier, scrolling or zooming starts there.
+- A mouse, a trackpad and a hovering pen are as before.
