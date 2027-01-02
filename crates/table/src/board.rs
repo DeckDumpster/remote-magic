@@ -77,7 +77,8 @@ pub(crate) fn put(state: &mut State, id: ObjectId, at: [f64; 2]) {
     }
 }
 
-/// Whether two cards can share one place: identical face-up lands or tokens with nothing tied to them.
+/// Whether two cards can share one place: face-up lands alike but for their printing, or identical
+/// tokens, with nothing tied to them.
 pub(crate) fn pile(state: &State, a: ObjectId, b: ObjectId) -> bool {
     let alone = |id: ObjectId| {
         let o = state.objects.get(&id)?;
@@ -92,6 +93,11 @@ pub(crate) fn pile(state: &State, a: ObjectId, b: ObjectId) -> bool {
             let mut o = o.clone();
             o.facts.remove(POSITION);
             o.facts.remove(crate::cards::FRESH);
+            // A land's printing: its pictures, and the card's id where it has no oracle id.
+            if o.kind != "token" {
+                o.facts.remove(crate::cards::PICTURES);
+                o.card = None;
+            }
             (o.links, o.place, o.controller) = (Vec::new(), 0, 0);
             o
         })

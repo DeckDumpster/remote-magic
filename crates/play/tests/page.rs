@@ -1359,7 +1359,16 @@ async fn a_click_opens_the_menu_and_shift_click_taps() {
 async fn each_card_of_a_spread_pile_is_handled_by_itself() {
     let live = serve().await;
     let browser = live.browser().await;
-    let table = live.table(dealt(4, true));
+    let mut state = dealt(4, true);
+    // No two basic lands are of one printing.
+    for (id, o) in &mut state.objects {
+        if ["Swamp", "Plains"].contains(&o.looks.name.as_str()) {
+            let art = format!("/pictures/{id}.jpg");
+            o.facts
+                .insert("pictures".into(), fact(json!({ "art": art })));
+        }
+    }
+    let table = live.table(state);
     let page = slow(&browser, live.url(&table, 0)).await;
     let pile = |name: &str| format!("{}:not(.fanned):not(.tapped)", card(name));
     let at = async |css: &str| centre(&page, css).await;
@@ -1383,6 +1392,8 @@ async fn each_card_of_a_spread_pile_is_handled_by_itself() {
     let all = ids(&page, "#me .tile.fanned").await;
     assert_eq!(all.len(), 5);
     assert_eq!(count(&page, "#me .tile.fanned.sel").await, 1);
+    let own = "[...document.querySelectorAll('#me .tile.fanned')].every((t) => t.querySelector('.art').style.cssText.includes(`/pictures/${t.dataset.ids}.jpg`))";
+    assert_eq!(eval(&page, own).await, json!(true), "each its own picture");
 
     click_with(&page, fanned(&page, 1).await, 0).await;
     assert_eq!(ids(&page, "#me .tile.sel").await, [all[1].clone()]);
@@ -1413,6 +1424,15 @@ async fn each_card_of_a_spread_pile_is_handled_by_itself() {
     press(&page, "Escape").await;
     assert_eq!(count(&page, "#me .tile.fanned").await, 0);
     settled(&page).await;
+
+    // One tapped parts from the rest, and untapped is back with them.
+    let parted = format!("{}.tapped", card("Plains"));
+    click_with(&page, at(&pile("Plains")).await, SHIFT).await;
+    settled(&page).await;
+    assert_eq!(count(&page, &card("Plains")).await, 2);
+    click_with(&page, at(&parted).await, SHIFT).await;
+    settled(&page).await;
+    assert_eq!(count(&page, &card("Plains")).await, 1);
 
     click_with(&page, at(&pile("Plains")).await, 0).await;
     tap_on(&page, "#bar [data-do=all]").await;

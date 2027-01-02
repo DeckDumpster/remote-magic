@@ -532,6 +532,41 @@ fn several_cards_put_on_one_spot_fan_out_but_twins_pile() {
 }
 
 #[test]
+fn a_land_played_joins_the_pile_of_its_name_whatever_its_printing() {
+    let mut start = game(2);
+    let mut printing = |zone, name: &str, picture: &str| {
+        let id = add(&mut start, 0, zone, name, "Land");
+        let o = start.objects.get_mut(&id).unwrap();
+        o.card.as_mut().unwrap().id = picture.into();
+        let pictures = Fact {
+            value: picture.into(),
+            known: o.card_known.clone(),
+        };
+        o.facts.insert("pictures".into(), pictures);
+        id
+    };
+    let first = printing(Battlefield, "Plains", "one");
+    let second = printing(Battlefield, "Plains", "two");
+    let third = printing(Hand, "Plains", "three");
+    let snow = printing(Hand, "Snow-Covered Plains", "four");
+    let mut table = Table::new(start, 1).unwrap();
+    let slide = Slide {
+        seat: 0,
+        cards: vec![(first, [0.3, 0.8]), (second, [0.3, 0.8])],
+        others: Vec::new(),
+    };
+    act(&mut table, 0, Action::Slide(slide));
+    act(&mut table, 0, cards(&[third, snow], to(0, Battlefield)));
+    let now = |name: &str| {
+        let mut all = table.state().objects.iter();
+        let found = all.find(|(_, o)| o.zone == Battlefield && o.card.as_ref().unwrap().id == name);
+        at(&table, *found.unwrap().0)
+    };
+    assert_eq!(now("three"), Some([0.3, 0.8]));
+    assert_ne!(now("four"), Some([0.3, 0.8]));
+}
+
+#[test]
 fn an_attachment_taken_off_an_arranged_board_lands_where_it_was_let_go() {
     let mut start = game(2);
     let host = add(&mut start, 0, Battlefield, "Ape", "Creature");
