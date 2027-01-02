@@ -1,7 +1,7 @@
 // One draft: joining it, its board of packs, and the connection that keeps both up to date.
 import { esc } from "../text.js";
 import { hint } from "../hint.js";
-import { app, art_of, ask, chip, put, say } from "./common.js";
+import { app, art_of, ask, chip, player, put, say } from "./common.js";
 import { decks, forget, pressed } from "./done.js";
 
 const dlg = document.querySelector("#pack"), question = document.querySelector("#ask");
@@ -251,7 +251,7 @@ function enter(told) {
 }
 
 async function take(body) {
-  const answer = await ask(url("/join"), body);
+  const answer = await ask(url("/join"), { ...body, name: await player() });
   if (answer.status === 404) return gone("There is no such draft.");
   if (!answer.ok) return gone(await answer.text());
   enter(await answer.json());

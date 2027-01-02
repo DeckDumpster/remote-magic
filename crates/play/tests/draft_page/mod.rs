@@ -203,7 +203,7 @@ async fn a_draft_left_half_way_is_found_again_as_it_stands() {
     pages[0].clone().close().await.unwrap();
     until(
         &host,
-        &says(".drafts .under", "Sample packs · Player 1, Player 2"),
+        &says(".drafts .under", "Sample packs · Ann of Dumpster, Bo"),
     )
     .await;
     until(&host, &says(".drafts .under .mine", "Your move")).await;
@@ -272,6 +272,19 @@ async fn a_cube_says_why_it_cannot_be_drafted_and_so_does_a_deckdumpster() {
     until(&page, &there("#app [data-start]:disabled")).await;
     // No number the cube does not have.
     assert_eq!(count(&page, "#app [data-set=\"laid\"]").await, 1);
+
+    // A cube of just as many packs as a number offered is offered once, as all of them.
+    let five = browsers[0].new_page("about:blank").await.unwrap();
+    let rewrite = "const real = fetch; window.fetch = async (url, how) => { const answer = await real(url, how); if (!String(url).endsWith('/api/play/cubes')) return answer; const cubes = await answer.json(); cubes[0].packs = 5; return new Response(JSON.stringify(cubes)); };";
+    five.evaluate_on_new_document(rewrite).await.unwrap();
+    visit(&five, list.as_str()).await;
+    until(&five, &says("#app [data-set=\"laid\"]", "All 5")).await;
+    assert_eq!(count(&five, "#app [data-set=\"laid\"]").await, 1);
+    assert_eq!(
+        count(&five, "#app [data-set=\"laid\"][aria-pressed=\"true\"]").await,
+        1
+    );
+    five.close().await.unwrap();
 
     // Signed out, it says so, and reads the cubes once signed in.
     let signed_out = live.browser_keeping("signed-out").await;
@@ -379,7 +392,8 @@ async fn the_host_frees_a_seat_for_another_and_a_player_leaves() {
     // Until the host is joined, the link is there to send.
     until(&host, &there(".invite input")).await;
     let bo = open(&browsers[1], &link, DESKTOP).await;
-    until(&host, &says(".seat[data-seat=\"1\"]", "Player 2")).await;
+    // The name deckdumpster gives, as at a table.
+    until(&host, &says(".seat[data-seat=\"1\"]", "Bo")).await;
 
     // Asked once, and saying no changes nothing.
     tap(&host, "#app [data-free=\"1\"]").await;
