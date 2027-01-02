@@ -1092,7 +1092,7 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                 .filter(|(_, o)| o.facts.contains_key("commander"))
                 .map(|(id, _)| *id)
                 .collect();
-            let action = match dice.under(5) {
+            let action = match dice.under(7) {
                 0 => PlayerChange::Life {
                     seat: target_seat,
                     delta: [-3, -1, 1, 2][dice.under(4)],
@@ -1111,6 +1111,18 @@ fn random_change(dice: &mut Dice, state: &State, seats: Seat, seat: Seat) -> Act
                     commander: commanders[dice.under(commanders.len())],
                     delta: [-2, 2][dice.under(2)],
                 },
+                5 => PlayerChange::Monarch {
+                    seat: (!dice.chance(4)).then_some(target_seat),
+                },
+                6 => {
+                    let mut all = state.objects.iter();
+                    let theirs = |o: &Object| o.zone == Battlefield && o.controller == target_seat;
+                    let bearer = all.find(|(_, o)| theirs(o)).map(|(id, _)| *id);
+                    PlayerChange::Tempt {
+                        seat: target_seat,
+                        bearer,
+                    }
+                }
                 4 if alive > 1 && dice.chance(4) => PlayerChange::Out { seat: target_seat },
                 _ => PlayerChange::Life {
                     seat: target_seat,
@@ -1961,6 +1973,12 @@ fn search(table: &Table, seat: Seat, line: u64, told: &str) -> Result<(), String
         .filter(|o| sees(&o.seen, seat) && sees(&o.card_known, seat))
         .map(Object::name)
         .collect();
+    // Everyone was told these commanders' names as the game began, wherever the cards are now.
+    let commanders = after.facts.get(table::player::COMMANDERS);
+    let commanders = commanders.and_then(|f| f.value.as_object());
+    let commanders = commanders.into_iter().flat_map(|all| all.values());
+    let commanders = commanders.filter_map(|c| c["name"].as_str());
+    let known: BTreeSet<&str> = known.into_iter().chain(commanders).collect();
     let mut rest = told.to_string();
     // The line that `search` is asked about may be the whole state after a new turn.
     let numbers = match &table.lines()[line as usize].what {
@@ -2070,6 +2088,8 @@ fn random_games_with_every_action_tell_no_seat_a_card_it_does_not_know() {
         "emblem",
         "life",
         "player_counter",
+        "monarch",
+        "tempt",
         "commander_damage",
         "commander_tax",
         "out",

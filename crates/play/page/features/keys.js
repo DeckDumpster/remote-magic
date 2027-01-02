@@ -4,6 +4,7 @@ import { hint } from "../hint.js";
 import { keys } from "../lists.js";
 import * as play from "../play.js";
 import { redraw, shut, ui } from "../table.js";
+import { passTurn } from "./menu.js";
 
 let mouse = null;
 addEventListener("pointermove", (event) => (mouse = [event.clientX, event.clientY]));
@@ -35,7 +36,10 @@ const onCards = (key, says, run) =>
 add("d", "Draw a card", () => play.draw());
 add("u", "Untap your cards", play.untapAll);
 add("y", "Tidy your cards", play.tidy);
-add("n", "Next turn, or pass that of a player who has lost connection", play.nextTurn);
+add("n", "Next turn, or pass that of a player who has lost connection", () => {
+  const r = document.querySelector("#turn")?.getBoundingClientRect();
+  passTurn(r ? [r.left, r.bottom] : [0, 0]);
+});
 add("z", "Undo", () => (ui.sel.size ? play.undo([...ui.sel]) : play.undoLast()));
 onCards("t", "Tap or untap", (ids) => play.tap(ids.filter(play.onBoard)));
 const counter = (ids) => play.count(ids.filter(play.onBoard), 1);

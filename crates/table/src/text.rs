@@ -259,8 +259,42 @@ impl Words<'_> {
                 let was = counters(&self.before).unwrap_or_default();
                 let now = counters(&self.after).unwrap_or_default();
                 let (name, was, now) = changed(&was, &now);
+                if name == player::BLESSING {
+                    let whom = self.player(seat);
+                    return match now {
+                        0 => format!("{who} took the city's blessing from {whom}"),
+                        _ => format!("{who} gave the city's blessing to {whom}"),
+                    };
+                }
                 let whose = self.whose(seat);
                 format!("{who} changed {whose} {name} from {was} to {now}")
+            }
+            "monarch" => {
+                let seat = self.event.player().unwrap_or(self.seat);
+                let crowned = |state: &State| {
+                    let p = state.players.get(&seat);
+                    p.is_some_and(|p| p.counters.contains_key(player::MONARCH))
+                };
+                match (crowned(&self.after), self.event.by() == Some(seat)) {
+                    (false, _) => format!("{who} put the crown away"),
+                    (true, true) => format!("{who} became the monarch"),
+                    (true, false) => format!("{who} made {} the monarch", self.player(seat)),
+                }
+            }
+            "tempt" => {
+                let seat = self.event.player().unwrap_or(self.seat);
+                let p = self.after.players.get(&seat);
+                let times = p.and_then(|p| p.counters.get(player::RING)).copied();
+                let bears =
+                    |o: &&Object| o.controller == seat && cards::has_marker(o, player::BEARER);
+                let bearer = self.after.objects.values().find(bears);
+                let bearer =
+                    bearer.map_or(String::new(), |o| format!("; {} bears it", o.looks.name));
+                let times = times.unwrap_or_default();
+                format!(
+                    "The Ring tempted {}, {times} of 4{bearer}",
+                    self.player(seat)
+                )
             }
             "commander_damage" => {
                 let (seat, life) = self.target(|p| p.life);

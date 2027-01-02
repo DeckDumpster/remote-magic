@@ -1,4 +1,5 @@
 // One card as the table draws it, read out of a seat's view.
+import { BEARER, powers, RING } from "./status.js";
 import { esc } from "./text.js";
 
 const fact = (o, name) => o.facts?.[name]?.value;
@@ -66,6 +67,10 @@ export function read(view, id) {
     damage: o.damage ?? 0,
     tapped: o.tapped ?? false,
     marks: Object.entries(fact(o, "markers") ?? {}),
+    // What the Ring gives it, if it bears it.
+    ring: (fact(o, "markers") ?? {})[BEARER] ? powers(view.players[o.controller]?.counters?.[RING] ?? 0) : [],
+    // What its text can make of a player.
+    gives: pictures?.gives ?? [],
     creatureTypes: Object.values(fact(o, "creature_types") ?? {}),
     // The same markers whatever capitals they were typed in, to tell twins by.
     markKeys: Object.entries(fact(o, "markers") ?? {}).map(([name, lasts]) => [name.toLowerCase(), lasts]).sort(),
@@ -154,6 +159,7 @@ export function story(view, c) {
   if (c.setByHand && c.base) add(`Set to ${c.base.join("/")} by hand`);
   if (c.damage) add(`${c.damage} damage this turn`, "r");
   c.marks.forEach(([name, lasts]) => add(lasts === "turn" ? name : `Gained: ${name}`, lasts === "turn" ? "t" : ""));
+  c.ring.forEach((power) => add(power));
   for (const [id, o] of Object.entries(view.objects)) if (link(o, "attached_to")?.object === c.id) add(`Wearing ${read(view, id).name}`);
   if (c.target) add(`Attacking ${c.target.player !== undefined ? who(view, c.target.player) : view.objects[c.target.object] ? read(view, c.target.object).name : ""}`, "r");
   if (c.blocking) add("Blocking", "b");

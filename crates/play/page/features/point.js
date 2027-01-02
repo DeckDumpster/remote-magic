@@ -4,6 +4,7 @@ import { face, pile, read, story, who } from "../card.js";
 import { topOf } from "../hud.js";
 import { drawn } from "../lists.js";
 import { paint } from "../paint.js";
+import { powers, RING, STATUSES, told } from "../status.js";
 import { ui } from "../table.js";
 import { esc } from "../text.js";
 import { putDown, SLOP } from "./pointer.js";
@@ -41,7 +42,7 @@ function what(target, finger = false) {
     const hits = Object.entries(p.facts?.commander_damage?.value ?? {}).map(([id, n]) => li("r", `${n} of 21${commanders[id] ? ` from ${commanders[id].name}` : " commander damage"}`));
     const taxes = Object.entries(p.facts?.commander_tax?.value ?? {});
     const tax = taxes.length > 1 ? taxes.map(([id, n]) => li("", `Commander tax ${n}${commanders[id] ? `: ${commanders[id].name}` : ""}`)) : [li("", `Commander tax ${taxes[0]?.[1] ?? 0}`)];
-    const lines = li("h", `${who(view, seat)}: ${p.life} life`) + hits.join("") + Object.entries(p.counters ?? {}).map(([name, n]) => li("r", name === "poison" ? `${n} of 10 poison` : `${n} ${name}`)).join("") + tax.join("");
+    const lines = li("h", `${who(view, seat)}: ${p.life} life`) + hits.join("") + Object.entries(p.counters ?? {}).map(([name, n]) => li("r", STATUSES.includes(name) ? told(name, n) : name === "poison" ? `${n} of 10 poison` : `${n} ${name}`)).join("") + powers(p.counters?.[RING] ?? 0).map((power) => li("", power)).join("") + tax.join("");
     return { key: `face ${seat}`, el: portrait, card: found ? face(read(view, found[0])) : "", lines };
   }
   return null;

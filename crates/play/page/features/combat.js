@@ -7,6 +7,7 @@ import * as play from "../play.js";
 import { redraw, shut, ui } from "../table.js";
 import { esc } from "../text.js";
 import "./cast.js";
+import { bearer } from "./status.js";
 import "./menu.js";
 
 const $ = (q) => document.querySelector(q), $$ = (q) => [...document.querySelectorAll(q)];
@@ -33,6 +34,8 @@ export function hit(target) {
     if (id === undefined) return hint("Click the card to attach it to.");
     if (ids.includes(id)) return hint("Pick a different card.");
     play.attach(ids, id);
+  } else if (mode === "bearer") {
+    if (!bearer(id)) return;
   } else if (mode === "block") {
     if (id === undefined || !play.card(id).attacking) return hint("Click a creature that is attacking.");
     play.block(ids, id);
@@ -192,7 +195,7 @@ drawn.push(() => {
   for (const face of $$("#table .face")) face.classList.toggle("aimable", (mode === "attack" && rivals().includes(Number(face.dataset.face))) || mode === "point");
   for (const tile of $$("#table .tile[data-ids]")) {
     const id = Number(tile.dataset.ids.split(",").at(-1));
-    tile.classList.toggle("aimable", mode === "point" || (mode === "attack" && walker(id)) || (mode === "block" && play.card(id).attacking) || (mode === "attach" && !ui.aiming.ids.includes(id)));
+    tile.classList.toggle("aimable", mode === "point" || (mode === "attack" && walker(id)) || (mode === "bearer" && play.card(id).creature && play.card(id).controller === ui.aiming.seat) || (mode === "block" && play.card(id).attacking) || (mode === "attach" && !ui.aiming.ids.includes(id)));
   }
   arrows();
 });

@@ -116,6 +116,18 @@ fn pictures(card: &Card) -> Value {
         pictures["back_art"] = json!(art);
         pictures["back"] = json!(image);
     }
+    // What its text can make of a player, for its menu to offer.
+    let text = card.text.to_lowercase();
+    let gives = [
+        ("monarch", "the monarch"),
+        ("ring", "the ring tempts you"),
+        ("blessing", "city's blessing"),
+    ];
+    let gives = gives.iter().filter(|(_, says)| text.contains(says));
+    let gives: Vec<_> = gives.map(|(name, _)| name).collect();
+    if !gives.is_empty() {
+        pictures["gives"] = json!(gives);
+    }
     if let Some(second) = &card.second {
         pictures["second"] = json!({ "kind": second.kind, "looks": back_looks(&second.side) });
     }

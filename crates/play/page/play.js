@@ -4,6 +4,7 @@ import { act, ask, log, now, outs } from "./connect.js";
 import { spots } from "./field.js";
 import * as guess from "./guess.js";
 import { hint } from "./hint.js";
+import { BLESSING } from "./status.js";
 import { ui } from "./table.js";
 
 export const ADVENTURE = "On an adventure", PREPARED = "Prepared";
@@ -169,6 +170,11 @@ export function commanderDamage(seat, commander, delta) {
   if (delta < 0 && !ui.view.players[seat].facts?.commander_damage?.value?.[commander]) return;
   act({ player: { commander_damage: { seat, commander, delta } } });
 }
+
+// The one monarch, or nobody.
+export const monarch = (seat) => act({ player: { monarch: { seat } } });
+export const tempt = (seat, bearer = null) => act({ player: { tempt: { seat, bearer } } });
+export const blessing = (seat, has) => act({ player: { counter: { seat, name: BLESSING, delta: has ? 1 : -1 } } });
 
 export const out = (seat) => act({ player: { out: { seat } } });
 

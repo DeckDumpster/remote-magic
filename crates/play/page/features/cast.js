@@ -8,6 +8,7 @@ import { ui } from "../table.js";
 import { esc, picture } from "../text.js";
 import { aim } from "./combat.js";
 import { choose, playing } from "./menu.js";
+import { give, offers, says } from "./status.js";
 
 const $ = (q) => document.querySelector(q);
 
@@ -63,7 +64,8 @@ addEventListener("click", (event) => {
     const id = Number(of("otherwise")), c = play.card(id);
     const away = c.ability || c.copied ? [] : AWAY.map(([label, zone, place]) => [label, () => play.move([id], zone, { place })]);
     const copy = c.ability ? [] : [["Copy it", () => play.copySpell(id)]];
-    choose(c.name, [["Onto the battlefield", () => play.move([id], "battlefield")], ...away, ...copy].slice(c.ability ? 1 : 0), [event.clientX, event.clientY]);
+    const gives = offers(c).map((name) => [says(name, ui.view.you), () => give(name, ui.view.you)]);
+    choose(c.name, [...gives, ...(c.ability ? [] : [["Onto the battlefield", () => play.move([id], "battlefield")]]), ...away, ...copy], [event.clientX, event.clientY]);
   }
 });
 
@@ -81,7 +83,7 @@ drawn.push(() => {
   paint(stack, cards.map(([id]) => {
     const c = play.card(id), [x, y] = ui.aside.get(c.id) ?? [0, 0];
     const done = (c.asSecond && !c.copied && DONE[c.second.kind]) || "Done";
-    const more = c.ability ? "" : `<button data-otherwise="${c.id}" aria-label="More">▾</button>`;
+    const more = c.ability && !offers(c).length ? "" : `<button data-otherwise="${c.id}" aria-label="More">▾</button>`;
     return `<div class="it ${c.ability ? "ab" : ""}" style="translate:${x}px ${y}px"><div class="sc" data-ids="${c.id}" role="img" aria-label="${esc(c.name)}">${c.ability ? ability(c) : face(c)}</div>${targets(c)}${ui.over ? "" : `<div class="row"><button data-pointer="${c.id}">Target…</button><button class="go" data-resolve="${c.id}">${done}</button>${more}</div>`}</div>`;
   }).join(""));
 });

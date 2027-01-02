@@ -1,6 +1,7 @@
 // A card on the table: its frame, its name and picture, and its badges.
 import { gained, gives, sign, size } from "./card.js";
 import { ICON, KEYWORDS, MARKS, meaning } from "./icons.js";
+import { BEARER } from "./status.js";
 import { esc, picture, PLAYER, symbol, tip } from "./text.js";
 
 const FRAME = { W: ["#f7f0d8", "#cbbd8f", "white"], U: ["#5ba6dd", "#1f5f96", "blue"], B: ["#6d6472", "#2b2630", "black"], R: ["#e0745a", "#96321f", "red"], G: ["#5cab77", "#22623d", "green"] };
@@ -39,8 +40,8 @@ function rail(c) {
 function effects(c) {
   const named = c.marks.filter(([name]) => !MARKS.includes(name));
   if (!named.length) return "";
-  const lasts = named.map(([name, long]) => `${name}: ${long === "turn" ? "until end of turn" : "until taken off"}`);
-  const words = named.map(([name, long]) => `<span ${name === "Prepared" ? `class="ready"` : long === "turn" ? `class="brief"` : ""}>${esc(name)}</span>`);
+  const lasts = named.map(([name, long]) => name === BEARER && c.ring.length ? c.ring.join(" ") : `${name}: ${long === "turn" ? "until end of turn" : "until taken off"}`);
+  const words = named.map(([name, long]) => `<span ${name === "Prepared" || name === BEARER ? `class="ready"` : long === "turn" ? `class="brief"` : ""}>${esc(name)}</span>`);
   return `<div class="effects" ${tip(named.map(([name]) => name).join(", "), lasts.join(". "))}>${words.join(" · ")}</div>`;
 }
 

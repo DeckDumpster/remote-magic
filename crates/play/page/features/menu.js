@@ -5,6 +5,7 @@ import { who } from "../card.js";
 import { drawn, menu } from "../lists.js";
 import { paint } from "../paint.js";
 import * as play from "../play.js";
+import { MONARCH } from "../status.js";
 import { redraw, shut, ui } from "../table.js";
 import { esc, tip } from "../text.js";
 
@@ -127,6 +128,7 @@ menu.push(
     run: ({ ids }) => (ready(play.card(ids[0])) ? play.copySpell(ids[0], true) : play.mark(ids, play.PREPARED, false)),
   },
   { name: "ability", offer: ({ ids }) => ids.length === 1 && button("ability", "Ability", "I"), run: ({ ids }) => play.ability(ids[0]) },
+  { name: "flip", offer: ({ ids, out }) => out && ids.every((id) => play.card(id).twoFaced && !play.card(id).down) && button("flip", "Turn over"), run: ({ ids }) => play.turnOver(ids) },
   { name: "tap", offer: ({ ids, out }) => out && button("tap", ids.some((id) => !play.card(id).tapped) ? "Tap" : "Untap", "T"), run: ({ ids }) => play.tap(ids) },
   { name: "counter", offer: ({ out }) => out && button("counter", "Counter", "+"), run: ({ ids }) => play.count(ids, 1), keeps: true },
   { name: "graveyard", offer: () => button("graveyard", "Graveyard", "G"), run: ({ ids }) => play.move(ids, "graveyard") },
@@ -224,6 +226,13 @@ export function choose(title, choices, spot) {
   });
 }
 
+// The monarch is offered the card of their end step before the turn passes.
+export function passTurn(spot) {
+  const { view } = ui, { active } = view.moment;
+  if (active !== view.you || !view.players[view.you].counters?.[MONARCH] || view.facts.opening || view.facts.first_hands) return play.nextTurn();
+  choose("You are the monarch", [["Draw and pass", () => (play.draw(), play.nextTurn())], ["Only pass", play.nextTurn]], spot);
+}
+
 function drawTable(view) {
   const yours = view.moment.active === view.you, turn = $("#turnplace");
   const links = Object.values(view.objects).flatMap((o) => (o.links ?? []).map((l) => [o, l]));
@@ -241,7 +250,7 @@ function drawTable(view) {
 }
 
 addEventListener("click", (event) => {
-  if (event.target.closest("#turn")) play.nextTurn();
+  if (event.target.closest("#turn")) passTurn([event.clientX, event.clientY]);
   else if (event.target.closest("[data-tidy]")) play.tidy();
   else if (event.target.closest("[data-stand]")) play.endCombat();
 });

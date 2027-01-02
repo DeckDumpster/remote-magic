@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::moves::{PRINTED, renumber, stack_of};
-use crate::{Refusal, board, fact, sees, visible};
+use crate::{Refusal, board, fact, player, sees, visible};
 
 pub const FRESH: &str = "fresh";
 pub const MARKERS: &str = "markers";
@@ -583,6 +583,10 @@ impl CardChange {
                         renumber(state, &left);
                         let mut pile = stack_of(state, ZoneKind::Battlefield, *to);
                         let o = state.objects.get_mut(&id).unwrap();
+                        // A Ring-bearer is one only for the player who chose it.
+                        if has_marker(o, player::BEARER) {
+                            unmark(o, player::BEARER);
+                        }
                         o.controller = *to;
                         o.facts.remove(board::POSITION);
                         pile.push(id);

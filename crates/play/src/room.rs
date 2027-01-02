@@ -1263,8 +1263,15 @@ fn prepare_action(
                 // Player changes never clash between seats, but still remap own-seat id changes.
                 resolve(commander, false)?;
             }
-            PlayerChange::Life { .. } | PlayerChange::Counter { .. } | PlayerChange::Out { .. } => {
+            PlayerChange::Tempt { bearer, .. } => {
+                if let Some(id) = bearer {
+                    resolve(id, true)?;
+                }
             }
+            PlayerChange::Life { .. }
+            | PlayerChange::Counter { .. }
+            | PlayerChange::Monarch { .. }
+            | PlayerChange::Out { .. } => {}
         },
         Action::Send(s) => {
             for (id, _) in s.cards.iter_mut() {

@@ -70,6 +70,8 @@ fn is_whole_only_name(name: &str) -> bool {
             | "player_counter"
             | "commander_damage"
             | "commander_tax"
+            | "monarch"
+            | "tempt"
             | "out"
             | "rename"
             | "next_turn"

@@ -6,7 +6,7 @@ use record::{Known, ObjectId, Player, Seat, State, Target, ZoneKind};
 use serde::{Deserialize, Serialize};
 
 use crate::moves::{renumber, stack_of};
-use crate::{Refusal, board, combat, fact, sees, turn, visible};
+use crate::{Refusal, board, cards, combat, fact, sees, turn, visible};
 
 pub const COMMANDER_DAMAGE: &str = "commander_damage";
 pub const COMMANDER_TAX: &str = "commander_tax";
@@ -28,6 +28,25 @@ pub(crate) fn name_commanders(state: &mut State) {
     if !named.is_empty() {
         let named = fact(serde_json::Value::Object(named), Known::All);
         state.facts.insert(COMMANDERS.into(), named);
+    }
+}
+
+/// What a player is or has, kept as a counter of this name: of the first, one player at a time.
+pub const MONARCH: &str = "Monarch";
+pub const BLESSING: &str = "City's blessing";
+/// How often the Ring has tempted a player, up to four times.
+pub const RING: &str = "The Ring";
+/// The marker of the creature that bears a player's Ring.
+pub const BEARER: &str = "Ring-bearer";
+
+/// Makes `seat` the monarch, or nobody.
+fn crown(state: &mut State, seat: Option<Seat>) {
+    for (s, player) in &mut state.players {
+        if Some(*s) == seat {
+            player.counters.insert(MONARCH.into(), 1);
+        } else {
+            player.counters.remove(MONARCH);
+        }
     }
 }
 
@@ -57,6 +76,15 @@ pub enum PlayerChange {
     CommanderTax {
         commander: ObjectId,
         delta: i32,
+    },
+    /// The one monarch, or none.
+    Monarch {
+        seat: Option<Seat>,
+    },
+    /// The Ring tempts a player, and this creature of theirs, if they have one, bears it.
+    Tempt {
+        seat: Seat,
+        bearer: Option<ObjectId>,
     },
     Out {
         seat: Seat,
@@ -119,6 +147,8 @@ impl PlayerChange {
             PlayerChange::Counter { .. } => "player_counter",
             PlayerChange::CommanderDamage { .. } => "commander_damage",
             PlayerChange::CommanderTax { .. } => "commander_tax",
+            PlayerChange::Monarch { .. } => "monarch",
+            PlayerChange::Tempt { .. } => "tempt",
             PlayerChange::Out { .. } => "out",
         }
     }
@@ -213,6 +243,41 @@ impl PlayerChange {
                 write_commander_map(player, COMMANDER_TAX, map);
                 Ok((owner, false))
             }
+            PlayerChange::Monarch { seat } => {
+                if seat.is_some_and(|s| state.players.get(&s).is_none_or(|p| p.out)) {
+                    return Err(Refusal::NoSuchSeat);
+                }
+                let was = state.players.iter();
+                let was = was.filter(|(_, p)| p.counters.contains_key(MONARCH));
+                let was = was.map(|(s, _)| *s).next();
+                crown(state, *seat);
+                Ok((seat.or(was).unwrap_or(by), false))
+            }
+            PlayerChange::Tempt { seat, bearer } => {
+                if !state.players.contains_key(seat) {
+                    return Err(Refusal::NoSuchSeat);
+                }
+                if let Some(id) = bearer {
+                    let card = visible(state, by, *id)?;
+                    if card.zone != ZoneKind::Battlefield || card.controller != *seat {
+                        return Err(Refusal::WrongZone);
+                    }
+                    for o in state.objects.values_mut() {
+                        if o.controller == *seat && cards::has_marker(o, BEARER) {
+                            cards::unmark(o, BEARER);
+                        }
+                    }
+                    if let Some(o) = state.objects.get_mut(id) {
+                        let mut marks = cards::markers(o);
+                        marks.insert(BEARER.into(), cards::LASTING.into());
+                        cards::write_markers(o, marks);
+                    }
+                }
+                let player = state.players.get_mut(seat).ok_or(Refusal::NoSuchSeat)?;
+                let times = player.counters.entry(RING.into()).or_insert(0);
+                *times = (*times + 1).min(4);
+                Ok((*seat, false))
+            }
             PlayerChange::Out { seat } => {
                 let player = state.players.get_mut(seat).ok_or(Refusal::NoSuchSeat)?;
                 if player.out {
@@ -288,6 +353,12 @@ impl PlayerChange {
                 } else {
                     false
                 };
+                // The crown goes to whoever's turn it is.
+                let was = &state.players[seat].counters;
+                if was.contains_key(MONARCH) {
+                    let active = state.moment.active.filter(|s| !state.players[s].out);
+                    crown(state, active);
+                }
                 Ok((*seat, passed))
             }
         }

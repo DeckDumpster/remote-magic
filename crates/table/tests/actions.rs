@@ -1740,3 +1740,58 @@ fn a_prepared_creatures_spell_is_copied_and_it_is_prepared_no_longer() {
             .all(|o| o.zone == Battlefield)
     );
 }
+
+#[test]
+fn one_player_is_the_monarch_and_the_crown_passes_on_when_they_leave() {
+    let mut table = Table::new(game(3), 1).unwrap();
+    let crown = |seat| Action::Player(PlayerChange::Monarch { seat });
+    let monarchs = |table: &Table| {
+        let all = table.state().players.iter();
+        let all = all.filter(|(_, p)| p.counters.contains_key("Monarch"));
+        all.map(|(s, _)| *s).collect::<Vec<_>>()
+    };
+    act(&mut table, 1, crown(Some(1)));
+    let taken = act(&mut table, 2, crown(Some(2)));
+    assert_eq!(monarchs(&table), [2]);
+    assert_eq!(table.text_for(1, taken).unwrap(), "p2 became the monarch");
+    undo(&mut table, 0, taken, None);
+    assert_eq!(monarchs(&table), [1]);
+    let out = act(&mut table, 1, Action::Player(PlayerChange::Out { seat: 1 }));
+    assert_eq!(monarchs(&table), [0]);
+    undo(&mut table, 0, out, None);
+    assert_eq!(monarchs(&table), [1]);
+    act(&mut table, 0, crown(None));
+    assert!(monarchs(&table).is_empty());
+}
+
+#[test]
+fn the_ring_tempts_up_to_four_times_and_has_one_bearer() {
+    let mut start = game(2);
+    let sam = add(&mut start, 0, Battlefield, "Sam", "Creature");
+    let bilbo = add(&mut start, 0, Battlefield, "Bilbo", "Creature");
+    let gollum = add(&mut start, 1, Battlefield, "Gollum", "Creature");
+    let mut table = Table::new(start, 1).unwrap();
+    let tempt = |seat, id| {
+        let bearer = Some(id);
+        Action::Player(PlayerChange::Tempt { seat, bearer })
+    };
+    let bears = |table: &Table, id| cards::has_marker(&table.state().objects[&id], "Ring-bearer");
+    act(&mut table, 1, tempt(1, gollum));
+    act(&mut table, 0, tempt(0, sam));
+    let line = act(&mut table, 0, tempt(0, bilbo));
+    assert_eq!(
+        table.text_for(1, line).unwrap(),
+        "The Ring tempted p0, 2 of 4; Bilbo bears it"
+    );
+    assert!(!bears(&table, sam) && bears(&table, bilbo) && bears(&table, gollum));
+    undo(&mut table, 0, line, None);
+    assert!(bears(&table, sam) && !bears(&table, bilbo));
+    assert_eq!(table.state().players[&0].counters["The Ring"], 1);
+    for id in [sam, bilbo, sam, bilbo, sam] {
+        act(&mut table, 0, tempt(0, id));
+    }
+    assert_eq!(table.state().players[&0].counters["The Ring"], 4);
+    assert_eq!(table.act(0, tempt(0, gollum)), Err(Refusal::WrongZone));
+    act(&mut table, 0, change(&[sam], Change::Control(1)));
+    assert!(!bears(&table, sam) && bears(&table, gollum));
+}

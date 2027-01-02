@@ -1,6 +1,7 @@
 // A player's portrait, hand and piles: life, name, the commander damage and poison taken, another
 // player's backs, and command, graveyard, exile and library.
 import { pile, who } from "./card.js";
+import { badges, STATUSES } from "./status.js";
 import { esc, picture, PLAYER, tip } from "./text.js";
 
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
@@ -12,12 +13,12 @@ const EYE = svg("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"), BACK = svg("M9 4v5H4M
 export function hud(view, seat, size, portraits, zoom, { away, over }) {
   const p = view.players[seat], mine = seat === view.you, name = who(view, seat);
   const commanders = view.facts.commanders?.value ?? {};
-  const hits = Object.entries(p.facts?.commander_damage?.value ?? {})
+  const hits = badges(p.counters ?? {}) + Object.entries(p.facts?.commander_damage?.value ?? {})
     .map(([id, n]) => {
       const from = commanders[id];
       return `<i style="--p:${from ? PLAYER[from.owner] : "var(--line)"}" ${tip(`${n} of 21 commander damage`, from ? `From ${from.name}` : "")}><b style="${from ? picture(portraits[from.owner]) : ""}"></b>${n}</i>`;
     })
-    .join("") + Object.entries(p.counters ?? {})
+    .join("") + Object.entries(p.counters ?? {}).filter(([counter]) => !STATUSES.includes(counter))
     .map(([counter, n]) => (counter === "poison" ? `<i style="--p:#7bd66b" ${tip(`${n} of 10 poison`)}>☠ ${n}</i>` : `<i style="--p:var(--line)" ${tip(`${n} ${counter}`)}>${esc(counter)} ${n}</i>`))
     .join("");
   const label = zoom?.on ? "Show everyone" : `Zoom in on ${name}`;
