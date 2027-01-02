@@ -11,18 +11,61 @@ permissions:
   contents: read
 
 jobs:
+  # Whether a passed run of the merged pull request already tested this tree (crates/tested). Any
+  # doubt, a failure of this job included, runs the suite.
+  decide:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    container: docker.io/library/rust:1.101.0-bookworm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.decide.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo run --locked -p play-tested
+
   gate:
+    needs: decide
+    if: ${{ !cancelled() && needs.decide.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     container: docker.io/library/rust:1.101.0-bookworm
     steps:
       - uses: actions/checkout@v4
       - run: bash gate.sh
+      # What `decide` looks for after the merge: the tree that just passed. Without the record the
+      # push runs the suite again, so failing to leave it does not fail a pull request.
+      - name: Name the tree that passed
+        id: tree
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          tree=$(git -c safe.directory="$PWD" rev-parse 'HEAD^{tree}')
+          echo "$tree" >tested-tree
+          echo "tree=$tree" >>"$GITHUB_OUTPUT"
+      - name: Record it
+        if: steps.tree.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-tree-${{ steps.tree.outputs.tree }}
+          path: tested-tree
+          overwrite: true
 
   # What a push to main deploys. Nothing below runs for a pull request, and the runner on the host
   # refuses such a job itself (deploy/job-started.sh).
   build:
-    needs: gate
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [decide, gate]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (needs.gate.result == 'success' ||
+           (needs.gate.result == 'skipped' && needs.decide.outputs.skip == 'true')) }}
     runs-on: ubuntu-latest
     container: docker.io/library/rust:1.101.0-bookworm
     steps:
@@ -40,7 +83,10 @@ jobs:
 
   deploy:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Without a status function, a skipped `gate` further up would skip this too.
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, play-prod]
     timeout-minutes: 15
     steps:
