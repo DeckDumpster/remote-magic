@@ -34,6 +34,7 @@ body{margin:0;background:#08070a;color:var(--ink);font:14px/1.35 ui-sans-serif,s
 /* damage on a card with no power and toughness: the mana symbols, and whose card it is, give way */
 .dmg{position:absolute;left:calc(-4px*var(--k));bottom:calc(-5px*var(--k));z-index:1;padding:0 calc(6px*var(--k));border-radius:calc(7px*var(--k));font-weight:800;font-size:max(12px,calc(19px*var(--k)));line-height:1.35;color:#fff;background:linear-gradient(#e0604f,#8f2014);border:1px solid #000;box-shadow:inset 0 1px 0 #ffffff80,0 1px 3px #000}.dmg small{font-size:.6em;margin-left:2px}
 .tile:has(.dmg) .mana{bottom:calc(max(12px,19px*var(--k))*1.35 + 3px - 5px*var(--k));z-index:1}
+.tile:has(.dmg):has(.mana) .words{bottom:calc(max(12px,19px*var(--k))*1.35 + max(13px,20px*var(--k)) + 5px - 5px*var(--k))}
 .tile:not(.big):has(>.pt,>.dmg) .qty{left:auto;right:calc(2px*var(--k));translate:none;bottom:calc(max(12px,19px*var(--k))*1.35 + 3px - 5px*var(--k))}
 .tile:has(.dmg) .from{left:auto;right:calc(4px*var(--k));bottom:calc(24px*var(--k))}
 .mana i.any{background:conic-gradient(#f4ecc8 0 20%,#7cc0ea 0 40%,#a79ea6 0 60%,#ee8a6c 0 80%,#7fc598 0);border:1px solid #000}
