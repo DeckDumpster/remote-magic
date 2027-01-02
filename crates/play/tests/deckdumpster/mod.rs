@@ -1,12 +1,16 @@
 //! A stand-in deckdumpster at an origin of its own: its sign-in, and the decks and cubes of whoever
 //! is signed in there, as the contract gives them.
 
+use std::collections::HashSet;
+
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -30,6 +34,8 @@ impl StandIn {
             .route("/api/play/decks/{id}", get(deck))
             .route("/api/play/cubes", get(cubes))
             .route("/api/play/cubes/{id}", get(cube))
+            // Where a draft is handed over; what follows the `#` stays in the browser.
+            .route("/draft", get(async || Html("<p>Save this draft</p>")))
             .with_state(logins);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
@@ -40,6 +46,20 @@ impl StandIn {
         }
     }
 
+    /// The draft that `link` hands over, refused where deckdumpster would refuse it or where it is
+    /// not of the design's form (`docs/drafting.md`, "The draft, to deckdumpster").
+    pub fn read_draft(&self, link: &str) -> Result<Value, String> {
+        let fragment = link.strip_prefix(&format!("{}/draft#", self.address));
+        let fragment = fragment.ok_or("not a link to its draft page")?;
+        check(link.len() <= 100_000, "the link is too long")?;
+        let bytes = URL_SAFE_NO_PAD
+            .decode(fragment)
+            .map_err(|e| e.to_string())?;
+        let draft: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        checked(&draft)?;
+        Ok(draft)
+    }
+
     /// Waits for someone to have signed in through the button, which names nobody.
     pub async fn signed_in(&self) {
         let mut logins = self.logins.clone();
@@ -47,6 +67,83 @@ impl StandIn {
         let waited = tokio::time::timeout(std::time::Duration::from_secs(20), wait).await;
         waited.expect("nobody signed in").unwrap();
     }
+}
+
+fn check(holds: bool, said: &str) -> Result<(), String> {
+    holds.then_some(()).ok_or_else(|| said.to_string())
+}
+
+fn has_keys(value: &Value, keys: &[&str]) -> bool {
+    value
+        .as_object()
+        .is_some_and(|o| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k)))
+}
+
+fn at_most(value: &Value, long: usize) -> bool {
+    value.as_str().is_some_and(|s| s.chars().count() <= long)
+}
+
+fn within(value: &Value, least: u64, most: u64) -> bool {
+    value.as_u64().is_some_and(|n| (least..=most).contains(&n))
+}
+
+fn checked(draft: &Value) -> Result<(), String> {
+    let keys = ["v", "draft", "cube", "kind", "made", "players"];
+    check(has_keys(draft, &keys), "not the keys of a draft")?;
+    check(draft["v"] == 1, "another version")?;
+    check(at_most(&draft["draft"], 100), "the draft's id")?;
+    check(draft["cube"].is_u64(), "the cube")?;
+    let kinds = ["packs", "solomon", "booster", "pick2", "quick"];
+    let kind = draft["kind"].as_str().unwrap_or_default();
+    check(kinds.contains(&kind), "the kind")?;
+    let day = draft["made"].as_str().unwrap_or_default();
+    let shape: String = day
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+        .collect();
+    check(shape == "0000-00-00", "the day")?;
+    let players = draft["players"].as_array().ok_or("the players")?;
+    check((1..=4).contains(&players.len()), "the number of players")?;
+    let (mut seats, mut dealt) = (HashSet::new(), HashSet::new());
+    for player in players {
+        let keys = ["seat", "name", "packs", "main", "side", "basics"];
+        check(has_keys(player, &keys), "not the keys of a player")?;
+        let seat = &player["seat"];
+        check(
+            within(seat, 0, 3) && seats.insert(seat.as_u64()),
+            "the seat",
+        )?;
+        check(at_most(&player["name"], 60), "the name")?;
+        let packs = player["packs"].as_array().ok_or("the packs")?;
+        check(packs.len() <= 20, "too many packs")?;
+        for pack in packs {
+            check(pack.is_u64() && dealt.insert(pack.as_u64()), "the pack")?;
+        }
+        for zone in ["main", "side"] {
+            let entries = player[zone].as_array().ok_or("the cards")?;
+            check(entries.len() <= 500, "too many entries")?;
+            for entry in entries {
+                let card = entry.as_array().filter(|e| e.len() == 3);
+                let card = card.ok_or("not an entry")?;
+                check(card[0].is_string() && card[1].is_string(), "the card")?;
+                check(within(&card[2], 1, 100), "the count")?;
+            }
+        }
+        let basics = player["basics"].as_object().ok_or("the basics")?;
+        for (color, count) in basics {
+            let color = ["W", "U", "B", "R", "G"].contains(&color.as_str());
+            check(color && within(count, 0, 100), "a basic")?;
+        }
+        let cards = ["main", "side"].map(|z| player[z] != json!([]));
+        let cards = cards.contains(&true) || !basics.is_empty();
+        let right = if kind == "packs" {
+            !cards
+        } else {
+            packs.is_empty()
+        };
+        check(right, "packs and cards")?;
+    }
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]

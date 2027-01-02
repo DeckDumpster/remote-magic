@@ -75,6 +75,10 @@ pub(crate) struct Seen<'a> {
     /// Whose move the draft waits for.
     waiting: Vec<Seat>,
     deleted_at: u64,
+    /// When the draft was started, for the host of a finished one, whose link to deckdumpster
+    /// says the day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    made: Option<u64>,
     /// The packs the seat may know of.
     packs: Vec<&'a Pack>,
     /// Every deck, once the draft is over.
@@ -201,6 +205,7 @@ fn seen(file: &File, you: Seat) -> Seen<'_> {
         started: draft.is_started(),
         waiting: draft.waiting(),
         deleted_at: file.touched + KEPT_FOR,
+        made: (you == 0 && draft.is_over()).then_some(file.made),
         packs: packs.collect(),
         decks: decks(file),
         next: file.next.as_deref(),
@@ -241,6 +246,7 @@ pub(crate) fn start(
         version: saved::VERSION,
         id,
         touched: now.as_secs(),
+        made: now.as_secs(),
         cube,
         seats: vec![host],
         draft: saved::Draft::Packs(draft),
@@ -249,7 +255,11 @@ pub(crate) fn start(
 }
 
 impl Room {
-    pub fn new(number: u64, file: File) -> Self {
+    pub fn new(number: u64, mut file: File) -> Self {
+        // The nearest an older file comes to the day it was started; the next save keeps it.
+        if file.made == 0 {
+            file.made = file.touched;
+        }
         Self {
             number,
             file,
@@ -324,6 +334,7 @@ impl Room {
             version: saved::VERSION,
             id,
             touched: now.as_secs(),
+            made: now.as_secs(),
             cube: self.file.cube.clone(),
             seats: seats.collect(),
             draft: saved::Draft::Packs(draft),
