@@ -296,11 +296,25 @@ for each time dice were rolled, and who chooses:
 { "rounds": [[[0, 17], [1, 17]], [[0, 4], [1, 12]]], "winner": 1 }
 ```
 The choice is the action `{ "first": <seat> }`: libraries are shuffled, each seat is dealt seven
-cards, turn 1 begins with that seat active, and the fact is gone. With two seats the page offers it as
+cards, and the fact is gone. With two seats the page offers it as
 **Play first** (the winner's own seat) or **Draw first** (the other). The winner chooses; any other
 seat may only while the winner has no connection, and is otherwise refused `not_yours_to_choose`.
 A `rename`, and putting one back, works before it as at any time. Every other action before it is refused `choose_first`, and a second choice `already_chosen`. Neither
 a roll nor the choice can be put back.
+
+From the choice until turn 1 the turn is still 0 and nobody is active, and the view's `first_hands`
+fact, known to all, says who was chosen, who has kept and how many mulligans each has taken:
+```json
+{ "first": 1, "kept": [0], "mulligans": { "1": 2 } }
+```
+Each seat answers with `"mulligan"` or `"keep"`, and may take a mulligan after keeping, which is then
+to be done again. Turn 1 begins, and the fact is gone, when every seat still in has kept: the seat
+chosen is active, or if it is out, the next still in. While the hands are kept, only those two, a
+`rename`, an `out`, and putting back a `rename` or an `out` are taken; anything else is refused
+`keep_first`, and `keep` or `mulligan` from a seat that is out `out_of_game`. Putting back the `out`
+that began the game brings the player back and leaves the game begun. Neither `keep` nor
+`mulligan` can be put back: asking to, also while the hands are kept, is refused as for any line in
+`stays`. Once the game has begun both are refused `game_begun`.
 
 Response (`200 OK`):
 ```json
@@ -361,8 +375,10 @@ Begins the game from the lobby once at least two seats are filled and each has a
   - `{ "show": { "what": "hand" | "library" | { "cards": [...] }, "to": 1 } }` (`to` optional / `null` for everyone)
   - `{ "shuffle": 0 }`
   - `{ "first": 0 }`: who goes first, as under "Begin a game"
-  - `"mulligan"`: shuffles the acting seat's hand back and deals it seven. One log line, naming no
-    card, and no `moves`; it cannot be undone
+  - `"mulligan"`: shuffles the acting seat's opening hand back and deals it seven, as under "Begin a
+    game". One log line, naming no card, and no `moves`; it cannot be undone
+  - `"keep"`: keeps the acting seat's opening hand. One log line; a hand already kept changes
+    nothing and logs nothing
   - `{ "slide": { "seat": 0, "cards": [[5, [0.2, 0.4]]], "others": [[6, [0.5, 0.5]]] } }`: cards of `seat`'s board, each to its own spot, which lie on top. `others` is where that board's other cards are drawn, kept if it is not yet arranged
   - `{ "tidy": 0 }`: takes every card of that seat's board off its spot
   - `{ "point": { "card": 10, "at": { "player": 1 } | { "object": 5 } } }`: changes nothing; each seat that can see both ends is told in `pointed`
@@ -475,7 +491,8 @@ Each log entry may also carry, omitted when false or empty:
 
 `snapshot` and `update` carry two lists of line numbers, each as it stands and omitted when empty:
 - `undone`: the lines that have been put back whole.
-- `stays`: the lines that can never be put back, such as a shuffle, a mulligan, a die roll, the
+- `stays`: the lines that can never be put back, such as a shuffle, a mulligan, a hand kept, a die
+  roll, the
   rolls and the choice of who goes first, or a
   draw from a library shuffled since.
 

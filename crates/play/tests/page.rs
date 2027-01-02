@@ -2716,6 +2716,12 @@ async fn begin_and_compare(mine: &Page, theirs: &Page, life: u32, commanders: u3
     );
     tap_on(pages[won], &format!("#opening [data-first=\"{won}\"]")).await;
     for page in pages {
+        until(page, HANDS_DEALT).await;
+    }
+    for page in pages {
+        tap_on(page, KEEP).await;
+    }
+    for page in pages {
         until(page, "document.querySelectorAll('#hand .hc').length === 7").await;
         assert_eq!(
             eval(page, "document.querySelector('#opening').hidden").await,
@@ -2803,21 +2809,7 @@ async fn two_browsers_start_a_game_from_pasted_lists() {
     send_lists(&theirs, &[commander]).await;
     begin_and_compare(&mine, &theirs, 40, 1).await;
 
-    // A mulligan deals seven new cards, and the library holds as many as before.
-    let held = eval(&mine, HELD).await;
-    let library = "[data-pile=\"library:0\"] b";
-    assert_eq!(text(&mine, library).await, "92");
-    let button = centre(&mine, "#me [data-mulligan]").await;
-    click(&mine, button, 1).await;
-    until(&mine, &format!("JSON.stringify({HELD}) !== '{held}'")).await;
-    // The second click of a double click takes none, however soon the first was answered.
-    let counted = "window.__sent = 0; const send = WebSocket.prototype.send; WebSocket.prototype.send = function (data) { window.__sent++; send.call(this, data); };";
-    eval(&mine, counted).await;
-    nth_click(&mine, button, 2).await;
-    assert_eq!(number(&mine, "window.__sent").await, 0);
-    assert_eq!(count(&mine, "#hand .hc").await, 7);
-    assert_eq!(text(&mine, library).await, "92");
-    assert_eq!(text(&theirs, "#opps .backs b").await, "7");
+    assert_eq!(text(&mine, "[data-pile=\"library:0\"] b").await, "92");
 
     // Reloading returns to the seat.
     let held = eval(&mine, HELD).await;
@@ -2885,10 +2877,191 @@ async fn four_browsers_roll_and_the_winner_names_another_player() {
     let first = (won + 1) % 4;
     tap_on(&pages[won], &format!("#opening [data-first=\"{first}\"]")).await;
     for page in &pages {
-        until(page, "document.querySelectorAll('#hand .hc').length === 7").await;
-        let active = format!(".seat.active[data-seat=\"{first}\"]");
-        until(page, &format!("!!document.querySelector('{active}')")).await;
+        until(page, HANDS_DEALT).await;
+        // Every player's life can be reached, and nothing else but the log and Settings.
+        let covered = "[...document.querySelectorAll('#table .face')].filter((e) => { const r = e.getBoundingClientRect(); return !e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }).length";
+        until(page, STILL).await;
+        assert_eq!(number(page, covered).await, 0);
     }
+
+    // The one to go first is taken out, from their life, and the next goes first instead.
+    let [next, third, last] = [1, 2, 3].map(|n| (first + n) % 4);
+    let page = &pages[next];
+    page.bring_to_front().await.unwrap();
+    tap_on(page, &format!(".face[data-face=\"{first}\"]")).await;
+    tap_on(page, "#pop [data-do=out]").await;
+    until(page, &holds("#firsthand h2", "You play first")).await;
+    // Another's keep neither moves nor replaces a button, so that a press on one is not lost,
+    // however long the names.
+    for seat in [third, last] {
+        let page = &pages[seat];
+        page.bring_to_front().await.unwrap();
+        settings(page).await;
+        let name = format!("{seat} who has a very long name indeed, and then some more of it");
+        call_yourself(page, &name).await;
+        press(page, "Escape").await;
+    }
+    for seat in [next, third] {
+        let renamed = if seat == third { last } else { third };
+        let said = format!("{renamed} who has");
+        until(&pages[seat], &holds("#firsthand .row ul", &said)).await;
+        let one_line = "new Set([...document.querySelectorAll('#firsthand li')].map((e) => e.offsetTop)).size === 1";
+        until(&pages[seat], one_line).await;
+    }
+    for (seat, watching, button) in [
+        (next, third, KEEP),
+        (third, next, "#firsthand [data-mulligan]"),
+    ] {
+        let (page, other) = (&pages[seat], &pages[watching]);
+        until(other, STILL).await;
+        let place =
+            format!("JSON.stringify(document.querySelector(`{button}`).getBoundingClientRect())");
+        let held = format!("(window.__button = document.querySelector(`{button}`), {place})");
+        let was = eval(other, &held).await;
+        page.bring_to_front().await.unwrap();
+        tap_on(page, KEEP).await;
+        until(page, &holds("#firsthand .row", "Waiting for")).await;
+        until(other, &there("#firsthand li.kept")).await;
+        let same = format!("window.__button === document.querySelector(`{button}`)");
+        assert_eq!(eval(other, &same).await, json!(true));
+        assert_eq!(eval(other, &place).await, was);
+    }
+
+    // The last one still choosing leaves, so the game begins.
+    let page = &pages[last];
+    page.bring_to_front().await.unwrap();
+    settings(page).await;
+    tap_on(page, "#pop [data-do=leave]").await;
+    tap_on(page, "#pop [data-yes]").await;
+    for seat in [next, third] {
+        let page = &pages[seat];
+        until(page, "document.querySelectorAll('#hand .hc').length === 7").await;
+        let active = format!(".seat.active[data-seat=\"{next}\"]");
+        until(page, &there(&active)).await;
+        until(page, &holds("#turn", "turn 1")).await;
+    }
+}
+
+/// Seven cards lie in the middle, and none where a hand is held.
+const HANDS_DEALT: &str = "document.querySelectorAll('#firsthand .fc').length === 7 && !document.querySelector('#hand .hc')";
+const KEEP: &str = "#firsthand [data-keep]";
+/// The ids of the opening hand on show.
+const OPENING: &str =
+    "[...document.querySelectorAll('#firsthand .fc')].map((e) => e.dataset.ids).join()";
+
+/// Every card of the opening hand is on the screen, clear of the buttons, the words over it and the
+/// players.
+const FITS: &str = r##"(() => {
+  const all = (q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect());
+  const meet = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const cards = all("#firsthand .fc"), buttons = all("#firsthand button, #settings, .stand[data-log]");
+  const clear = [...buttons, ...all("#firsthand h2, #table .face")];
+  const on = (c) => c.left >= 0 && c.top >= 0 && c.right <= innerWidth && c.bottom <= innerHeight;
+  return cards.length === 7 && buttons.length === 4 && cards.every((c) => on(c) && !clear.some((o) => meet(c, o)))
+    && !buttons.some((b) => all("#table .face, #table .pile").some((o) => meet(b, o)));
+})()"##;
+
+/// The card pointed at has grown, and still leaves the buttons clear.
+const GROWN_CLEAR: &str = r##"(() => {
+  const grown = document.querySelector("#firsthand .fc:hover .in");
+  if (!grown || document.getAnimations().some((a) => a.transitionProperty === "scale")) return false;
+  const c = grown.getBoundingClientRect();
+  return c.width > grown.parentElement.offsetWidth * 1.05 && [...document.querySelectorAll("#firsthand button, #settings, .stand[data-log]")]
+    .every((e) => { const o = e.getBoundingClientRect(); return !(c.left < o.right && o.left < c.right && c.top < o.bottom && o.top < c.bottom); });
+})()"##;
+
+#[tokio::test]
+#[ignore = "needs Chrome: gate.sh runs it"]
+async fn each_keeps_an_opening_hand_before_turn_1() {
+    let commander = include_str!("../../deck/tests/lists/commander.txt");
+    let live = serve().await;
+    let ann = live.browser().await;
+    let bo = live.browser_keeping("other").await;
+    let (mine, theirs) = sit_down(live.addr, &ann, &bo, 20).await;
+    send_lists(&mine, &[commander]).await;
+    send_lists(&theirs, &[commander]).await;
+    let pages = [&mine, &theirs];
+    tap_on(&mine, "#lobby [data-begin]").await;
+    let won = winner(&mine).await;
+    until(pages[won], &there("#opening [data-first=\"0\"]")).await;
+    tap_on(pages[won], "#opening [data-first=\"0\"]").await;
+    for page in pages {
+        until(page, HANDS_DEALT).await;
+    }
+    assert_eq!(count(&mine, "#turn, #me [data-mulligan]").await, 0);
+
+    // The cards fit, and the one pointed at grows away from the buttons.
+    mine.bring_to_front().await.unwrap();
+    for [width, height] in [[1288, 713], [1512, 840], [1920, 1000], [1280, 1024]] {
+        let screen = SetDeviceMetricsOverrideParams::new(width, height, 1.0, false);
+        mine.execute(screen).await.unwrap();
+        until(&mine, &format!("innerWidth === {width} && {FITS}")).await;
+        for at in [1, 7] {
+            point(&mine, &format!("#firsthand .fc:nth-child({at})")).await;
+            until(&mine, GROWN_CLEAR).await;
+        }
+    }
+
+    // Nothing else is done before the game begins.
+    press(&mine, "d").await;
+    until(&mine, &holds("#toast.on", "not everyone has kept")).await;
+
+    // Two mulligans, each of seven new cards, and the second click of a double click takes none.
+    let button = "#firsthand [data-mulligan]";
+    for taken in 1..=2 {
+        let held = eval(&mine, OPENING).await;
+        tap_on(&mine, button).await;
+        until(&mine, &format!("{OPENING} !== {held}")).await;
+        let said = format!("{taken} mulligan");
+        until(&mine, &holds("#firsthand h2", &said)).await;
+    }
+    let counted = "window.__sent = 0; const send = WebSocket.prototype.send; WebSocket.prototype.send = function (data) { if (!data.includes('\"pong\"')) window.__sent++; send.call(this, data); };";
+    eval(&mine, counted).await;
+    let at = centre(&mine, button).await;
+    nth_click(&mine, at, 2).await;
+    assert_eq!(number(&mine, "window.__sent").await, 0);
+    tap_on(&mine, KEEP).await;
+    until(&mine, &holds("#firsthand .row", "Waiting for")).await;
+
+    // The other sees that, and the count, and no card of it.
+    until(&theirs, &holds("#firsthand li.kept", "kept, 2 mulligans")).await;
+    let held = eval(&mine, OPENING).await;
+    for id in held.as_str().unwrap().split(',') {
+        let drawn = format!("[data-ids~=\"{id}\"]");
+        assert_eq!(count(&theirs, &drawn).await, 0);
+    }
+
+    // A reload in the middle comes back to the same hand and the same choice.
+    mine.reload().await.unwrap();
+    until(&mine, &format!("{OPENING} === {held}")).await;
+    until(&mine, &holds("#firsthand .row", "Waiting for")).await;
+    until(&mine, &holds("#firsthand h2", "2 mulligans")).await;
+
+    // A mulligan after keeping: the hand is to be kept again.
+    tap_on(&mine, button).await;
+    until(&mine, &there(KEEP)).await;
+    until(&theirs, &holds("#firsthand li", "is choosing, 3 mulligans")).await;
+    tap_on(&mine, KEEP).await;
+    until(&mine, &holds("#firsthand .row", "Waiting for")).await;
+    assert_eq!(count(&mine, "#hand .hc").await, 0);
+
+    theirs.bring_to_front().await.unwrap();
+    // The cards travel from the middle of the table down into the hand.
+    eval(&theirs, "const real = Element.prototype.animate; window.__flew = new Set(); Element.prototype.animate = function (frames, how) { if (how.id === 'fly' && this.matches('#hand .hc')) window.__flew.add(this.dataset.ids); return real.call(this, frames, how); };").await;
+    tap_on(&theirs, KEEP).await;
+    until(&theirs, "window.__flew.size === 7").await;
+    for page in pages {
+        until(page, "document.querySelectorAll('#hand .hc').length === 7").await;
+        until(page, &holds("#turn", "turn 1")).await;
+        assert_eq!(count(page, "#firsthand .fc").await, 0);
+        assert_eq!(count(page, "[data-mulligan]").await, 0);
+    }
+    eval(
+        &theirs,
+        "import('/page/play.js').then((play) => play.mulligan())",
+    )
+    .await;
+    until(&theirs, &holds("#toast.on", "the game has begun")).await;
 }
 
 /// Records every incoming WebSocket text frame in `window.__frames` and tracks unanswered sends.
