@@ -80,6 +80,12 @@ pub struct NameReq {
     pub name: String,
 }
 
+/// A seat to remove from a waiting table.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RemoveSeatReq {
+    pub seat: Seat,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JoinTableResp {
     pub table: String,
@@ -100,6 +106,9 @@ pub struct TableInfoResp {
     /// Where this browser has no seat, those the caller's account holds.
     #[serde(default)]
     pub held: Vec<Seat>,
+    /// Whether this browser's seat was removed while the table waited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 /// What the page is told of the caller.
@@ -270,6 +279,9 @@ pub enum ServerMsg {
         you: Seat,
         /// The receiver's own deck, once read.
         yours: Option<DeckSummary>,
+        /// Whether this seat may remove other seats while the table waits.
+        #[serde(default)]
+        can_remove: bool,
         seats: Vec<SeatPublic>,
         started: bool,
     },
@@ -335,6 +347,8 @@ pub enum ServerMsg {
     Away {
         seats: Vec<Seat>,
     },
+    /// This seat was removed from the waiting table.
+    Removed,
     /// Asks for a `pong`, to hear that the connection still carries.
     Ping,
 }
@@ -358,6 +372,8 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     life: i32,
                     you: Seat,
                     yours: Option<DeckSummary>,
+                    #[serde(default)]
+                    can_remove: bool,
                     seats: Vec<SeatPublic>,
                     started: bool,
                 }
@@ -367,6 +383,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     life: b.life,
                     you: b.you,
                     yours: b.yours,
+                    can_remove: b.can_remove,
                     seats: b.seats,
                     started: b.started,
                 })
@@ -491,6 +508,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
                 let b: Body = serde_json::from_value(value).map_err(D::Error::custom)?;
                 Ok(ServerMsg::Away { seats: b.seats })
             }
+            "removed" => Ok(ServerMsg::Removed),
             "ping" => Ok(ServerMsg::Ping),
             other => Err(D::Error::unknown_variant(
                 other,
@@ -502,6 +520,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     "undo_info",
                     "ended",
                     "away",
+                    "removed",
                     "ping",
                 ],
             )),

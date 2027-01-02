@@ -29,7 +29,7 @@ use crate::identity::{self, Own, Person, SignIn};
 use crate::opening;
 use crate::protocol::{
     BeginTableResp, ClientMsg, CreateTableReq, CreateTableResp, DeckReq, JoinTableReq,
-    JoinTableResp, MeResp, NameReq, TableInfoResp, WrongLine, WrongLines,
+    JoinTableResp, MeResp, NameReq, RemoveSeatReq, TableInfoResp, WrongLine, WrongLines,
 };
 use crate::room::{Connected, Room, place_name, record_header, recover_game};
 use crate::seed::SeedSource;
@@ -229,6 +229,7 @@ impl Server {
                 chosen_name: false,
                 joined: self.next_join(),
                 starter: false,
+                seated: u64::from(seat) + 1,
                 deck: None,
             });
             tokens.push((seat, token));
@@ -239,6 +240,7 @@ impl Server {
             life: commander_life(),
             seats,
             open_at: None,
+            removed: Vec::new(),
         };
         write_seats(&self.inner.dir, &sf).map_err(|e| e.to_string())?;
         let journal = Journal::create(&self.inner.dir, id, table.lines(), self.inner.hooks.clone())
@@ -406,6 +408,7 @@ fn account_routes() -> Vec<Route> {
         ("/api/tables/{join_id}", get(get_table)),
         ("/api/tables/{join_id}/join", post(join_table)),
         ("/api/tables/{join_id}/leave", post(leave_table)),
+        ("/api/tables/{join_id}/remove", post(remove_seat)),
         ("/api/tables/{join_id}/name", post(offer_name)),
         (
             "/api/tables/{join_id}/deck",
@@ -542,6 +545,7 @@ async fn create_table(
         chosen_name: false,
         joined: server.next_join(),
         starter: true,
+        seated: 1,
         deck: None,
     };
     let sf = SeatsFile {
@@ -550,6 +554,7 @@ async fn create_table(
         life: opening::NO_DECK_LIFE,
         seats: vec![seat_rec],
         open_at: Some(server.inner.clock.now().as_secs()),
+        removed: Vec::new(),
     };
     if write_seats(&server.inner.dir, &sf).is_err() {
         return (
@@ -591,6 +596,7 @@ async fn get_table(
         return (StatusCode::GONE, Json(by)).into_response();
     }
     let you = room.seat_of(&person);
+    let removed = you.is_none() && room.was_removed(&person);
     Json(TableInfoResp {
         table: room.join_id.clone(),
         life: room.life,
@@ -601,6 +607,7 @@ async fn get_table(
             Some(_) => Vec::new(),
             None => room.seats_held(&person.key),
         },
+        removed,
     })
     .into_response()
 }
@@ -656,6 +663,25 @@ async fn leave_table(
         server.forget(&room.join_id);
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Removes another player's seat from a waiting table, on the starter's word.
+async fn remove_seat(
+    AxumState(server): AxumState<Server>,
+    AxumPath(join_id): AxumPath<String>,
+    person: Person,
+    Json(req): Json<RemoveSeatReq>,
+) -> Response {
+    let Some(mut room) = server.lock_room(&join_id).await else {
+        return (StatusCode::NOT_FOUND, "no such table").into_response();
+    };
+    let Some(seat) = room.seat_of(&person) else {
+        return no_seat();
+    };
+    match room.remove_seat(seat, req.seat) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(refused) => refusal(refused),
+    }
 }
 
 async fn offer_name(
@@ -868,13 +894,18 @@ async fn run_socket(
                 break;
             }
         }
+        let _ = ws_tx.close().await;
     });
 
+    let mut let_go = false;
     loop {
         // A silent connection may never end by itself, so the room's word ends it.
         let frame = tokio::select! {
             frame = ws_rx.next() => frame,
-            _ = &mut dropped => None,
+            _ = &mut dropped => {
+                let_go = true;
+                None
+            }
         };
         let Some(frame) = frame else { break };
         if frame.is_ok() {
@@ -900,7 +931,17 @@ async fn run_socket(
         let mut guard = room.lock().await;
         guard.disconnect(client_id, server.inner.clock.now());
     }
-    writer.abort();
+    if let_go {
+        let abort = writer.abort_handle();
+        if tokio::time::timeout(Duration::from_secs(1), writer)
+            .await
+            .is_err()
+        {
+            abort.abort();
+        }
+    } else {
+        writer.abort();
+    }
 }
 
 async fn handle_text_frame(

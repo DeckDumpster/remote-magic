@@ -154,7 +154,7 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 #lobby button{padding:6px 14px}#lobby .wrong{color:#ff9b8f}
 #lobby .invite,#lobby .row{display:flex;gap:8px}#lobby .invite input{flex:1}
 #lobby .seats,#lobby .wrong{list-style:none;margin:0;padding:0;display:grid;gap:4px;align-content:start}
-#lobby .seats li{display:flex;justify-content:space-between;border-left:3px solid var(--p);background:#0006;border-radius:6px;padding:5px 10px}#lobby .seats span{color:var(--dim)}#lobby .seats .ready{color:var(--good);font-weight:700}
+#lobby .seats li{display:flex;justify-content:space-between;align-items:center;border-left:3px solid var(--p);background:#0006;border-radius:6px;padding:5px 10px}#lobby .seats span{color:var(--dim)}#lobby .seats .ready{color:var(--good);font-weight:700}
 #lobby .lists{display:grid;gap:10px;width:100%}#lobby .list{display:grid;grid-template-columns:1fr 1fr;gap:10px}#lobby textarea{height:170px;resize:vertical;font:13px ui-monospace,monospace}
 #lobby .wrong{max-height:170px;overflow:auto;font-size:13px}
 #lobby .sent{display:grid;gap:6px;width:100%}#lobby h2{margin:0;font-size:14px;color:var(--dim)}#lobby .sent ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}#lobby .sent li{display:flex;gap:2px;min-width:0}#lobby .sent [data-put]{overflow-wrap:anywhere}
@@ -169,7 +169,7 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 /* the log, and what stands on your side for leaving */
 #turn.pass{font-size:12px}.stand.logs{top:202px}
 #pop .keys{display:grid;grid-template-columns:max-content 1fr;gap:3px 9px;align-items:baseline;max-height:38vh;overflow:auto;margin:0 0 8px;font-size:12.5px}#pop .keys dt{display:flex;gap:3px}#pop .keys dd{margin:0}
-#lobby .seats button{padding:1px 8px;margin-left:8px;font-size:12px}
+#lobby .seats button{padding:1px 8px;margin-left:8px;font-size:12px}#lobby button,#pop button{touch-action:manipulation}
 #side{position:fixed;right:132px;top:60px;bottom:120px;width:290px;z-index:19;background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d;border-radius:12px;overflow:auto;padding:6px 0}
 .line{display:flex;gap:6px;padding:4px 10px;align-items:baseline;font-size:13px;border-left:3px solid var(--p)}.line:hover{background:#ffffff14}.line span{flex:1}.line button{font-size:12px;padding:0 6px;white-space:nowrap}.line.undone span{text-decoration:line-through;color:var(--dim)}.line.turn{color:var(--gold);font-weight:700}#side p{margin:4px 12px;color:var(--dim)}
 .tile.lit .in,.hc.lit,.sc.lit,.pile.lit .img{box-shadow:0 0 0 3px var(--teal),0 0 22px var(--teal)}

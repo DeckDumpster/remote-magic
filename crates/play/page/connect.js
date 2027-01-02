@@ -138,10 +138,17 @@ async function retry(join) {
   if (answer?.status === 410) return finish(await answer.json().catch(() => null));
   if (answer?.ok) {
     const table = await answer.json().catch(() => null);
-    return table?.you === null ? on.gone("You left this table.") : open(join);
+    if (table?.you === null) {
+      over = true;
+      return on.gone(table.removed ? "You were removed from this table." : "You left this table.");
+    }
+    return open(join);
   }
   if (answer?.status === 404) {
-    if (!base) return on.gone("There is no such table.");
+    if (!base) {
+      over = true;
+      return on.gone("There is no such table.");
+    }
     on.say("The server doesn't have this table. Trying again…");
   }
   setTimeout(() => retry(join), RETRY);
@@ -173,7 +180,17 @@ function open(join) {
     if (message.type === "ping") socket.send(JSON.stringify({ type: "pong" }));
     else if (message.type === "away") on.away(message.seats);
     else if (message.type === "ended") finish(message.by);
-    else if (message.type === "lobby") {
+    else if (message.type === "removed") {
+      over = true;
+      up = false;
+      socket.onmessage = socket.onclose = null;
+      socket.close();
+      socket = null;
+      const unanswered = [...waiting.values()];
+      waiting.clear();
+      for (const wait of unanswered) wait.answer({ ok: false, reason: "lost" });
+      on.gone("You were removed from this table.");
+    } else if (message.type === "lobby") {
       caughtUp();
       on.lobby(message);
     } else if (message.type === "snapshot") {
