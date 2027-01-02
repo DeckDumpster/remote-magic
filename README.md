@@ -57,6 +57,10 @@ and its tunnel in `cloudflared-play`. A deploy of the same program, units and se
 nothing. A version whose `/healthz` does not answer is replaced by the one before, and the run
 fails. The games are backed up off the machine ([Backups](#backups-and-the-restore-drill)).
 
+The push does not run the suite again when a passed run of the merged pull request tested exactly
+the same tree: its summary names that run (`crates/tested`). In any doubt, and for a run started by
+hand, the whole suite runs.
+
 The runner refuses every job that is not a push to `main` of this repository
 (`deploy/job-started.sh`), so nothing from a pull request runs on the host.
 

@@ -1,0 +1,9 @@
+[package]
+name = "play-tested"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# Kept this small: CI compiles it before it knows whether to run the suite.
+[dependencies]
+serde_json = "1"
