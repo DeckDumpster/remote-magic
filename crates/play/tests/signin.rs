@@ -712,7 +712,7 @@ async fn with_drafting_off_someone_signed_out_is_told_404_and_not_to_sign_in() {
     })
     .unwrap();
     tokio::spawn(server.serve(listener));
-    for path in ["/api/drafts", "/api/drafts/any"] {
+    for path in ["/draft", "/draft/any", "/api/drafts", "/api/drafts/any"] {
         assert_eq!(get(site.addr, path, &[]).await.status, 404, "{path}");
     }
 }

@@ -652,11 +652,12 @@ Any subsequent action on an open connection is refused with `game_ended`.
 
 ## Drafting
 
-Pack drafting ([drafting.md](drafting.md)), without its pages: there is nothing at `/draft` yet. Who
-is asking, an account's several seats and "the caller's seat", the refusal of another site's `Origin`
-and `Cache-Control: no-store` are all as above. With `PLAY_DRAFTING=off` every address under
-`/api/drafts`, the socket's among them, is `404 Not Found` to everyone, signed in or not, and no
-draft's file is read, written or deleted. Tables are the same either way.
+Pack drafting ([drafting.md](drafting.md)). Its pages are `/draft`, which starts a draft and lists
+the caller's, and `/draft/{id}`, one draft and the link to send; they need an account as a table's
+page does. Who is asking, an account's several seats and "the caller's seat", the refusal of another
+site's `Origin` and `Cache-Control: no-store` are all as above. With `PLAY_DRAFTING=off` both pages
+and every address under `/api/drafts`, the socket's among them, are `404 Not Found` to everyone,
+signed in or not, and no draft's file is read, written or deleted. Tables are the same either way.
 
 A draft is named by its id, which nobody can guess and which is all a link to it needs. It has 2 to 4
 seats, numbered from 0. Seat 0 is the host's: whoever made it. An id the server does not have is

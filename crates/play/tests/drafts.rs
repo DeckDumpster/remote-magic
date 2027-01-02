@@ -267,8 +267,13 @@ async fn friends_join_by_link_hear_each_move_and_the_second_to_take_a_pack_is_to
     assert_eq!(list[0]["you"], json!([0]));
     assert_eq!(live.get("cy", "/api/drafts").await.1, "[]");
     assert_eq!(live.get("ann", "/api/drafts/nothing").await.0, 404);
-    // There is no page yet.
-    assert_eq!(live.get("ann", "/draft").await.0, 404);
+    for page in ["/draft".to_string(), format!("/draft/{draft}")] {
+        let (status, said) = live.get("ann", &page).await;
+        assert!(
+            said.contains("src=\"/page/draft/main.js\""),
+            "{status} {said}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -641,6 +646,9 @@ async fn with_drafting_off_every_address_is_404_and_its_files_are_left_alone() {
     let live = Live::start(dir.path(), &clock, false).await;
     assert!(live.report.errors.is_empty(), "{:?}", live.report.errors);
     live.server.tick().await;
+    for page in ["/draft".to_string(), format!("/draft/{draft}")] {
+        assert_eq!(live.get("ann", &page).await.0, 404, "{page}");
+    }
     let one = format!("/{draft}");
     let under = ["join", "leave", "free", "move", "ws"].map(|what| format!("/{draft}/{what}"));
     for rest in [String::new(), one].into_iter().chain(under) {

@@ -2,6 +2,7 @@
 //! `gate.sh` runs them with `PLAY_CHROMIUM` naming its pinned Chrome.
 
 mod deckdumpster;
+mod draft_page;
 mod games;
 mod scryfall;
 mod support;
@@ -2707,7 +2708,9 @@ async fn the_page_and_every_module_it_imports_are_served() {
         };
         let (_, html) = get("/table/anything");
         assert!(html.contains("src=\"/page/main.js\""), "{html}");
-        let mut modules = vec!["main.js".to_string()];
+        let (_, html) = get("/draft");
+        assert!(html.contains("src=\"/page/draft/main.js\""), "{html}");
+        let mut modules = vec!["main.js".to_string(), "draft/main.js".to_string()];
         let mut next = 0;
         while next < modules.len() {
             let (kind, text) = get(&format!("/page/{}", modules[next]));
