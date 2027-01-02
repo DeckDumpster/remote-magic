@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_tungstenite::tokio::{ConnectStream, connect_async};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use play::{BROWSER_COOKIE, Config, Server, StartupReport, parse_listen_addr};
 use serde_json::{Value, json};
 use tempfile::TempDir;
