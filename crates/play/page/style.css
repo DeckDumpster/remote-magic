@@ -1,6 +1,8 @@
 /* The parts of mockup/style.css that the page draws so far. */
 :root{--ink:#f3efe6;--dim:#b4ada0;--panel:#15131af2;--line:#ffffff1f;--gold:#f0c565;--sel:#a78bff;--red:#ff5a4a;--good:#4fd08a;--teal:#4cc9e0;--u:1;
---back:radial-gradient(ellipse at 50% 46%,#c08a48 0 13%,#6d4220 14% 26%,#2e1c10 27% 62%,#1a0f08 63%)}
+--drawn:radial-gradient(ellipse at 50% 46%,#c08a48 0 13%,#6d4220 14% 26%,#2e1c10 27% 62%,#1a0f08 63%);
+/* Magic's own card back, from Scryfall as the fronts are; the drawn one shows until it is there. A little larger than its box: the picture has white corners. */
+--back:url(https://backs.scryfall.io/small/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg) center/103% 102.2% no-repeat,var(--drawn);--back-large:url(https://backs.scryfall.io/normal/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg) center/103% 102.2% no-repeat,var(--drawn)}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:#08070a;color:var(--ink);font:14px/1.35 ui-sans-serif,system-ui,-apple-system,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
 #table{position:fixed;inset:0;min-width:1000px;overflow:hidden}
@@ -22,7 +24,8 @@ body{margin:0;background:#08070a;color:var(--ink);font:14px/1.35 ui-sans-serif,s
 .tile h6{margin:0;height:max(13px,calc(18px*var(--k)));font-size:clamp(9px,calc(11.5px*var(--k)),15px);line-height:max(13px,calc(18px*var(--k)));font-weight:700;letter-spacing:-.01em;padding:0 calc(4px*var(--k));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--t);flex:none}
 .tile .art{flex:1;border-radius:calc(4px*var(--k));background:#222 center 25%/cover;box-shadow:inset 0 0 0 1px #000b,inset 0 -14px 16px -8px #000a}
 .tile.token .in{border-radius:calc(20px*var(--k)) calc(20px*var(--k)) calc(8px*var(--k)) calc(8px*var(--k))}.tile.token h6{text-align:center}
-.tile.down .art{background:var(--back)}
+/* Between the two names on the back, which would be cut through. */
+.tile.down .art{background:url(https://backs.scryfall.io/normal/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg) 50% 64%/117% auto no-repeat,var(--drawn)}
 .tile.tapped{rotate:9deg}.tile.tapped .in{filter:brightness(.55) saturate(.6)}
 .tile:hover{translate:0 -4px;z-index:5!important}.tile:hover .in{box-shadow:inset 0 1px 0 #fff8,0 0 0 2px #fff,0 0 18px #ffffff70}
 .tile.sel .in{box-shadow:0 0 0 3px var(--sel),0 0 20px var(--sel)}.tile.attack .in{box-shadow:0 0 0 2px var(--red),0 0 20px #ff5a4a99;filter:none}
@@ -92,7 +95,7 @@ body:not(.dragging) #hand .slot:hover~.slot{--aside:var(--push)}body:not(.draggi
 /* a card held large: its name and numbers lie under its picture */
 .hc,.sc,#peek .full,.grid .card{background:linear-gradient(#3a3444,#1b1820);border:1px solid #000}
 .hc>b,.sc>b,#peek .full>b,.grid .card>b{display:block;padding:6px 9px 0;font-size:13px;line-height:1.25}.hc>i,.sc>i,#peek .full>i,.grid .card>i{display:block;padding:2px 9px;font-style:normal;font-weight:800}
-.hc>img,.hc>.b,.sc>img,.sc>.b,#peek .full>img,#peek .full>.b,.grid .card>img,.grid .card>.b{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit}.hc>.b,.sc>.b,#peek .full>.b,.grid .card>.b{background:var(--back)}
+.hc>img,.hc>.b,.sc>img,.sc>.b,#peek .full>img,#peek .full>.b,.grid .card>img,.grid .card>.b{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit}.hc>.b,.sc>.b,#peek .full>.b,.grid .card>.b{background:var(--back-large)}
 
 /* pointing */
 #peek{position:fixed;z-index:60;width:252px;pointer-events:none;animation:in .12s ease-out}@keyframes in{from{opacity:0;scale:.95}}#peek .full{position:relative;width:252px;height:352px;overflow:hidden;border-radius:13px;box-shadow:0 12px 36px #000d}
@@ -149,8 +152,9 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 @media(prefers-reduced-motion:reduce){*,#hand::before{animation-duration:.01s!important;transition:none!important}.tile.ping .in::after,.hc.ping::after,.sc.ping::after{animation:none}}
 
 /* before the game: one panel, raised like the menus */
-#lobby{position:fixed;inset:0;z-index:40;overflow:auto;display:flex;padding:24px;user-select:text;-webkit-user-select:text;background:radial-gradient(ellipse at 50% 40%,#2a2036,#08070a 70%)}
+#lobby{position:fixed;inset:0;z-index:40;overflow:auto;display:flex;flex-direction:column;gap:12px;padding:24px;user-select:text;-webkit-user-select:text;background:radial-gradient(ellipse at 50% 40%,#2a2036,#08070a 70%)}
 #lobby .panel{margin:auto;width:min(760px,100%);display:grid;gap:12px;padding:22px 26px;border-radius:14px;background:linear-gradient(#2b2534f7,#17131cfa);border:1px solid #000;box-shadow:inset 0 0 0 1px #f0c56547,0 16px 44px #000d}
+#lobby .notice{align-self:center;max-width:760px;text-align:center;font-size:11px}
 #lobby h1{margin:0;font-size:20px;color:var(--gold)}#lobby p{margin:0;color:var(--dim)}#lobby p:empty{display:none}#lobby form{display:grid;gap:12px;justify-items:start}
 #lobby input,#lobby textarea{font:inherit;color:var(--ink);background:#0007;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
 #lobby button{padding:6px 14px}#lobby .wrong{color:#ff9b8f}
@@ -195,7 +199,7 @@ dialog,.win{color:var(--ink);border-radius:16px;padding:18px;max-width:min(1100p
 /* the one pointed at grows away from the buttons, and its place, not its picture, is what is pointed at */
 .fc{position:relative;width:var(--cw);height:calc(var(--cw)*1.395);pointer-events:auto}.fc:hover{z-index:2}
 .fc .in{position:absolute;inset:0;border-radius:calc(var(--cw)*.05);overflow:hidden;background:linear-gradient(#3a3444,#1b1820);box-shadow:0 8px 22px #000c;pointer-events:none;transform-origin:50% 100%;transition:scale .15s cubic-bezier(.2,.9,.3,1)}.fc.upper .in{transform-origin:50% 0}.fc:hover .in{scale:var(--grow);box-shadow:0 0 0 1.5px #fff,0 18px 44px #000}
-.fc .in>b{display:block;padding:6px 9px 0;font-size:13px}.fc .in>i{display:block;padding:2px 9px;font-style:normal;font-weight:800}.fc .in>img,.fc .in>.b{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit}.fc .in>.b{background:var(--back)}
+.fc .in>b{display:block;padding:6px 9px 0;font-size:13px}.fc .in>i{display:block;padding:2px 9px;font-style:normal;font-weight:800}.fc .in>img,.fc .in>.b{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit}.fc .in>.b{background:var(--back-large)}
 /* nothing the others do changes a size or a place here: each button keeps to its side of the middle */
 #firsthand .row{display:flex;flex-direction:column;align-items:center;gap:8px;width:calc(100% - 520px)}#firsthand .row p{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;width:100%;margin:0}#firsthand .row button{justify-self:start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:9px 24px;font-size:16px;pointer-events:auto}#firsthand .row button:first-child{justify-self:end}
 #firsthand ul{list-style:none;display:flex;justify-content:center;gap:8px;width:100%;margin:0;padding:0}#firsthand li{border-left:3px solid var(--p);background:#0008;border-radius:6px;padding:4px 10px;color:var(--dim);display:flex;min-width:0;overflow:hidden;white-space:pre}#firsthand li.kept{color:var(--good)}#firsthand li b{color:var(--ink);overflow:hidden;text-overflow:ellipsis}

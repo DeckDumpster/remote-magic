@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use table::Table;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::task::JoinSet;
 
 use crate::identity::{self, Own, Person, SignIn};
 use crate::opening;
@@ -376,7 +377,9 @@ impl Server {
     /// Serves HTTP and WebSocket connections on `listener` until shutdown.
     pub async fn serve(self, listener: TcpListener) -> Result<(), String> {
         let server = self.clone();
-        let ticking = tokio::spawn(async move {
+        // Held here, so that it stops with this future however that ends.
+        let mut ticking = JoinSet::new();
+        ticking.spawn(async move {
             let mut every = tokio::time::interval(Duration::from_secs(1));
             loop {
                 every.tick().await;
@@ -390,7 +393,6 @@ impl Server {
             },
         };
         let served = axum::serve(listener, self.router(own)).await;
-        ticking.abort();
         served.map_err(|e| e.to_string())
     }
 
