@@ -83,7 +83,6 @@ input[type=checkbox]{appearance:none;width:18px;height:18px;padding:0;border-rad
 #hand::before{content:"";position:fixed;left:0;right:0;bottom:0;height:46vh;background:linear-gradient(transparent,#000c 55%);opacity:0;transition:opacity .2s;pointer-events:none}
 body:not(.dragging) #hand:has(.slot:hover){z-index:25}body:not(.dragging) #hand:has(.slot:hover)::before{opacity:1}
 body:not(.dragging) #hand:has(.slot:hover) .slot{left:calc(var(--l1) + var(--shift));width:var(--w1);height:var(--tall)}
-body:not(.dragging) #hand.risen:has(.slot:hover) .slot{transition:none}
 body:not(.dragging) #hand:has(.slot:hover) .hc{bottom:0;translate:var(--aside,0px) calc(var(--down) + var(--y)*var(--s));scale:var(--s)}
 body:not(.dragging) #hand .slot:hover{z-index:5}body:not(.dragging) #hand .slot:hover .hc{rotate:0deg;scale:calc(var(--s)*1.14);translate:calc(var(--hw)*var(--s)*-.07) -10px;box-shadow:0 0 0 1.5px #fff,0 0 22px #fff6,0 14px 30px #000}
 body:not(.dragging) #hand .slot:hover~.slot{--aside:var(--push)}body:not(.dragging) #hand .slot:has(~.slot:hover){--aside:calc(var(--push)*-1)}

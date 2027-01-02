@@ -4,31 +4,27 @@ import { face, pile } from "./card.js";
 import { esc } from "./text.js";
 import { paint } from "./paint.js";
 
-// Places the raised row under the pointer: where the pointer is along the tucked row is where it is along the raised
-// one, which is wider than the screen may be. So every card can be reached, and the middle one is in the middle.
+// Places the raised row, wider than the screen may be, for the card whose place in the tucked row the pointer is over: that
+// card stands where it does in the tucked row, so every card can be reached and the middle one is in the middle. The row
+// moves only on going on to another card, and a few pixels past the line, so that a hand resting on it moves nothing.
 // Worked from the tucked places: the slots may already be on their way.
-const hand = document.querySelector("#hand");
+const hand = document.querySelector("#hand"), SLACK = 4;
+let over;
 function follow(event) {
   if (document.body.classList.contains("dragging")) return;
-  const px = (slot, name) => parseFloat(slot.style.getPropertyValue(name)), slots = [...hand.children], last = slots.at(-1);
-  if (!last) return;
-  const at = event.clientX - hand.getBoundingClientRect().left;
-  const x = Math.max(px(slots[0], "--l0"), Math.min(px(last, "--l0") + px(last, "--w0"), at));
-  const slot = slots.findLast((s) => px(s, "--l0") <= x);
-  hand.shift = x - ((x - px(slot, "--l0")) / px(slot, "--w0")) * px(slot, "--w1") - px(slot, "--l1");
+  const px = (slot, name) => parseFloat(slot.style.getPropertyValue(name)), slots = [...hand.children];
+  if (!slots.length) return;
+  const x = event.clientX - hand.getBoundingClientRect().left;
+  const still = slots.includes(over) && x >= px(over, "--l0") - SLACK && x <= px(over, "--l0") + px(over, "--w0") + SLACK;
+  if (!still) over = slots.findLast((s) => px(s, "--l0") <= x) ?? slots[0];
+  const [l0, w0, l1, w1] = ["--l0", "--w0", "--l1", "--w1"].map((name) => px(over, name)), last = slots.at(-1);
+  // In a large hand little of each card shows: what shows of this one must still reach past the pointer.
+  hand.shift = Math.max(l0 - (px(last, "--w1") - px(last, "--w0")) / 2, l0 + w0 + SLACK + 1 - w1) - l1;
   hand.style.setProperty("--shift", `${hand.shift}px`);
 }
-// The row slides into place as it rises, and from then on keeps up with the pointer.
-let risen;
-hand.addEventListener("pointerenter", (event) => {
-  follow(event);
-  risen = setTimeout(() => hand.classList.add("risen"), 200);
-});
+hand.addEventListener("pointerenter", follow);
 hand.addEventListener("pointermove", follow);
-hand.addEventListener("pointerleave", () => {
-  clearTimeout(risen);
-  hand.classList.remove("risen");
-});
+hand.addEventListener("pointerleave", () => (over = undefined));
 
 export function drawHand(view, W) {
   // The opening hand lies in the middle of the table until the game begins.
