@@ -891,23 +891,27 @@ fn combat_attack_block_untap_and_end_combat() {
     );
 
     // Untapped and tapped again, it still attacks, and is still blocked.
-    for tapped in [false, true] {
-        act(&mut table, 0, change(&[bear], Change::Tap(tapped)));
+    let taps = [false, true].map(|tapped| {
+        let line = act(&mut table, 0, change(&[bear], Change::Tap(tapped)));
         assert!(!table.state().objects[&bear].links.is_empty());
         assert!(!table.state().objects[&wall].links.is_empty());
+        line
+    });
+    for line in taps.into_iter().rev() {
+        undo(&mut table, 0, line, None);
     }
 
     // Taken out of the attack it stays as it is, and the blocks on it go; undoing brings both back.
     let withdraw = Action::Combat(Combat::Withdraw { cards: vec![bear] });
-    let untap = act(&mut table, 0, withdraw);
+    let left = act(&mut table, 0, withdraw);
     assert_eq!(
-        table.text_for(1, untap).unwrap(),
+        table.text_for(1, left).unwrap(),
         "p0 took Bear out of the attack"
     );
     assert!(table.state().objects[&bear].tapped);
     assert!(table.state().objects[&bear].links.is_empty());
     assert!(table.state().objects[&wall].links.is_empty());
-    undo(&mut table, 0, untap, None);
+    undo(&mut table, 0, left, None);
     assert!(table.state().objects[&bear].tapped);
     assert!(
         table.state().objects[&bear]
